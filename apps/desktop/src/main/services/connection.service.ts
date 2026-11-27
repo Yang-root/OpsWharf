@@ -1,0 +1,246 @@
+import { randomUUID } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import { BrowserWindow, dialog } from 'electron'
+import type {
+  ConnectionExportResult,
+  ConnectionImportResult,
+  ConnectionInput,
+  ConnectionSummary,
+  ConnectionType,
+  Environment,
+  TestConnectionResult
+} from '../../shared/api'
+import { testMysqlConnection, toFriendlyMessage } from '../connectors/mysql.connector'
+import { testRedisConnection } from '../connectors/redis.connector'
+import { testSshConnection } from '../connectors/ssh.connector'
+import { readConnections, writeConnections, type StoredConnection } from '../models/connection.repository'
+import { getSecret, listSecretIds, removeSecret, setSecret } from '../models/secret.store'
+import { parsePortableFile, toPortable, type PortableFile } from './connection-io'
+
+type ConnectionBase = Omit<StoredConnection, 'id' | 'createdAt' | 'updatedAt'>
+
+function validate(input: ConnectionInput): ConnectionBase {
+  const name = input.name.trim()
+  const host = input.host.trim()
+  const username = input.username.trim()
+
+  if (!name) throw new Error('连接名称不能为空')
+  if (!host) throw new Error('主机不能为空')
+  if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) {
+    throw new Error('端口需在 1-65535 之间')
+  }
+
+  const type: ConnectionType = input.type
+  if (type !== 'mysql' && type !== 'redis' && type !== 'ssh') {
+    throw new Error('不支持的连接类型')
+  }
+  // Redis 支持无用户名（默认用户）与无密码，MySQL / SSH 必须填写用户名
+  if (!username && type !== 'redis') throw new Error('用户名不能为空')
+
+  const env: Environment = input.env
+  if (env !== 'prod' && env !== 'test' && env !== 'local') {
+    throw new Error('不支持的环境')
+  }
+
+  return {
+    name,
+    type,
+    host,
+    port: input.port,
+    username,
+    database: input.database.trim(),
+    env,
+    group: (input.group ?? '').trim().slice(0, 50),
+    readonly: input.readonly
+  }
+}
+
+export async function listConnections(): Promise<ConnectionSummary[]> {
+  const items = await readConnections()
+  const secretIds = await listSecretIds()
+  return items.map((item) => ({
+    ...item,
+    group: item.group ?? '',
+    hasSecret: secretIds.has(item.id),
+    hasPrivateKey: secretIds.has(`${item.id}:privateKey`)
+  }))
+}
+
+export async function saveConnection(input: ConnectionInput): Promise<ConnectionSummary> {
+  const base = validate(input)
+  const items = await readConnections()
+  const now = new Date().toISOString()
+
+  let saved: StoredConnection
+  if (input.id) {
+    const index = items.findIndex((item) => item.id === input.id)
+    if (index < 0) throw new Error('连接不存在或已被删除')
+    saved = { ...items[index], ...base, updatedAt: now }
+    items[index] = saved
+  } else {
+    saved = { ...base, id: randomUUID(), createdAt: now, updatedAt: now }
+    items.push(saved)
+  }
+
+  await writeConnections(items)
+
+  if (input.password) {
+    await setSecret(saved.id, input.password)
+  }
+  if (input.privateKey) {
+    await setSecret(`${saved.id}:privateKey`, input.privateKey)
+  }
+  if (input.passphrase) {
+    await setSecret(`${saved.id}:passphrase`, input.passphrase)
+  }
+
+  const secretIds = await listSecretIds()
+  return {
+    ...saved,
+    group: saved.group ?? '',
+    hasSecret: secretIds.has(saved.id),
+    hasPrivateKey: secretIds.has(`${saved.id}:privateKey`)
+  }
+}
+
+export async function removeConnection(id: string): Promise<void> {
+  const items = await readConnections()
+  const next = items.filter((item) => item.id !== id)
+  if (next.length === items.length) throw new Error('连接不存在')
+  await writeConnections(next)
+  await removeSecret(id)
+  await removeSecret(`${id}:privateKey`)
+  await removeSecret(`${id}:passphrase`)
+}
+
+export async function testConnection(input: ConnectionInput): Promise<TestConnectionResult> {
+  const started = Date.now()
+
+  const storedPassword = input.password ? input.password : input.id ? await getSecret(input.id) : null
+
+  if (input.type === 'redis') {
+    try {
+      await testRedisConnection({
+        host: input.host.trim(),
+        port: input.port,
+        username: input.username.trim(),
+        password: storedPassword ?? ''
+      })
+      return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : '连接失败', latencyMs: Date.now() - started }
+    }
+  }
+
+  if (input.type === 'ssh') {
+    const privateKey = input.privateKey || (input.id ? (await getSecret(`${input.id}:privateKey`)) ?? '' : '')
+    const passphrase = input.passphrase || (input.id ? (await getSecret(`${input.id}:passphrase`)) ?? '' : '')
+    const password = storedPassword ?? ''
+
+    if (!password && !privateKey) {
+      return { ok: false, message: '请填写密码或私钥' }
+    }
+
+    try {
+      await testSshConnection({
+        host: input.host.trim(),
+        port: input.port,
+        username: input.username.trim(),
+        password,
+        privateKey,
+        passphrase
+      })
+      return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : '连接失败', latencyMs: Date.now() - started }
+    }
+  }
+
+  const password = storedPassword
+  if (!password) {
+    return { ok: false, message: '请先填写密码' }
+  }
+
+  try {
+    await testMysqlConnection({
+      host: input.host.trim(),
+      port: input.port,
+      username: input.username.trim(),
+      password,
+      database: input.database.trim()
+    })
+    return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
+  } catch (error) {
+    return { ok: false, message: toFriendlyMessage(error), latencyMs: Date.now() - started }
+  }
+}
+
+/** 导出连接配置：仅名称、地址、环境与分组，不含任何凭据。 */
+export async function exportConnections(): Promise<ConnectionExportResult> {
+  const items = await readConnections()
+  const payload: PortableFile = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    connections: toPortable(items)
+  }
+
+  const stamp = new Date().toISOString().slice(0, 10)
+  const options = {
+    defaultPath: `connections-${stamp}.json`,
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  }
+  const focused = BrowserWindow.getFocusedWindow()
+  const picked = focused
+    ? await dialog.showSaveDialog(focused, options)
+    : await dialog.showSaveDialog(options)
+  if (picked.canceled || !picked.filePath) return { saved: false, count: items.length }
+
+  await writeFile(picked.filePath, JSON.stringify(payload, null, 2), 'utf8')
+  return { saved: true, path: picked.filePath, count: items.length }
+}
+
+/** 导入连接配置：逐条校验，按 type+name+host+port 去重；不导入任何凭据。 */
+export async function importConnections(): Promise<ConnectionImportResult> {
+  const options = {
+    title: '选择连接配置文件',
+    properties: ['openFile' as const],
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  }
+  const focused = BrowserWindow.getFocusedWindow()
+  const picked = focused
+    ? await dialog.showOpenDialog(focused, options)
+    : await dialog.showOpenDialog(options)
+  if (picked.canceled || picked.filePaths.length === 0) return { imported: 0, skipped: 0 }
+
+  const text = await readFile(picked.filePaths[0], 'utf8')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error('文件不是合法 JSON')
+  }
+
+  const { items, skipped } = parsePortableFile(parsed)
+  if (items.length === 0) return { imported: 0, skipped }
+
+  const existing = await readConnections()
+  const keys = new Set(existing.map((item) => `${item.type}|${item.name}|${item.host}|${item.port}`))
+  const now = new Date().toISOString()
+  const next = [...existing]
+  let imported = 0
+  let duplicated = 0
+
+  for (const item of items) {
+    const key = `${item.type}|${item.name}|${item.host}|${item.port}`
+    if (keys.has(key)) {
+      duplicated += 1
+      continue
+    }
+    keys.add(key)
+    next.push({ ...item, id: randomUUID(), createdAt: now, updatedAt: now })
+    imported += 1
+  }
+
+  if (imported > 0) await writeConnections(next)
+  return { imported, skipped: skipped + duplicated }
+}

@@ -1,0 +1,29 @@
+# 依赖与构建产物
+node_modules/
+out/
+dist/
+release/
+coverage/
+*.log
+
+# 本地环境与凭据
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# 截图与外部工具
+.screenshots/
+Xboard/
+
+# vendored DSH 源码（独立仓库，按需单独管理）
+vendor/deepseek-harness/

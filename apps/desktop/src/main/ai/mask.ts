@@ -1,0 +1,35 @@
+/** 发送给模型前的脱敏规则；宁可多脱敏，也不把凭据带出本机。 */
+
+const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gi
+const CREDENTIAL_URL = /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^@\s/]+)@/gi
+const SECRET_FIELD =
+  /\b(password|passwd|pwd|secret|token|api[_-]?key)\b(\s*[:=]\s*)(["']?)([^\s"',;]+)/gi
+const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi
+const PHONE = /(?<!\d)(1[3-9]\d{9})(?!\d)/g
+const ID_CARD = /(?<![\dXx])(\d{17}[\dXx])(?![\dXx])/g
+
+function maskPhone(value: string): string {
+  return `${value.slice(0, 3)}****${value.slice(7)}`
+}
+
+function maskIdCard(value: string): string {
+  return `${value.slice(0, 6)}********${value.slice(-4)}`
+}
+
+/**
+ * 替换文本中的凭据与个人敏感信息。
+ * 纯函数，供 Prompt 组装与单测复用。
+ */
+export function maskSensitive(text: string): string {
+  if (!text) return text
+
+  return text
+    .replace(PRIVATE_KEY, '[已脱敏私钥]')
+    .replace(CREDENTIAL_URL, '$1$2:***@')
+    .replace(SECRET_FIELD, (_match, key: string, separator: string, quote: string) =>
+      `${key}${separator}${quote}***`
+    )
+    .replace(BEARER, 'Bearer ***')
+    .replace(PHONE, (value) => maskPhone(value))
+    .replace(ID_CARD, (value) => maskIdCard(value))
+}

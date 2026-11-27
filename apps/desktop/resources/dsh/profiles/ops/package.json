@@ -1,0 +1,11 @@
+{
+  "name": "dsh-profile-ops",
+  "version": "0.1.0",
+  "private": true,
+  "description": "运维工作台的 DSH 最小 profile：base + ACP，禁用本地执行能力",
+  "dsh": {
+    "profile": {
+      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-acp-app"]
+    }
+  }
+}

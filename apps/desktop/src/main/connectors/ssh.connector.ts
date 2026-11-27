@@ -1,0 +1,481 @@
+import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
+import type { SshDirEntry, SshListDirResult, SshMetrics } from '../../shared/api'
+
+export interface SshTarget {
+  host: string
+  port: number
+  username: string
+  password: string
+  privateKey: string
+  passphrase: string
+}
+
+export interface SshShellHandlers {
+  onData: (chunk: Buffer) => void
+  onClose: () => void
+}
+
+export interface SshShellSession {
+  client: Client
+  stream: ClientChannel
+  sftp: SFTPWrapper | null
+  homePath: string | null
+}
+
+const READY_TIMEOUT = 15_000
+const METRICS_TIMEOUT = 6_000
+
+/** 指标采集固定模板，不拼接任何用户输入。 */
+const METRICS_COMMAND = [
+  'LC_ALL=C',
+  "echo '#LOAD'",
+  'cat /proc/loadavg 2>/dev/null',
+  "echo '#MEM'",
+  'free -b 2>/dev/null',
+  "echo '#DISK'",
+  'df -kP / 2>/dev/null',
+  "echo '#NET'",
+  'cat /proc/net/dev 2>/dev/null',
+  "echo '#CPU'",
+  'nproc 2>/dev/null',
+  "echo '#UP'",
+  'cat /proc/uptime 2>/dev/null'
+].join('; ')
+
+function buildConfig(target: SshTarget): ConnectConfig {
+  const config: ConnectConfig = {
+    host: target.host,
+    port: target.port,
+    username: target.username,
+    readyTimeout: READY_TIMEOUT,
+    keepaliveInterval: 10_000,
+    keepaliveCountMax: 3,
+    tryKeyboard: true
+  }
+
+  if (target.privateKey) {
+    config.privateKey = target.privateKey
+    if (target.passphrase) config.passphrase = target.passphrase
+  } else if (target.password) {
+    config.password = target.password
+  }
+
+  return config
+}
+
+function attachKeyboard(client: Client, target: SshTarget): void {
+  // 部分服务器强制 keyboard-interactive，用密码回答所有提示
+  client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
+    finish(prompts.map(() => target.password))
+  })
+}
+
+function openSftp(client: Client): Promise<SFTPWrapper | null> {
+  return new Promise((resolve) => {
+    client.sftp((error, sftp) => {
+      resolve(error ? null : sftp)
+    })
+  })
+}
+
+function sftpRealpath(sftp: SFTPWrapper, path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    sftp.realpath(path, (error, resolved) => {
+      if (error) reject(error)
+      else resolve(resolved)
+    })
+  })
+}
+
+export function connectSsh(
+  target: SshTarget,
+  size: { cols: number; rows: number },
+  handlers: SshShellHandlers
+): Promise<SshShellSession> {
+  return new Promise((resolve, reject) => {
+    const client = new Client()
+    let settled = false
+
+    const fail = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      client.end()
+      reject(new Error(toFriendlySshMessage(error)))
+    }
+
+    client.on('error', fail)
+    attachKeyboard(client, target)
+
+    client.on('ready', () => {
+      client.shell({ term: 'xterm-256color', cols: size.cols, rows: size.rows }, async (error, stream) => {
+        if (error) {
+          fail(error)
+          return
+        }
+
+        stream.on('data', (chunk: Buffer) => handlers.onData(chunk))
+        stream.on('close', () => handlers.onClose())
+        stream.on('error', () => {})
+
+        let sftp: SFTPWrapper | null = null
+        let homePath: string | null = null
+        try {
+          sftp = await openSftp(client)
+          if (sftp) homePath = await sftpRealpath(sftp, '.')
+        } catch {
+          sftp = null
+          homePath = null
+        }
+
+        settled = true
+        resolve({ client, stream, sftp, homePath })
+      })
+    })
+
+    client.on('close', () => {
+      if (!settled) fail(new Error('连接已关闭'))
+      else handlers.onClose()
+    })
+
+    client.connect(buildConfig(target))
+  })
+}
+
+export async function testSshConnection(target: SshTarget): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const client = new Client()
+    let done = false
+
+    const finish = (error?: unknown): void => {
+      if (done) return
+      done = true
+      client.end()
+      if (error) reject(new Error(toFriendlySshMessage(error)))
+      else resolve()
+    }
+
+    client.on('ready', () => finish())
+    client.on('error', (error) => finish(error))
+    client.on('close', () => finish(new Error('连接已关闭')))
+    attachKeyboard(client, target)
+    client.connect(buildConfig(target))
+  })
+}
+
+/** 建立不带 shell 的连接，供隧道与 SFTP 短连接使用。 */
+export function connectSshClient(target: SshTarget): Promise<Client> {
+  return new Promise((resolve, reject) => {
+    const client = new Client()
+    let settled = false
+
+    const fail = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      client.end()
+      reject(new Error(toFriendlySshMessage(error)))
+    }
+
+    client.on('error', fail)
+    attachKeyboard(client, target)
+    client.on('ready', () => {
+      if (settled) return
+      settled = true
+      client.removeListener('error', fail)
+      // 隧道关闭后仍可能有错误事件，保持静默避免进程退出
+      client.on('error', () => {})
+      resolve(client)
+    })
+    client.on('close', () => {
+      if (!settled) fail(new Error('连接已关闭'))
+    })
+
+    client.connect(buildConfig(target))
+  })
+}
+
+export function closeSshSession(session: SshShellSession): void {
+  try {
+    session.stream.close()
+  } catch {
+    // 已关闭时忽略
+  }
+  try {
+    session.client.end()
+  } catch {
+    // 已断开时忽略
+  }
+}
+
+function parentPath(path: string): string {
+  if (path === '/') return '/'
+  const trimmed = path.replace(/\/+$/, '')
+  const index = trimmed.lastIndexOf('/')
+  return index <= 0 ? '/' : trimmed.slice(0, index)
+}
+
+export async function listSshDir(sftp: SFTPWrapper | null, path: string): Promise<SshListDirResult> {
+  if (!sftp) throw new Error('SFTP 不可用，仅终端模式')
+
+  const resolved = await new Promise<string>((resolve, reject) => {
+    sftp.realpath(path, (error, value) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve(value)
+    })
+  })
+
+  const entries = await new Promise<SshDirEntry[]>((resolve, reject) => {
+    sftp.readdir(resolved, (error, list) => {
+      if (error) {
+        reject(new Error(toFriendlySshSftpMessage(error)))
+        return
+      }
+      const mapped: SshDirEntry[] = list.map((item) => ({
+        name: item.filename,
+        type: item.attrs.isDirectory()
+          ? 'dir'
+          : item.attrs.isFile()
+            ? 'file'
+            : item.attrs.isSymbolicLink()
+              ? 'link'
+              : 'other',
+        size: item.attrs.size,
+        modifiedAt: item.attrs.mtime ? item.attrs.mtime * 1000 : null
+      }))
+      mapped.sort((a, b) => {
+        if (a.type === 'dir' && b.type !== 'dir') return -1
+        if (a.type !== 'dir' && b.type === 'dir') return 1
+        return a.name.localeCompare(b.name)
+      })
+      resolve(mapped)
+    })
+  })
+
+  return { path: resolved, parent: parentPath(resolved), entries }
+}
+
+/** realpath 包装：统一转成可读中文错误。 */
+export async function resolveSftpPath(sftp: SFTPWrapper, path: string): Promise<string> {
+  try {
+    return await sftpRealpath(sftp, path)
+  } catch (error) {
+    throw new Error(toFriendlySshSftpMessage(error))
+  }
+}
+
+export function uploadSshFile(
+  sftp: SFTPWrapper,
+  localPath: string,
+  remotePath: string
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    sftp.fastPut(localPath, remotePath, (error) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve()
+    })
+  })
+}
+
+export function downloadSshFile(
+  sftp: SFTPWrapper,
+  remotePath: string,
+  localPath: string
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    sftp.fastGet(remotePath, localPath, (error) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve()
+    })
+  })
+}
+
+export function mkdirSsh(sftp: SFTPWrapper, remotePath: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    sftp.mkdir(remotePath, (error) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve()
+    })
+  })
+}
+
+export function writeSshFile(
+  sftp: SFTPWrapper,
+  remotePath: string,
+  content: string
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    sftp.writeFile(remotePath, Buffer.from(content, 'utf8'), (error) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve()
+    })
+  })
+}
+
+function execCommand(client: Client, command: string, timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      reject(new Error('指标采集超时'))
+    }, timeoutMs)
+
+    client.exec(command, (error, stream) => {
+      if (error) {
+        if (!done) {
+          done = true
+          clearTimeout(timer)
+          reject(new Error(toFriendlySshMessage(error)))
+        }
+        return
+      }
+
+      let output = ''
+      stream.on('data', (chunk: Buffer) => {
+        output += chunk.toString('utf8')
+      })
+      stream.stderr.on('data', () => {})
+      stream.on('close', () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve(output)
+      })
+      stream.on('error', (streamError: Error) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        reject(new Error(toFriendlySshMessage(streamError)))
+      })
+    })
+  })
+}
+
+function section(raw: string, name: string): string[] {
+  const lines = raw.split(/\r?\n/)
+  const start = lines.findIndex((line) => line.trim() === name)
+  if (start < 0) return []
+  const result: string[] = []
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i].trim()
+    if (/^#[A-Z]+$/.test(line)) break
+    if (line) result.push(line)
+  }
+  return result
+}
+
+function toNumber(value: string | undefined): number | null {
+  if (value === undefined) return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+/** 解析固定模板输出；缺失或格式不符的字段返回 null。 */
+export function parseSshMetrics(raw: string): SshMetrics {
+  const empty: SshMetrics = {
+    load1: null,
+    load5: null,
+    load15: null,
+    cpuCount: null,
+    memoryUsed: null,
+    memoryTotal: null,
+    diskUsed: null,
+    diskTotal: null,
+    uptimeSeconds: null,
+    netRxBytes: null,
+    netTxBytes: null
+  }
+
+  const load = section(raw, '#LOAD')[0]?.split(/\s+/)
+  if (load && load.length >= 3) {
+    empty.load1 = toNumber(load[0])
+    empty.load5 = toNumber(load[1])
+    empty.load15 = toNumber(load[2])
+  }
+
+  const memLine = section(raw, '#MEM').find((line) => line.startsWith('Mem:'))
+  if (memLine) {
+    const parts = memLine.split(/\s+/)
+    empty.memoryTotal = toNumber(parts[1])
+    empty.memoryUsed = toNumber(parts[2])
+  }
+
+  const diskLine = section(raw, '#DISK').find((line) => /^\S+\s+\d+\s+\d+\s+/.test(line))
+  if (diskLine) {
+    const parts = diskLine.split(/\s+/)
+    const totalKb = toNumber(parts[1])
+    const usedKb = toNumber(parts[2])
+    empty.diskTotal = totalKb === null ? null : totalKb * 1024
+    empty.diskUsed = usedKb === null ? null : usedKb * 1024
+  }
+
+  const cpu = toNumber(section(raw, '#CPU')[0])
+  empty.cpuCount = cpu === null || cpu <= 0 ? null : cpu
+
+  const uptime = toNumber(section(raw, '#UP')[0]?.split(/\s+/)[0])
+  empty.uptimeSeconds = uptime === null ? null : Math.floor(uptime)
+
+  let rxBytes = 0
+  let txBytes = 0
+  let hasNet = false
+  for (const line of section(raw, '#NET')) {
+    const match = /^([^:\s]+):\s*(.+)$/.exec(line)
+    if (!match || match[1] === 'lo') continue
+    const parts = match[2].trim().split(/\s+/)
+    const rx = toNumber(parts[0])
+    const tx = toNumber(parts[8])
+    if (rx === null || tx === null) continue
+    hasNet = true
+    rxBytes += rx
+    txBytes += tx
+  }
+  if (hasNet) {
+    empty.netRxBytes = rxBytes
+    empty.netTxBytes = txBytes
+  }
+
+  return empty
+}
+
+export async function readSshMetrics(client: Client): Promise<SshMetrics> {
+  const raw = await execCommand(client, METRICS_COMMAND, METRICS_TIMEOUT)
+  return parseSshMetrics(raw)
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message
+  }
+  return String(error)
+}
+
+export function toFriendlySshSftpMessage(error: unknown): string {
+  const code = (error as { code?: number }).code
+  const message = messageOf(error)
+  if (code === 2 || /no such file/i.test(message)) return '目录不存在'
+  if (code === 3 || /permission denied/i.test(message)) return '没有权限访问该目录'
+  if (/failure/i.test(message)) return 'SFTP 操作失败，目标可能禁用了 sftp subsystem'
+  return message
+}
+
+/** 把 ssh2 错误转成可读中文，避免堆栈与地址直接暴露。 */
+export function toFriendlySshMessage(error: unknown): string {
+  const message = messageOf(error)
+
+  if (/All configured authentication methods failed|authentication failure/i.test(message)) {
+    return '认证失败：请检查用户名、密码或私钥'
+  }
+  if (/Encrypted private.*passphrase|no passphrase/i.test(message)) {
+    return '私钥已加密，请填写私钥口令'
+  }
+  if (/Cannot parse privateKey|Unsupported key format/i.test(message)) {
+    return '私钥格式不正确'
+  }
+  if (/getaddrinfo|ENOTFOUND/i.test(message)) return '主机名无法解析'
+  if (/ECONNREFUSED/i.test(message)) return '目标端口拒绝连接'
+  if (/ETIMEDOUT|Timed out while waiting|timed out/i.test(message)) return '连接超时'
+  if (/EHOSTUNREACH/i.test(message)) return '主机不可达'
+  if (/handshake.*failed|no matching (host key|key exchange)/i.test(message)) return 'SSH 握手失败：算法不兼容'
+
+  return message.replace(/^Error:\s*/i, '')
+}

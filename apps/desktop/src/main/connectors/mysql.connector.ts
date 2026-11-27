@@ -1,0 +1,144 @@
+import { createConnection } from 'mysql2/promise'
+import type { QueryCell, QueryResult } from '../../shared/api'
+
+export interface MysqlTarget {
+  host: string
+  port: number
+  username: string
+  password: string
+  database: string
+}
+
+const CONNECT_TIMEOUT = 10_000
+const QUERY_TIMEOUT = 15_000
+export const ROW_LIMIT = 500
+
+function createClient(target: MysqlTarget) {
+  return createConnection({
+    host: target.host,
+    port: target.port,
+    user: target.username,
+    password: target.password,
+    database: target.database || undefined,
+    connectTimeout: CONNECT_TIMEOUT,
+    multipleStatements: false
+  })
+}
+
+export async function testMysqlConnection(target: MysqlTarget): Promise<void> {
+  const connection = await createClient(target)
+  try {
+    await connection.query('SELECT 1')
+  } finally {
+    await connection.end()
+  }
+}
+
+/** 归一化驱动返回值，保证 IPC 可序列化。 */
+function normalizeValue(value: unknown): QueryCell {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'bigint') return value.toString()
+  if (value instanceof Date) return value.toISOString()
+  if (Buffer.isBuffer(value)) return `0x${value.toString('hex')}`
+  if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') return value
+  return JSON.stringify(value)
+}
+
+export async function runMysqlQuery(target: MysqlTarget, sql: string, limit = ROW_LIMIT): Promise<QueryResult> {
+  const started = Date.now()
+  const connection = await createClient(target)
+
+  try {
+    const [rows, fields] = await connection.query({ sql, rowsAsArray: true, timeout: QUERY_TIMEOUT })
+    const columns = (fields ?? []).map((field) => field.name)
+    const all = (rows as unknown[][]).map((row) => row.map(normalizeValue))
+
+    return {
+      columns,
+      rows: all.slice(0, limit),
+      rowCount: all.length,
+      durationMs: Date.now() - started,
+      truncated: all.length > limit
+    }
+  } finally {
+    await connection.end()
+  }
+}
+
+export interface MysqlWriteResult {
+  affectedRows: number
+  durationMs: number
+}
+
+/**
+ * 执行单条 DML。语句已由写守卫校验，这里只负责执行与行数归一化。
+ * 调用方负责只读连接与二次确认校验。
+ */
+export async function runMysqlWrite(target: MysqlTarget, statement: string): Promise<MysqlWriteResult> {
+  const started = Date.now()
+  const connection = await createClient(target)
+
+  try {
+    const [result] = await connection.query({ sql: statement, timeout: QUERY_TIMEOUT })
+    const affectedRows = Array.isArray(result)
+      ? result.length
+      : Number((result as { affectedRows?: number }).affectedRows ?? 0)
+    return { affectedRows, durationMs: Date.now() - started }
+  } finally {
+    await connection.end()
+  }
+}
+
+/**
+ * 用 EXPLAIN 汇总预估扫描行数。EXPLAIN 失败时返回 null，由界面标注「无法预估」。
+ * INSERT 固定按 1 行返回。
+ */
+export async function estimateMysqlWriteImpact(
+  target: MysqlTarget,
+  statement: string,
+  kind: 'insert' | 'update' | 'delete'
+): Promise<number | null> {
+  if (kind === 'insert') return 1
+
+  const connection = await createClient(target)
+  try {
+    const [rows] = await connection.query({ sql: `EXPLAIN ${statement}`, timeout: QUERY_TIMEOUT })
+    if (!Array.isArray(rows)) return null
+
+    let total = 0
+    for (const row of rows as Record<string, unknown>[]) {
+      const value = Number(row.rows)
+      if (Number.isFinite(value) && value > 0) total += value
+    }
+    return total
+  } catch {
+    return null
+  } finally {
+    await connection.end()
+  }
+}
+
+/** 把驱动错误转成可读中文，避免原始堆栈直接暴露给界面。 */export function toFriendlyMessage(error: unknown): string {
+  const code = (error as { code?: string }).code
+  switch (code) {
+    case 'ER_ACCESS_DENIED_ERROR':
+      return '用户名或密码错误'
+    case 'ER_BAD_DB_ERROR':
+      return '数据库不存在'
+    case 'ER_NO_DB_ERROR':
+      return '未选择数据库：请编辑连接填写数据库名，或在 SQL 中使用「库名.表名」'
+    case 'ECONNREFUSED':
+      return '目标端口拒绝连接'
+    case 'ETIMEDOUT':
+      return '连接超时'
+    case 'ENOTFOUND':
+      return '主机名无法解析'
+    case 'EHOSTUNREACH':
+      return '主机不可达'
+    default: {
+      const sqlMessage = (error as { sqlMessage?: string }).sqlMessage
+      if (sqlMessage) return sqlMessage
+      return error instanceof Error ? error.message : '连接失败'
+    }
+  }
+}

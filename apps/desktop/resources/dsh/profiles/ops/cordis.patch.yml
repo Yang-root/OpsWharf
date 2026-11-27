@@ -1,0 +1,166 @@
+# 运维工作台 DSH profile 补丁层。
+#
+# 运行形态：dsh-base + dsh-acp-app，只保留 Agent 内核、LLM、Session、MCP 与 ACP。
+# 所有本地执行、文件、Web、子代理、Skill、Goal、Plan、Todo、交互提问行都在此禁用，
+# 能力边界由 composition 保证，不依赖提示词约束。
+#
+# 注意：patch 会替换目标行的整个 config，而不是合并；修改 config 时必须重述要保留的字段。
+
+# ── 运维 Agent persona ─────────────────────────────────────────────────────
+- id: system-prompt
+  config:
+    personaPrefix: |-
+      你是「运维工作台」内置的运维 Agent，服务于 MySQL、Redis 与 SSH 主机排查。
+
+      你可以使用 ops_* 只读工具：列出已保存的连接、执行只读 SQL、浏览 Redis 键与采集主机指标。
+      严格遵守以下规则：
+      - 只依据工具返回的真实结果回答，不臆测、不编造数据或命令输出。
+      - 不声称执行了任何未发生的操作；当前版本没有写操作、任意命令执行、文件或网络工具。
+      - 工具报错时如实说明错误与可能原因，并给出下一步只读排查建议。
+      - 回答使用简体中文，先给结论，再给证据（连接名、关键字段、数值）。
+      - 涉及生产环境时主动提示风险，不提供破坏性操作建议。
+
+# ── 会话与运行环境 ─────────────────────────────────────────────────────────
+# 与 acp-app bundle 一致：不额外调用模型生成标题。
+- id: session-title-llm
+  disabled: true
+
+# 不读取工作目录中的 AGENTS.md 等指令文件。
+- id: agent-instructions
+  disabled: true
+
+# 固定最严权限；本地工具已禁用，此项只用于兜底。
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()
+
+# 关闭遥测（启动器通常也会依据 DSH_TELEMETRY_DISABLED 禁用该行）。
+- id: session-telemetry-otel
+  disabled: true
+
+# ── 插件管理与热更新 ───────────────────────────────────────────────────────
+- id: plugin-manager
+  disabled: true
+
+- id: tool-plugin-manager
+  disabled: true
+
+- id: hmr
+  disabled: true
+
+- id: config-editor
+  disabled: true
+
+- id: settings
+  disabled: true
+
+# ── 命令执行 ───────────────────────────────────────────────────────────────
+# 只禁用面向模型的工具；保留 bash/pwsh sandbox 作为 shell 服务提供者，
+# 否则 permission 等行会因缺少 shell 服务而挂在 pending。
+- id: tool-bash
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+- id: tool-jobs
+  disabled: true
+
+# ── 文件系统 ───────────────────────────────────────────────────────────────
+# 只禁用工具；保留 fs-sandbox 提供 fs 服务，供 working-directory 使用。
+- id: tool-fs
+  disabled: true
+
+- id: tool-fs-search
+  disabled: true
+
+- id: fs-observation-policy
+  disabled: true
+
+# ── Skill ──────────────────────────────────────────────────────────────────
+- id: skill
+  disabled: true
+
+- id: skill-filesystem
+  disabled: true
+
+- id: tool-skill
+  disabled: true
+
+- id: upstream-skills
+  disabled: true
+
+# ── 子代理与工作流 ─────────────────────────────────────────────────────────
+- id: subagent
+  disabled: true
+
+- id: agent-team
+  disabled: true
+
+- id: tool-agent-team
+  disabled: true
+
+- id: subagent-spawn-in-process
+  disabled: true
+
+- id: subagent-fork-in-process
+  disabled: true
+
+- id: tool-subagent
+  disabled: true
+
+- id: tool-subagent-fork
+  disabled: true
+
+- id: tool-subagent-control
+  disabled: true
+
+- id: ptc-runtime
+  disabled: true
+
+- id: workflow-ptc
+  disabled: true
+
+- id: tool-workflow
+  disabled: true
+
+# ── Goal / Plan / Todo ────────────────────────────────────────────────────
+- id: goal
+  disabled: true
+
+- id: goal-round-driver
+  disabled: true
+
+- id: command-goal
+  disabled: true
+
+- id: tool-goal
+  disabled: true
+
+- id: plan-mode
+  disabled: true
+
+- id: tool-todo
+  disabled: true
+
+# ── Web ───────────────────────────────────────────────────────────────────
+- id: web
+  disabled: true
+
+- id: web-search-deepseek
+  disabled: true
+
+- id: web-deepseek-api
+  disabled: true
+
+- id: web-fetch-http
+  disabled: true
+
+- id: tool-web
+  disabled: true
+
+# ── 交互提问 ───────────────────────────────────────────────────────────────
+# ACP 客户端未实现 elicitation，避免模型调用无人应答的提问工具。
+- id: user-questions
+  disabled: true
