@@ -1,4 +1,5 @@
 import { createConnection } from 'mysql2/promise'
+import type { SslOptions } from './tls-options'
 import type { QueryCell, QueryResult, SqlObjectColumn, SqlObjectTable } from '../../shared/api'
 
 export interface MysqlTarget {
@@ -7,6 +8,8 @@ export interface MysqlTarget {
   username: string
   password: string
   database: string
+  /** TLS 选项；缺省不加密，见 connectors/tls-options.ts */
+  ssl?: SslOptions
 }
 
 const CONNECT_TIMEOUT = 10_000
@@ -21,7 +24,8 @@ function createClient(target: MysqlTarget) {
     password: target.password,
     database: target.database || undefined,
     connectTimeout: CONNECT_TIMEOUT,
-    multipleStatements: false
+    multipleStatements: false,
+    ...(target.ssl ? { ssl: target.ssl } : {})
   })
 }
 

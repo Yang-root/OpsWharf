@@ -1,5 +1,6 @@
 import { Client } from 'pg'
 import type { QueryCell, QueryResult, SqlObjectColumn, SqlObjectTable } from '../../shared/api'
+import type { SslOptions } from './tls-options'
 
 export interface PostgresTarget {
   host: string
@@ -7,6 +8,8 @@ export interface PostgresTarget {
   username: string
   password: string
   database: string
+  /** TLS 选项；缺省不加密，见 connectors/tls-options.ts */
+  ssl?: SslOptions
 }
 
 const CONNECT_TIMEOUT = 10_000
@@ -23,7 +26,8 @@ async function createClient(target: PostgresTarget): Promise<Client> {
     connectionTimeoutMillis: CONNECT_TIMEOUT,
     query_timeout: QUERY_TIMEOUT,
     statement_timeout: QUERY_TIMEOUT,
-    application_name: 'ops-agent-desktop'
+    application_name: 'ops-agent-desktop',
+    ...(target.ssl ? { ssl: target.ssl } : {})
   })
   await client.connect()
   return client

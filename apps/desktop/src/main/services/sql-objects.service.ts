@@ -6,6 +6,8 @@ import type {
   SqlObjectTable,
   SqlObjectTablesInput
 } from '../../shared/api'
+import type { SslOptions } from '../connectors/tls-options'
+import { sslOptionsFor } from '../connectors/tls-options'
 import {
   listMysqlColumns,
   listMysqlNamespaces,
@@ -33,6 +35,8 @@ interface SqlObjectTarget {
   username: string
   password: string
   database: string
+  /** TLS 选项；缺省不加密 */
+  ssl?: SslOptions
 }
 
 type SqlConnection = StoredConnection & { type: 'mysql' | 'postgres' | 'sqlite' }
@@ -61,7 +65,8 @@ async function resolveTarget(connection: StoredConnection): Promise<SqlObjectTar
     port: connection.port,
     username: connection.username,
     password,
-    database: connection.database
+    database: connection.database,
+    ssl: sslOptionsFor(connection)
   }
 }
 

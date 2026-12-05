@@ -8,6 +8,7 @@ import type {
 import { explainMysqlQuery } from '../connectors/mysql.connector'
 import { explainPostgresQuery } from '../connectors/postgres.connector'
 import { readConnections, type StoredConnection } from '../models/connection.repository'
+import { sslOptionsFor } from '../connectors/tls-options'
 import { getSecret } from '../models/secret.store'
 import {
   MAX_RAW_PLAN_CHARS,
@@ -50,7 +51,8 @@ export async function explainSql(input: SqlExplainInput): Promise<SqlOptimizatio
     port: connection.port,
     username: connection.username,
     password,
-    database: connection.database
+    database: connection.database,
+    ssl: sslOptionsFor(connection)
   }
 
   const raw =

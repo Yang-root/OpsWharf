@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { parsePortableFile, toPortable } from './connection-io'
 
+const CA_PEM = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----'
+const FINGERPRINT = `SHA256:${'A'.repeat(43)}`
+
 const record = {
   id: 'c1',
   name: 'mysql-prod',
@@ -187,5 +190,108 @@ describe('parsePortableFile', () => {
     expect(() => parsePortableFile(null)).toThrow('文件格式不正确')
     expect(() => parsePortableFile({ version: 1 })).toThrow('文件格式不正确')
     expect(() => parsePortableFile('[]')).toThrow('文件格式不正确')
+  })
+})
+
+describe('TLS 与主机指纹（042）', () => {
+  it('导出保留 TLS 模式、CA 与 SSH 指纹', () => {
+    const exported = toPortable([
+      {
+        ...record,
+        tlsMode: 'verify-full',
+        tlsCa: CA_PEM
+      },
+      {
+        name: 'web-01',
+        type: 'ssh' as const,
+        host: '10.0.0.2',
+        port: 22,
+        username: 'ops',
+        database: '',
+        env: 'prod' as const,
+        group: '',
+        readonly: true,
+        hostKeyFingerprint: FINGERPRINT
+      }
+    ])
+
+    expect(exported[0].tlsMode).toBe('verify-full')
+    expect(exported[0].tlsCa).toBe(CA_PEM)
+    expect(exported[1].hostKeyFingerprint).toBe(FINGERPRINT)
+  })
+
+  it('默认 disable 不写入导出文件', () => {
+    const exported = toPortable([{ ...record, tlsMode: 'disable' }])
+    expect(exported[0].tlsMode).toBeUndefined()
+  })
+
+  it('导入可还原新字段，旧格式仍按默认处理', () => {
+    const parsed = parsePortableFile({
+      version: 1,
+      connections: [
+        {
+          name: 'pg',
+          type: 'postgres',
+          host: '10.0.0.3',
+          port: 5432,
+          username: 'reader',
+          database: 'shop',
+          env: 'prod',
+          group: '',
+          readonly: true,
+          tlsMode: 'verify-ca',
+          tlsCa: CA_PEM
+        },
+        {
+          name: 'legacy',
+          type: 'mysql',
+          host: '10.0.0.4',
+          port: 3306,
+          username: 'reader',
+          database: '',
+          env: 'test',
+          group: '',
+          readonly: true
+        }
+      ]
+    })
+
+    expect(parsed.items[0].tlsMode).toBe('verify-ca')
+    expect(parsed.items[0].tlsCa).toBe(CA_PEM)
+    expect(parsed.items[1].tlsMode).toBeUndefined()
+  })
+
+  it('非法 TLS 模式与指纹不进入导入结果', () => {
+    const parsed = parsePortableFile({
+      connections: [
+        {
+          name: 'bad',
+          type: 'mysql',
+          host: 'h',
+          port: 3306,
+          username: 'u',
+          database: '',
+          env: 'test',
+          group: '',
+          readonly: true,
+          tlsMode: 'bogus'
+        },
+        {
+          name: 'ssh-bad',
+          type: 'ssh',
+          host: 'h2',
+          port: 22,
+          username: 'u',
+          database: '',
+          env: 'test',
+          group: '',
+          readonly: true,
+          hostKeyFingerprint: 'md5:aa'
+        }
+      ]
+    })
+
+    expect(parsed.items[0].tlsMode).toBeUndefined()
+    expect(parsed.items[1].hostKeyFingerprint).toBeUndefined()
   })
 })

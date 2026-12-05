@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { BrowserWindow, dialog, type WebContents } from 'electron'
+import { appendAiAudit } from '../ai/audit'
 import type { Client, ClientChannel, SFTPWrapper } from 'ssh2'
 import type {
   BatchMetricsInput,
@@ -17,6 +18,7 @@ import type {
   SshListDirResult,
   SshMetrics,
   SshMetricsHistory,
+  SshProbeResult,
   SshMetricsSample,
   SshMkdirInput,
   SshMkdirResult,
@@ -29,6 +31,7 @@ import type {
 import {
   closeSshSession,
   connectSsh,
+  probeHostKey as probeHostKeyAt,
   downloadSshFile,
   listSshDir,
   mkdirSsh,
@@ -39,7 +42,7 @@ import {
   writeSshFile,
   type SshTarget
 } from '../connectors/ssh.connector'
-import { readConnections, type StoredConnection } from '../models/connection.repository'
+import { readConnections, rememberHostKey, type StoredConnection } from '../models/connection.repository'
 import { getSecret } from '../models/secret.store'
 import {
   assertMkdirName,
@@ -97,9 +100,58 @@ export async function resolveSshTarget(connectionId: string): Promise<ResolvedSs
       username: connection.username,
       password,
       privateKey,
-      passphrase
+      passphrase,
+      hostKeyFingerprint: connection.hostKeyFingerprint ?? '',
+      // 首次连接拿到指纹：立即落盘并留审计；已有指纹时仓库层拒绝覆盖
+      onTrustHostKey: (info) => {
+        void trustHostKey(connection, info)
+      }
     }
   }
+}
+
+/** 只读取主机公钥指纹：只接受 host/port，不接收用户名与密码。 */
+export async function probeHostKey(input: {
+  host?: unknown
+  port?: unknown
+}): Promise<SshProbeResult> {
+  const host = typeof input?.host === 'string' ? input.host.trim() : ''
+  const port = Number(input?.port)
+
+  if (!host) return { ok: false, message: '主机不能为空' }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, message: '端口需在 1-65535 之间' }
+  }
+
+  try {
+    const info = await probeHostKeyAt(host, port)
+    return { ok: true, message: '已读取主机指纹，请与运维提供的指纹核对', ...info }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : '读取主机指纹失败' }
+  }
+}
+
+/**
+ * 首次连接的主机公钥信任（TOFU）。只在配置里没有指纹时生效；
+ * 已固定的指纹永不覆盖，覆盖等于取消锁定。
+ */
+async function trustHostKey(
+  connection: StoredConnection,
+  info: { fingerprint: string; algorithm: string }
+): Promise<void> {
+  const saved = await rememberHostKey(connection.id, info.fingerprint)
+  if (!saved) return
+
+  void appendAiAudit({
+    at: new Date().toISOString(),
+    source: 'user',
+    tool: 'ui_ssh_trust_host_key',
+    connectionId: connection.id,
+    status: 'ok',
+    durationMs: 0,
+    approval: 'allowed',
+    args: `${connection.host}:${connection.port} ${info.algorithm} ${info.fingerprint.slice(0, 20)}…`
+  })
 }
 
 function emitData(session: SshSession, chunk: Buffer): void {

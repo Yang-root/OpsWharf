@@ -9,6 +9,15 @@ export interface AppInfo {
 export type ConnectionType = 'mysql' | 'postgres' | 'redis' | 'ssh' | 'sqlite' | 'mongodb'
 export type Environment = 'prod' | 'test' | 'local'
 
+/**
+ * 数据库 TLS 模式：
+ * - disable：不加密
+ * - require：加密但不校验证书（无法防中间人）
+ * - verify-ca：校验证书链，跳过主机名
+ * - verify-full：校验证书链与主机名
+ */
+export type TlsMode = 'disable' | 'require' | 'verify-ca' | 'verify-full'
+
 export interface ConnectionSummary {
   id: string
   name: string
@@ -25,6 +34,12 @@ export interface ConnectionSummary {
   /** 自定义分组；为空时按 env 归组 */
   group: string
   readonly: boolean
+  /** MySQL / PostgreSQL 的 TLS 模式；其他类型恒为 disable */
+  tlsMode: TlsMode
+  /** CA 证书 PEM 文本；仅 verify-* 使用，公共材料，可随连接导出 */
+  tlsCa: string
+  /** SSH 主机公钥 SHA-256 指纹，格式 `SHA256:<base64>`；空表示尚未固定 */
+  hostKeyFingerprint: string
   hasSecret: boolean
   hasPrivateKey: boolean
   createdAt: string
@@ -50,12 +65,27 @@ export interface ConnectionInput {
   env: Environment
   group?: string
   readonly: boolean
+  /** MySQL / PostgreSQL 的 TLS 模式；缺省 disable */
+  tlsMode?: TlsMode
+  /** CA 证书 PEM 文本；verify-* 必填 */
+  tlsCa?: string
+  /** SSH 主机公钥指纹；保存后用于固定主机身份 */
+  hostKeyFingerprint?: string
 }
 
 export interface TestConnectionResult {
   ok: boolean
   message: string
   latencyMs?: number
+}
+
+/** SSH 主机公钥探测结果：只读取 host key，不做认证。 */
+export interface SshProbeResult {
+  ok: boolean
+  message: string
+  /** `SHA256:<base64>` */
+  fingerprint?: string
+  algorithm?: string
 }
 
 /** 连接配置导入导出：不包含 id、密码、私钥与时间戳。 */
@@ -73,6 +103,10 @@ export interface ConnectionPortable {
   env: Environment
   group: string
   readonly: boolean
+  /** TLS 模式与 CA 是公共材料，随连接导出 */
+  tlsMode?: TlsMode
+  tlsCa?: string
+  hostKeyFingerprint?: string
 }
 
 export interface ConnectionExportResult {
@@ -1361,6 +1395,7 @@ export interface DesktopApi {
     closeTunnel: (input: SshTunnelCloseInput) => Promise<void>
     listTunnels: () => Promise<SshTunnelInfo[]>
     batchMetrics: (input: BatchMetricsInput) => Promise<BatchMetricsResult>
+    probeHostKey: (input: { host: string; port: number }) => Promise<SshProbeResult>
     onData: (listener: (event: SshDataEvent) => void) => () => void
     onClose: (listener: (event: SshCloseEvent) => void) => () => void
   }

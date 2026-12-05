@@ -36,6 +36,7 @@ import { appendAiAudit, summarizeAuditArgs } from '../ai/audit'
 import { getSecret } from '../models/secret.store'
 import { assertReadOnlySql } from './sql-guard'
 import { dialectOf } from './sql-dialect'
+import { sslOptionsFor } from '../connectors/tls-options'
 import {
   buildPageSql,
   finalizePageResult,
@@ -79,7 +80,8 @@ async function resolveTarget(connection: StoredConnection): Promise<MysqlTarget>
     port: connection.port,
     username: connection.username,
     password,
-    database: connection.database
+    database: connection.database,
+    ssl: sslOptionsFor(connection)
   }
 }
 
@@ -91,7 +93,8 @@ async function resolvePostgresTarget(connection: StoredConnection): Promise<Post
     port: connection.port,
     username: connection.username,
     password,
-    database: connection.database
+    database: connection.database,
+    ssl: sslOptionsFor(connection)
   }
 }
 

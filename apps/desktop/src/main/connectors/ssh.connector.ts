@@ -1,5 +1,6 @@
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import type { DiagnosisLogSource, SshDirEntry, SshListDirResult, SshMetrics } from '../../shared/api'
+import { fingerprintHostKey, hostKeyAlgorithm, sameFingerprint } from './ssh-hostkey'
 
 export interface SshTarget {
   host: string
@@ -8,6 +9,10 @@ export interface SshTarget {
   password: string
   privateKey: string
   passphrase: string
+  /** 已保存的主机公钥指纹；空表示尚未固定（首次连接后由调用方落盘） */
+  hostKeyFingerprint?: string
+  /** 首次连接拿到指纹时回调，供上层写仓储与审计；已固定时永不调用 */
+  onTrustHostKey?: (info: { fingerprint: string; algorithm: string }) => void
 }
 
 export interface SshShellHandlers {
@@ -51,7 +56,7 @@ const METRICS_COMMAND = [
   'cat /proc/uptime 2>/dev/null'
 ].join('; ')
 
-function buildConfig(target: SshTarget): ConnectConfig {
+function buildConfig(target: SshTarget, onMismatch: (message: string) => void): ConnectConfig {
   const config: ConnectConfig = {
     host: target.host,
     port: target.port,
@@ -62,6 +67,27 @@ function buildConfig(target: SshTarget): ConnectConfig {
     tryKeyboard: true
   }
 
+  // 主机指纹校验：已固定则必须匹配；未固定则本次信任并交由上层落盘（TOFU）
+  const expected = (target.hostKeyFingerprint ?? '').trim()
+  config.hostVerifier = (key: Buffer, verify?: (valid: boolean) => void): boolean => {
+    const actual = fingerprintHostKey(key)
+    if (!expected) {
+      target.onTrustHostKey?.({ fingerprint: actual, algorithm: hostKeyAlgorithm(key) })
+      verify?.(true)
+      return true
+    }
+    if (sameFingerprint(expected, actual)) {
+      verify?.(true)
+      return true
+    }
+    onMismatch(
+      `主机指纹与已保存的不一致（已保存 ${expected}，本次为 ${actual}）。` +
+        '可能是主机被更换或遭中间人劫持，已拒绝连接。请核实后再修改连接配置。'
+    )
+    verify?.(false)
+    return false
+  }
+
   if (target.privateKey) {
     config.privateKey = target.privateKey
     if (target.passphrase) config.passphrase = target.passphrase
@@ -70,6 +96,60 @@ function buildConfig(target: SshTarget): ConnectConfig {
   }
 
   return config
+}
+
+/** 指纹不匹配的原因按连接保存，避免并发连接互相覆盖。 */
+const mismatchMessages = new WeakMap<Client, string>()
+
+function buildConfigFor(client: Client, target: SshTarget): ConnectConfig {
+  return buildConfig(target, (message) => mismatchMessages.set(client, message))
+}
+
+function toSshError(client: Client, error: unknown): Error {
+  const mismatch = mismatchMessages.get(client)
+  return new Error(mismatch ?? toFriendlySshMessage(error))
+}
+
+/**
+ * 只读取主机公钥，不做认证。返回 `SHA256:` 指纹，供连接表单人工核对。
+ * 一旦拿到公钥立即中止握手，不发送任何凭据。
+ */export function probeHostKey(
+  host: string,
+  port: number,
+  timeoutMs = 5_000
+): Promise<{ fingerprint: string; algorithm: string }> {
+  return new Promise((resolve, reject) => {
+    const client = new Client()
+    let settled = false
+
+    const finish = (error?: Error, value?: { fingerprint: string; algorithm: string }): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        client.destroy()
+      } catch {
+        // 已销毁时忽略
+      }
+      if (error) reject(error)
+      else resolve(value as { fingerprint: string; algorithm: string })
+    }
+
+    const timer = setTimeout(() => finish(new Error('读取主机指纹超时（5 秒）')), timeoutMs)
+
+    client.on('error', (error) => finish(toSshError(client, error)))
+    client.on('ready', () => finish(new Error('该主机未要求校验公钥即可连接，已中止')))
+    client.connect({
+      host,
+      port,
+      username: 'ops-probe',
+      readyTimeout: timeoutMs,
+      hostVerifier: (key: Buffer): boolean => {
+        finish(undefined, { fingerprint: fingerprintHostKey(key), algorithm: hostKeyAlgorithm(key) })
+        return false
+      }
+    })
+  })
 }
 
 function attachKeyboard(client: Client, target: SshTarget): void {
@@ -109,7 +189,7 @@ export function connectSsh(
       if (settled) return
       settled = true
       client.end()
-      reject(new Error(toFriendlySshMessage(error)))
+      reject(toSshError(client, error))
     }
 
     client.on('error', fail)
@@ -146,7 +226,7 @@ export function connectSsh(
       else handlers.onClose()
     })
 
-    client.connect(buildConfig(target))
+    client.connect(buildConfigFor(client, target))
   })
 }
 
@@ -159,7 +239,7 @@ export async function testSshConnection(target: SshTarget): Promise<void> {
       if (done) return
       done = true
       client.end()
-      if (error) reject(new Error(toFriendlySshMessage(error)))
+      if (error) reject(toSshError(client, error))
       else resolve()
     }
 
@@ -167,7 +247,7 @@ export async function testSshConnection(target: SshTarget): Promise<void> {
     client.on('error', (error) => finish(error))
     client.on('close', () => finish(new Error('连接已关闭')))
     attachKeyboard(client, target)
-    client.connect(buildConfig(target))
+    client.connect(buildConfigFor(client, target))
   })
 }
 
@@ -181,7 +261,7 @@ export function connectSshClient(target: SshTarget): Promise<Client> {
       if (settled) return
       settled = true
       client.end()
-      reject(new Error(toFriendlySshMessage(error)))
+      reject(toSshError(client, error))
     }
 
     client.on('error', fail)
@@ -198,7 +278,7 @@ export function connectSshClient(target: SshTarget): Promise<Client> {
       if (!settled) fail(new Error('连接已关闭'))
     })
 
-    client.connect(buildConfig(target))
+    client.connect(buildConfigFor(client, target))
   })
 }
 
@@ -338,7 +418,7 @@ function execCommand(
         if (!done) {
           done = true
           clearTimeout(timer)
-          reject(new Error(toFriendlySshMessage(error)))
+          reject(toSshError(client, error))
         }
         return
       }

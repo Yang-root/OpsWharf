@@ -14,7 +14,13 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ConnectionInput, ConnectionSummary, Environment, TestConnectionResult } from '@shared/api'
+import type {
+  ConnectionInput,
+  ConnectionSummary,
+  Environment,
+  TestConnectionResult,
+  TlsMode
+} from '@shared/api'
 import { useConnectionStore } from '../../stores/connection.store'
 import { confirmAction } from '../../lib/feedback'
 import { ErrorNotice } from '../layout/ErrorNotice'
@@ -33,7 +39,10 @@ const EMPTY: ConnectionInput = {
   mongoUri: '',
   env: 'test',
   group: '',
-  readonly: true
+  readonly: true,
+  tlsMode: 'disable',
+  tlsCa: '',
+  hostKeyFingerprint: ''
 }
 
 const ENV_OPTIONS: { value: Environment; label: string }[] = [
@@ -82,6 +91,8 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [showPassword, setShowPassword] = useState(false)
   const [testChanged, setTestChanged] = useState(false)
+  const [probing, setProbing] = useState(false)
+  const [probeMessage, setProbeMessage] = useState<string | null>(null)
   const baseline = useRef('')
   const requestSequence = useRef(0)
   const formRef = useRef<HTMLDivElement>(null)
@@ -112,7 +123,10 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
         mongoUri: editing.mongoUri,
         env: editing.env,
         group: editing.group,
-        readonly: editing.readonly
+        readonly: editing.readonly,
+        tlsMode: editing.tlsMode,
+        tlsCa: editing.tlsCa,
+        hostKeyFingerprint: editing.hostKeyFingerprint
       }
       setForm(initial)
       baseline.current = JSON.stringify(initial)
@@ -158,6 +172,22 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
       if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) errors.port = '端口必须是 1–65535 的整数'
       if (form.type !== 'redis' && !form.username.trim()) errors.username = '请填写用户名'
     }
+
+    // TLS：校验证书的模式必须提供可识别的 PEM
+    if (form.type === 'mysql' || form.type === 'postgres') {
+      const verify = form.tlsMode === 'verify-ca' || form.tlsMode === 'verify-full'
+      const ca = (form.tlsCa ?? '').trim()
+      if (verify && !ca) errors.tlsCa = '校验证书需要提供 CA 证书'
+      else if (ca && !ca.includes('-----BEGIN CERTIFICATE-----')) {
+        errors.tlsCa = '请粘贴 PEM 格式的证书（含 BEGIN CERTIFICATE 行）'
+      }
+    }
+
+    // SSH：已填指纹必须是 SHA256 格式
+    const fingerprint = (form.hostKeyFingerprint ?? '').trim()
+    if (form.type === 'ssh' && fingerprint && !/^SHA256:[A-Za-z0-9+/]{43}=?$/.test(fingerprint)) {
+      errors.hostKeyFingerprint = '指纹格式不正确，应为 SHA256: 开头'
+    }
     setFieldErrors(errors)
     return Object.keys(errors).length === 0
   }
@@ -176,6 +206,30 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
       if (sequence === requestSequence.current) setError(err instanceof Error ? err.message : '测试失败')
     } finally {
       if (sequence === requestSequence.current) setTesting(false)
+    }
+  }
+
+  async function handleProbeHostKey(): Promise<void> {
+    if (probing) return
+    const host = form.host.trim()
+    if (!host) {
+      setFieldErrors({ host: '请先填写主机地址' })
+      return
+    }
+    setProbing(true)
+    setProbeMessage(null)
+    try {
+      const result = await window.api.ssh.probeHostKey({ host, port: form.port })
+      if (result.ok && result.fingerprint) {
+        patch({ hostKeyFingerprint: result.fingerprint })
+        setProbeMessage(`${result.message}（${result.algorithm ?? '未知算法'}）`)
+      } else {
+        setProbeMessage(result.message)
+      }
+    } catch (err) {
+      setProbeMessage(err instanceof Error ? err.message : '读取主机指纹失败')
+    } finally {
+      setProbing(false)
     }
   }
 
@@ -425,6 +479,38 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
               </>
             )}
 
+            {(form.type === 'mysql' || form.type === 'postgres') && (
+              <>
+                <Field label="TLS 模式">
+                  <select
+                    className="field"
+                    value={form.tlsMode ?? 'disable'}
+                    onChange={(e) => patch({ tlsMode: e.target.value as TlsMode })}
+                  >
+                    <option value="disable">关闭（不加密）</option>
+                    <option value="require">仅加密（不校验证书，无法防中间人）</option>
+                    <option value="verify-ca">校验 CA 证书</option>
+                    <option value="verify-full">校验 CA 证书与主机名</option>
+                  </select>
+                </Field>
+
+                {(form.tlsMode === 'verify-ca' || form.tlsMode === 'verify-full') && (
+                  <div className="col-span-2">
+                    <Field label="CA 证书（PEM）" error={fieldErrors.tlsCa}>
+                      <textarea
+                        rows={4}
+                        spellCheck={false}
+                        className="field h-auto resize-none py-2 font-mono text-[12px] leading-5"
+                        value={form.tlsCa ?? ''}
+                        placeholder="-----BEGIN CERTIFICATE-----"
+                        onChange={(e) => patch({ tlsCa: e.target.value })}
+                      />
+                    </Field>
+                  </div>
+                )}
+              </>
+            )}
+
             <Field label="分组（可选）">
               <input
                 className="field"
@@ -464,6 +550,41 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
                     onChange={(e) => patch({ passphrase: e.target.value })}
                   />
                 </Field>
+
+                <div
+                  className="col-span-2 flex flex-col gap-1.5"
+                  data-field-error={fieldErrors.hostKeyFingerprint ? 'true' : undefined}
+                >
+                  <span className="text-[12px] font-medium text-muted">
+                    主机指纹（首次连接自动固定，指纹变化会拒绝连接）
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      className="field min-w-0 flex-1 font-mono text-[12px]"
+                      value={form.hostKeyFingerprint ?? ''}
+                      placeholder="SHA256:… 可留空，首次连接后自动记录"
+                      onChange={(e) => patch({ hostKeyFingerprint: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary shrink-0"
+                      disabled={probing}
+                      onClick={() => void handleProbeHostKey()}
+                    >
+                      {probing ? '读取中…' : '读取指纹'}
+                    </button>
+                  </div>
+                  {fieldErrors.hostKeyFingerprint && (
+                    <span role="alert" className="text-[12px] leading-5 text-danger">
+                      {fieldErrors.hostKeyFingerprint}
+                    </span>
+                  )}
+                  {probeMessage && (
+                    <span role="status" className="text-[12px] leading-5 text-muted">
+                      {probeMessage}
+                    </span>
+                  )}
+                </div>
               </>
             )}
           </div>

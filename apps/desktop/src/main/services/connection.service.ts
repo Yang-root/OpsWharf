@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, X509Certificate } from 'node:crypto'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { BrowserWindow, dialog } from 'electron'
@@ -9,7 +9,8 @@ import type {
   ConnectionSummary,
   ConnectionType,
   Environment,
-  TestConnectionResult
+  TestConnectionResult,
+  TlsMode
 } from '../../shared/api'
 import { testMysqlConnection, toFriendlyMessage } from '../connectors/mysql.connector'
 import {
@@ -21,11 +22,55 @@ import { testSshConnection } from '../connectors/ssh.connector'
 import { testSqliteConnection } from '../connectors/sqlite.connector'
 import { testMongoConnection } from '../connectors/mongodb.connector'
 import { parseMongoUri } from '../connectors/mongodb-uri'
+import { isValidFingerprint } from '../connectors/ssh-hostkey'
+import { sslOptionsFor } from '../connectors/tls-options'
 import { readConnections, writeConnections, type StoredConnection } from '../models/connection.repository'
 import { getSecret, listSecretIds, removeSecret, setSecret } from '../models/secret.store'
 import { parsePortableFile, toPortable, type PortableFile } from './connection-io'
 
 type ConnectionBase = Omit<StoredConnection, 'id' | 'createdAt' | 'updatedAt'>
+
+const TLS_MODES: readonly TlsMode[] = ['disable', 'require', 'verify-ca', 'verify-full']
+const MAX_TLS_CA = 32 * 1024
+
+/** TLS 模式归一化：未知值直接拒绝，避免"选了 verify 却退化成明文"。 */
+function normalizeTlsMode(value: TlsMode | string | undefined): TlsMode {
+  if (value === undefined || value === '') return 'disable'
+  if (!TLS_MODES.includes(value as TlsMode)) throw new Error('不支持的 TLS 模式')
+  return value as TlsMode
+}
+
+/**
+ * CA 证书校验：支持多证书（根 + 中间）拼接，逐段解析。
+ * 只做格式与可解析性校验，不做链验证——链验证发生在真实握手时。
+ */
+function normalizeTlsCa(pem: string | undefined): string {
+  const value = (pem ?? '').trim()
+  if (!value) return ''
+  if (value.length > MAX_TLS_CA) throw new Error('CA 证书过长（上限 32KB）')
+
+  const blocks = value.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? []
+  if (blocks.length === 0) throw new Error('CA 证书不是有效的 PEM 格式')
+  for (const block of blocks) {
+    try {
+      // 逐段解析：Node 不接受拼接后的多证书文本
+      new X509Certificate(block)
+    } catch {
+      throw new Error('CA 证书无法解析，请确认是 PEM 格式的证书文件')
+    }
+  }
+  return value
+}
+
+/** 指纹校验：只对 SSH 有意义；空表示尚未固定。 */
+function normalizeFingerprint(value: string | undefined): string {
+  const fingerprint = (value ?? '').trim()
+  if (!fingerprint) return ''
+  if (!isValidFingerprint(fingerprint)) {
+    throw new Error('主机指纹格式不正确，应为 SHA256: 开头的 base64')
+  }
+  return fingerprint
+}
 
 /** SQLite 只接受系统文件选择器风格的绝对路径，保存前再次确认文件存在。 */
 async function resolveSqliteFile(filePath: string | undefined): Promise<string> {
@@ -79,7 +124,10 @@ async function validate(input: ConnectionInput): Promise<ConnectionBase> {
       filePath: '',
       env,
       group: (input.group ?? '').trim().slice(0, 50),
-      readonly: true
+      readonly: true,
+      tlsMode: 'disable',
+      tlsCa: '',
+      hostKeyFingerprint: ''
     }
   }
 
@@ -95,7 +143,10 @@ async function validate(input: ConnectionInput): Promise<ConnectionBase> {
       filePath: await resolveSqliteFile(input.filePath),
       env,
       group: (input.group ?? '').trim().slice(0, 50),
-      readonly: true
+      readonly: true,
+      tlsMode: 'disable',
+      tlsCa: '',
+      hostKeyFingerprint: ''
     }
   }
 
@@ -109,6 +160,13 @@ async function validate(input: ConnectionInput): Promise<ConnectionBase> {
   // Redis 支持无用户名（默认用户）与无密码，MySQL / SSH 必须填写用户名
   if (!username && type !== 'redis') throw new Error('用户名不能为空')
 
+  const isSql = type === 'mysql' || type === 'postgres'
+  const tlsMode: TlsMode = isSql ? normalizeTlsMode(input.tlsMode) : 'disable'
+  const tlsCa = isSql ? normalizeTlsCa(input.tlsCa) : ''
+  if (isSql && (tlsMode === 'verify-ca' || tlsMode === 'verify-full') && !tlsCa) {
+    throw new Error('校验证书的 TLS 模式必须提供 CA 证书')
+  }
+
   return {
     name,
     type,
@@ -120,7 +178,10 @@ async function validate(input: ConnectionInput): Promise<ConnectionBase> {
     env,
     group: (input.group ?? '').trim().slice(0, 50),
     // Redis / SSH 仅提供只读能力；MySQL / PostgreSQL 由用户显式选择
-    readonly: type === 'redis' || type === 'ssh' ? true : input.readonly
+    readonly: type === 'redis' || type === 'ssh' ? true : input.readonly,
+    tlsMode,
+    tlsCa,
+    hostKeyFingerprint: type === 'ssh' ? normalizeFingerprint(input.hostKeyFingerprint) : ''
   }
 }
 
@@ -131,6 +192,9 @@ export async function listConnections(): Promise<ConnectionSummary[]> {
     ...item,
     group: item.group ?? '',
     filePath: item.filePath ?? '',
+    tlsMode: item.tlsMode ?? 'disable',
+    tlsCa: item.tlsCa ?? '',
+    hostKeyFingerprint: item.hostKeyFingerprint ?? '',
     mongoUri: item.mongoUri ?? '',
     hasSecret: secretIds.has(item.id),
     hasPrivateKey: secretIds.has(`${item.id}:privateKey`)
@@ -174,6 +238,9 @@ export async function saveConnection(input: ConnectionInput): Promise<Connection
     group: saved.group ?? '',
     filePath: saved.filePath ?? '',
     mongoUri: saved.mongoUri ?? '',
+    tlsMode: saved.tlsMode ?? 'disable',
+    tlsCa: saved.tlsCa ?? '',
+    hostKeyFingerprint: saved.hostKeyFingerprint ?? '',
     hasSecret: secretIds.has(saved.id),
     hasPrivateKey: secretIds.has(`${saved.id}:privateKey`)
   }
@@ -187,6 +254,16 @@ export async function removeConnection(id: string): Promise<void> {
   await removeSecret(id)
   await removeSecret(`${id}:privateKey`)
   await removeSecret(`${id}:passphrase`)
+}
+
+/** 测试连接的 TLS 选项：与保存走同一套校验，verify-* 缺 CA 直接报错。 */
+function testSslOptions(input: ConnectionInput): ReturnType<typeof sslOptionsFor> {
+  const mode = normalizeTlsMode(input.tlsMode)
+  const ca = normalizeTlsCa(input.tlsCa)
+  if ((mode === 'verify-ca' || mode === 'verify-full') && !ca) {
+    throw new Error('校验证书的 TLS 模式必须提供 CA 证书')
+  }
+  return sslOptionsFor({ tlsMode: mode, tlsCa: ca })
 }
 
 export async function testConnection(input: ConnectionInput): Promise<TestConnectionResult> {
@@ -252,7 +329,8 @@ export async function testConnection(input: ConnectionInput): Promise<TestConnec
         username: input.username.trim(),
         password,
         privateKey,
-        passphrase
+        passphrase,
+        hostKeyFingerprint: (input.hostKeyFingerprint ?? '').trim()
       })
       return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
     } catch (error) {
@@ -272,7 +350,8 @@ export async function testConnection(input: ConnectionInput): Promise<TestConnec
         port: input.port,
         username: input.username.trim(),
         password,
-        database: input.database.trim()
+        database: input.database.trim(),
+        ssl: testSslOptions(input)
       })
       return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
     } catch (error) {
@@ -295,7 +374,8 @@ export async function testConnection(input: ConnectionInput): Promise<TestConnec
       port: input.port,
       username: input.username.trim(),
       password,
-      database: input.database.trim()
+      database: input.database.trim(),
+      ssl: testSslOptions(input)
     })
     return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
   } catch (error) {

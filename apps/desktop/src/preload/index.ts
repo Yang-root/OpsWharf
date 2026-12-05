@@ -191,6 +191,7 @@ const api: DesktopApi = {
     closeTunnel: (input: SshTunnelCloseInput) => invoke('ssh:closeTunnel', input),
     listTunnels: () => invoke('ssh:listTunnels'),
     batchMetrics: (input: BatchMetricsInput) => invoke('ssh:batchMetrics', input),
+    probeHostKey: (input: { host: string; port: number }) => invoke('ssh:probeHostKey', input),
     onData: (listener: (event: SshDataEvent) => void) => {
       const handler = (_event: IpcRendererEvent, payload: SshDataEvent) => listener(payload)
       ipcRenderer.on('ssh:data', handler)

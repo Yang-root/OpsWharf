@@ -1,5 +1,6 @@
-import type { ConnectionPortable, ConnectionType, Environment } from '../../shared/api'
+import type { ConnectionPortable, ConnectionType, Environment, TlsMode } from '../../shared/api'
 import { parseMongoUri } from '../connectors/mongodb-uri'
+import { isValidFingerprint } from '../connectors/ssh-hostkey'
 
 export interface PortableFile {
   version: 1
@@ -21,6 +22,9 @@ interface PortableSource {
   env: Environment
   group?: string
   readonly: boolean
+  tlsMode?: string
+  tlsCa?: string
+  hostKeyFingerprint?: string
 }
 
 const TYPES = new Set<string>(['mysql', 'postgres', 'redis', 'ssh', 'sqlite', 'mongodb'])
@@ -41,8 +45,25 @@ export function toPortable(records: readonly PortableSource[]): ConnectionPortab
     ...(item.type === 'mongodb' && item.mongoUri ? { mongoUri: item.mongoUri } : {}),
     env: item.env,
     group: item.group ?? '',
-    readonly: item.readonly
+    readonly: item.readonly,
+    // TLS 与主机指纹是公共材料，允许随配置迁移
+    ...(item.type === 'mysql' || item.type === 'postgres'
+      ? {
+          ...(asTlsMode(item.tlsMode) !== 'disable' ? { tlsMode: asTlsMode(item.tlsMode) } : {}),
+          ...(item.tlsCa ? { tlsCa: item.tlsCa } : {})
+        }
+      : {}),
+    ...(item.type === 'ssh' && item.hostKeyFingerprint
+      ? { hostKeyFingerprint: item.hostKeyFingerprint }
+      : {})
   }))
+}
+
+const TLS_MODES = new Set<string>(['disable', 'require', 'verify-ca', 'verify-full'])
+
+function asTlsMode(value: unknown): TlsMode {
+  const text = asText(value)
+  return TLS_MODES.has(text) ? (text as TlsMode) : 'disable'
 }
 
 function asText(value: unknown): string {
@@ -121,7 +142,16 @@ function toPortableEntry(value: unknown): ConnectionPortable | null {
     env: env as Environment,
     group,
     // Redis / SSH 强制只读；MySQL / PostgreSQL 保留导入值
-    readonly: type === 'redis' || type === 'ssh' ? true : raw.readonly !== false
+    readonly: type === 'redis' || type === 'ssh' ? true : raw.readonly !== false,
+    ...(type === 'mysql' || type === 'postgres'
+      ? {
+          ...(asTlsMode(raw.tlsMode) !== 'disable' ? { tlsMode: asTlsMode(raw.tlsMode) } : {}),
+          ...(asText(raw.tlsCa) ? { tlsCa: asText(raw.tlsCa) } : {})
+        }
+      : {}),
+    ...(type === 'ssh' && isValidFingerprint(asText(raw.hostKeyFingerprint))
+      ? { hostKeyFingerprint: asText(raw.hostKeyFingerprint) }
+      : {})
   }
 }
 

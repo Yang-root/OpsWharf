@@ -21,6 +21,7 @@ import {
   metrics,
   metricsHistory,
   mkdir,
+  probeHostKey,
   resize,
   upload,
   write
@@ -46,4 +47,7 @@ export function registerSshController(ipc: IpcMain): void {
   )
   ipc.handle('ssh:listTunnels', (event) => listTunnels(event.sender.id))
   ipc.handle('ssh:batchMetrics', (_event, input: BatchMetricsInput) => batchMetrics(input))
+  ipc.handle('ssh:probeHostKey', (_event, input: { host?: unknown; port?: unknown }) =>
+    probeHostKey(input)
+  )
 }
