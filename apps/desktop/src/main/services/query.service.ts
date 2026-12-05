@@ -35,6 +35,7 @@ import { readConnections, type StoredConnection } from '../models/connection.rep
 import { appendAiAudit, summarizeAuditArgs } from '../ai/audit'
 import { getSecret } from '../models/secret.store'
 import { assertReadOnlySql } from './sql-guard'
+import { dialectOf } from './sql-dialect'
 import {
   buildPageSql,
   finalizePageResult,
@@ -95,8 +96,9 @@ async function resolvePostgresTarget(connection: StoredConnection): Promise<Post
 }
 
 export async function runQuery(input: QueryInput): Promise<QueryResult> {
-  const sql = assertReadOnlySql(input.sql)
+  // 先取连接再校验：方言决定 # 是注释还是运算符，不能按默认方言猜
   const connection = await findConnection(input.connectionId)
+  const sql = assertReadOnlySql(input.sql, dialectOf(connection.type))
 
   let result: QueryResult
   if (connection.type === 'postgres') {
@@ -123,12 +125,12 @@ export async function runQuery(input: QueryInput): Promise<QueryResult> {
 
 /** 翻页查询：仅 SELECT，使用只读子查询包装，多取 1 行判断下一页。 */
 export async function runQueryPage(input: QueryPageInput): Promise<QueryResult> {
-  const sql = assertReadOnlySql(input.sql)
+  const connection = await findConnection(input.connectionId)
+  const sql = assertReadOnlySql(input.sql, dialectOf(connection.type))
   if (!isPageableSelect(sql)) throw new Error('只有 SELECT 查询支持分页')
 
   const limit = input.limit ?? QUERY_PAGE_LIMIT
   const wrapped = buildPageSql(sql, input.offset, limit)
-  const connection = await findConnection(input.connectionId)
 
   let base: QueryResult
   if (connection.type === 'postgres') {
@@ -158,9 +160,9 @@ export interface SqlWritePreview {
 
 /** MySQL 写语句预览：只读连接在这里就拒绝，不连接数据库执行任何写。 */
 export async function inspectMysqlWrite(input: QueryImpactInput): Promise<SqlWritePreview> {
-  const { kind, statement } = assertWriteSql(input.sql)
   const connection = await findWritableMysqlConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
+  const { kind, statement } = assertWriteSql(input.sql, 'mysql')
 
   const target = await resolveTarget(connection)
   const estimatedRows = await estimateMysqlWriteImpact(target, statement, kind)
@@ -169,9 +171,9 @@ export async function inspectMysqlWrite(input: QueryImpactInput): Promise<SqlWri
 
 /** PostgreSQL 写语句预览：EXPLAIN 在只读会话中执行，不会修改数据。 */
 export async function inspectPostgresWrite(input: QueryImpactInput): Promise<SqlWritePreview> {
-  const { kind, statement } = assertWriteSql(input.sql)
   const connection = await findWritablePostgresConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
+  const { kind, statement } = assertWriteSql(input.sql, 'postgres')
 
   const target = await resolvePostgresTarget(connection)
   const estimatedRows = await estimatePostgresWriteImpact(target, statement)
@@ -180,26 +182,28 @@ export async function inspectPostgresWrite(input: QueryImpactInput): Promise<Sql
 
 /** 执行前分类：只读返回 mode=read，写语句附带预估供确认框展示。 */
 export async function planQuery(input: QueryImpactInput): Promise<QueryImpact> {
-  if (!isWriteSql(input.sql)) {
-    const statement = assertReadOnlySql(input.sql)
-    const connection = await findConnection(input.connectionId)
-    if (
-      connection.type !== 'mysql' &&
-      connection.type !== 'postgres' &&
-      connection.type !== 'sqlite'
-    ) {
-      throw new Error('当前仅支持 MySQL / PostgreSQL / SQLite 查询')
-    }
+  // 方言与语句分类都依赖连接类型，先取连接
+  const connection = await findConnection(input.connectionId)
+  if (
+    connection.type !== 'mysql' &&
+    connection.type !== 'postgres' &&
+    connection.type !== 'sqlite'
+  ) {
+    throw new Error('当前仅支持 MySQL / PostgreSQL / SQLite 查询')
+  }
+  const dialect = dialectOf(connection.type)
+
+  if (!isWriteSql(input.sql, dialect)) {
+    const statement = assertReadOnlySql(input.sql, dialect)
     return { mode: 'read', kind: null, statement, estimatedRows: null }
   }
 
   // SQLite 没有写链路，在进入审批 / 执行前就明确拒绝
-  const probe = await findConnection(input.connectionId)
-  if (probe.type === 'sqlite') throw new Error('SQLite 连接仅支持只读查询')
+  if (connection.type === 'sqlite') throw new Error('SQLite 连接仅支持只读查询')
 
-  const connection = await findWritableSqlConnection(input.connectionId)
+  const writable = await findWritableSqlConnection(input.connectionId)
   const preview =
-    connection.type === 'postgres'
+    writable.type === 'postgres'
       ? await inspectPostgresWrite(input)
       : await inspectMysqlWrite(input)
   return { mode: 'write', ...preview }
@@ -225,9 +229,9 @@ export async function executeMysqlWrite(input: {
   connectionId: string
   sql: string
 }): Promise<QueryWriteResult> {
-  const { kind, statement } = assertWriteSql(input.sql)
   const connection = await findWritableMysqlConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
+  const { kind, statement } = assertWriteSql(input.sql, 'mysql')
 
   const result = await executeSqlWrite(connection, statement)
   return { kind, affectedRows: result.affectedRows, durationMs: result.durationMs }
@@ -238,9 +242,9 @@ export async function executePostgresWrite(input: {
   connectionId: string
   sql: string
 }): Promise<QueryWriteResult> {
-  const { kind, statement } = assertWriteSql(input.sql)
   const connection = await findWritablePostgresConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
+  const { kind, statement } = assertWriteSql(input.sql, 'postgres')
 
   const result = await executeSqlWrite(connection, statement)
   return { kind, affectedRows: result.affectedRows, durationMs: result.durationMs }
@@ -248,9 +252,9 @@ export async function executePostgresWrite(input: {
 
 /** 本地工作区写入口：先校验连接名二次确认，再执行并落审计。 */
 export async function runWriteQuery(input: QueryWriteInput): Promise<QueryWriteResult> {
-  const { kind, statement } = assertWriteSql(input.sql)
   const connection = await findWritableSqlConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
+  const { kind, statement } = assertWriteSql(input.sql, dialectOf(connection.type))
   if (input.confirmText.trim() !== connection.name.trim()) {
     throw new Error('确认文本与连接名称不一致，未执行')
   }
@@ -302,7 +306,7 @@ const MAX_BATCH = 10
  * 每台连接独立执行，失败只标记该项，不影响其他主机。
  */
 export async function runBatchQuery(input: BatchMysqlInput): Promise<BatchMysqlResult> {
-  const sql = assertReadOnlySql(input.sql)
+  const sql = assertReadOnlySql(input.sql, 'mysql')
   const ids = [...new Set(input.connectionIds)].filter(Boolean)
   if (ids.length === 0) throw new Error('请选择至少一个 MySQL 连接')
   if (ids.length > MAX_BATCH) throw new Error(`批量最多 ${MAX_BATCH} 个连接`)

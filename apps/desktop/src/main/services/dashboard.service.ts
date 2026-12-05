@@ -22,6 +22,7 @@ import {
   sanitizeChartSpec
 } from './dashboard.model'
 import { assertReadOnlySql } from './sql-guard'
+import { dialectOf } from './sql-dialect'
 
 export async function listDashboard(): Promise<DashboardState> {
   return readDashboard()
@@ -44,7 +45,7 @@ export async function saveDashboardWidget(
     if (input.sql.length > MAX_DASHBOARD_SQL) {
       throw new Error(`SQL 最多 ${MAX_DASHBOARD_SQL} 个字符`)
     }
-    const sql = assertReadOnlySql(input.sql)
+    const sql = assertReadOnlySql(input.sql, dialectOf(connection?.type))
 
     const chart = sanitizeChartSpec(input.chart)
     if (!chart) throw new Error('图表配置无效，请重新选择图表类型与列')

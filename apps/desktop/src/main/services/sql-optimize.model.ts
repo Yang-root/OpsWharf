@@ -7,6 +7,7 @@ import type {
   SqlPlanNode
 } from '../../shared/api'
 import { assertReadOnlySql, stripSqlComments } from './sql-guard'
+import type { SqlDialect } from './sql-lexer'
 
 export const MAX_RAW_PLAN_CHARS = 20_000
 
@@ -48,8 +49,8 @@ function dedupe(values: string[]): string[] {
  * 优化只接受单条 SELECT：先走既有只读守卫，再要求首关键字是 SELECT。
  * 因此 EXPLAIN ANALYZE、EXPLAIN DELETE、SHOW、DESC 与多语句都会被拒绝。
  */
-export function assertExplainableSql(sql: string): string {
-  const statement = assertReadOnlySql(sql)
+export function assertExplainableSql(sql: string, dialect: SqlDialect = 'mysql'): string {
+  const statement = assertReadOnlySql(sql, dialect)
   if (!/^select\b/i.test(statement)) {
     throw new Error('SQL 优化仅支持单条 SELECT 语句')
   }

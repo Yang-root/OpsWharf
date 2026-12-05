@@ -315,12 +315,12 @@ export function splitStatements(sql: string, dialect: SqlDialect): SqlToken[][] 
   return statements.map(trimEdges)
 }
 
-/** 去掉首尾空白与纯注释，保留中间内容。 */
+/** 去掉首尾空白；注释保留在语句内，因为返回值要用 offset 原样切片。 */
 function trimEdges(tokens: SqlToken[]): SqlToken[] {
   let start = 0
   let end = tokens.length
-  while (start < end && !isSubstantive(tokens[start])) start += 1
-  while (end > start && !isSubstantive(tokens[end - 1])) end -= 1
+  while (start < end && tokens[start].kind === 'whitespace') start += 1
+  while (end > start && tokens[end - 1].kind === 'whitespace') end -= 1
   return tokens.slice(start, end)
 }
 

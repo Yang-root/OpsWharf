@@ -40,8 +40,8 @@ function clampRawPlan(raw: string): string {
 
 /** 执行只读 EXPLAIN 并生成归一化报告；不执行原 SQL。 */
 export async function explainSql(input: SqlExplainInput): Promise<SqlOptimizationReport> {
-  const sql = assertExplainableSql(input.sql)
   const { connection, dialect } = await resolveConnection(input.connectionId)
+  const sql = assertExplainableSql(input.sql, dialect)
 
   const password = await getSecret(connection.id)
   if (!password) throw new Error('该连接未保存密码，请编辑连接后重新输入')
