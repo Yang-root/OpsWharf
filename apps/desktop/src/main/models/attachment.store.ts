@@ -10,6 +10,10 @@ export interface StoredAttachment extends AttachmentMeta {
   fileName: string
   sha256: string
   lineCount: number
+  /** 提取出的正文文件名（PDF / DOCX），纯文本附件为 undefined */
+  textFileName?: string
+  /** PDF 页数 / DOCX 段落数 */
+  unitCount?: number
 }
 
 /** id 必须是 36 位 uuid：既防路径穿越，也防把任意路径当 id 传进来。 */
@@ -41,6 +45,9 @@ export interface SaveAttachmentInput {
   bytes: Buffer
   detail: string
   lineCount: number
+  /** 文档解析出的正文；写入 extracted.txt */
+  extractedText?: string
+  unitCount?: number
 }
 
 export async function saveAttachment(input: SaveAttachmentInput): Promise<StoredAttachment> {
@@ -60,10 +67,15 @@ export async function saveAttachment(input: SaveAttachmentInput): Promise<Stored
     createdAt: new Date().toISOString(),
     fileName,
     sha256: createHash('sha256').update(input.bytes).digest('hex'),
-    lineCount: input.lineCount
+    lineCount: input.lineCount,
+    ...(input.extractedText !== undefined ? { textFileName: 'extracted.txt' } : {}),
+    ...(input.unitCount !== undefined ? { unitCount: input.unitCount } : {})
   }
 
   await writeFile(join(directory, fileName), input.bytes)
+  if (input.extractedText !== undefined) {
+    await writeFile(join(directory, 'extracted.txt'), input.extractedText, 'utf8')
+  }
   await writeFile(metaPath(id), JSON.stringify(record, null, 2), 'utf8')
   return record
 }
@@ -90,12 +102,26 @@ export async function readAttachmentBytes(record: StoredAttachment): Promise<Buf
   }
 }
 
-/** 读取文本类附件的正文（已按上限截断），供装配 prompt 使用。 */
+/**
+ * 读取附件正文：文档优先读解析结果 `extracted.txt`，
+ * 纯文本附件读原始文件。返回已按上限截断的内容。
+ */
 export async function readAttachmentText(
   record: StoredAttachment,
   maxBytes = MAX_TEXT_BYTES,
   maxLines = MAX_TEXT_LINES
 ): Promise<{ text: string; detail: string; truncated: boolean } | null> {
+  if (!isValidAttachmentId(record.id)) return null
+
+  if (record.textFileName) {
+    try {
+      const extracted = await readFile(join(attachmentDir(record.id), record.textFileName), 'utf8')
+      return truncateText(extracted, maxBytes, maxLines)
+    } catch {
+      // 提取文件丢失时回退到原始文件
+    }
+  }
+
   const bytes = await readAttachmentBytes(record)
   if (!bytes) return null
   return truncateText(bytes.toString('utf8'), maxBytes, maxLines)

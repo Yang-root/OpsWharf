@@ -22,6 +22,7 @@
     "croner": "^11.0.1",
     "ioredis": "^6.1.0",
     "lucide-react": "^1.80.0",
+    "mammoth": "1.13.0",
     "mongodb": "^7.9.1",
     "mysql2": "^3.24.6",
     "pg": "^8.23.1",
@@ -29,6 +30,7 @@
     "react-dom": "^19.3.1",
     "sql-formatter": "^15.10.0",
     "ssh2": "^1.17.0",
+    "unpdf": "2.2.3",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
@@ -41,6 +43,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "electron": "^45.5.0",
     "electron-vite": "^6.0.0",
+    "jszip": "^3.10.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",

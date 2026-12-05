@@ -31,6 +31,9 @@ const TEXT_EXT = new Set([
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
 const DOCUMENT_EXT = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'doc'])
 
+const PDF_SIGNATURE = Buffer.from('%PDF-')
+const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04])
+
 /** 单文件上限 5MB；文本内联上限 512KB 与 8000 行。 */
 export const MAX_FILE_BYTES = 5 * 1024 * 1024
 export const MAX_TEXT_BYTES = 512 * 1024
@@ -97,8 +100,22 @@ export function classifyAttachment(name: string, head: Buffer): ClassifiedAttach
     return { kind, ok: false, error: '不支持的文件类型' }
   }
   if (kind === 'document') {
-    // 文档解析在 039；这里先拒收，避免存下来又读不了
-    return { kind, ok: false, error: '暂不支持该文档格式（PDF / Office 将在后续版本支持）' }
+    const ext = extensionOf(name)
+    if (ext === 'pdf') {
+      return head.subarray(0, 5).equals(PDF_SIGNATURE)
+        ? { kind, ok: true }
+        : { kind, ok: false, error: '文件内容不是有效的 PDF' }
+    }
+    if (ext === 'docx') {
+      return head.subarray(0, 4).equals(ZIP_SIGNATURE)
+        ? { kind, ok: true }
+        : { kind, ok: false, error: '文件内容不是有效的 .docx' }
+    }
+    return {
+      kind,
+      ok: false,
+      error: ext === 'doc' ? '暂不支持 .doc 格式，请另存为 .docx 后重试' : '暂不支持该文档格式'
+    }
   }
   if (kind === 'image') {
     return isImageContent(head, name)

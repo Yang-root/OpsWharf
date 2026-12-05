@@ -10,6 +10,7 @@ import {
   formatBytes,
   kindByExtension
 } from '../connectors/attachment-parse'
+import { parseDocument } from '../connectors/document-parse'
 import {
   isValidAttachmentId,
   pruneOrphans,
@@ -28,6 +29,25 @@ const PICK_FILTERS = [
 
 /** 所有附件合计的字符预算，避免把上下文撑爆。 */
 const TOTAL_TEXT_BUDGET = 1_500_000
+
+/** 单文档解析上限：超过就判失败，避免主进程长时间阻塞。 */
+const PARSE_TIMEOUT_MS = 20_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
 
 function toMeta(record: StoredAttachment): AttachmentMeta {
   const { fileName: _fileName, sha256: _sha256, lineCount: _lineCount, ...meta } = record
@@ -80,6 +100,31 @@ export async function importFiles(files: readonly AttachmentFileInput[]): Promis
     const classified = classifyAttachment(name, head)
     if (!classified.ok) {
       results.push(failure(name, classified.error ?? '无法识别该文件'))
+      continue
+    }
+
+    // 文档：解析出正文再入库，解析失败按失败卡片返回，不落盘空壳
+    if (classified.kind === 'document') {
+      try {
+        const parsed = await withTimeout(
+          parseDocument(name, bytes),
+          PARSE_TIMEOUT_MS,
+          '解析超时，请拆分成更小的文件后重试'
+        )
+        const saved = await saveAttachment({
+          name,
+          kind: 'document',
+          mime: file.mime || '',
+          bytes,
+          detail: `${parsed.format.toUpperCase()} ${parsed.unitCount} 页/段 · ${formatBytes(bytes.length)} · 已提取`,
+          lineCount: parsed.text.split('\n').length,
+          extractedText: parsed.text,
+          unitCount: parsed.unitCount
+        })
+        results.push(toMeta(saved))
+      } catch (error) {
+        results.push(failure(name, error instanceof Error ? error.message : '文档解析失败'))
+      }
       continue
     }
 
@@ -163,7 +208,7 @@ export async function buildAttachmentBlocks(ids: readonly string[]): Promise<Att
     const record = await readAttachment(ids[index])
     if (!record) throw new Error('附件不存在或已被删除，请重新添加')
 
-    if (record.kind !== 'text') {
+    if (record.kind !== 'text' && record.kind !== 'document') {
       blocks.push({
         name: record.name,
         text: `【附件 ${index + 1}】${record.name}（${formatBytes(record.bytes)}）：当前模型未启用图片读取，本附件仅登记，未提供给模型。`,
@@ -184,7 +229,9 @@ export async function buildAttachmentBlocks(ids: readonly string[]): Promise<Att
     blocks.push({
       name: record.name,
       text: [
-        `【附件 ${index + 1}】${record.name}（${formatBytes(record.bytes)}，共 ${record.lineCount} 行；${read.detail}）`,
+        `【附件 ${index + 1}】${record.name}（${formatBytes(record.bytes)}${
+          record.unitCount ? `，${record.unitCount} 页/段` : `，共 ${record.lineCount} 行`
+        }；${read.detail}）`,
         '<<<',
         read.text,
         '>>>'

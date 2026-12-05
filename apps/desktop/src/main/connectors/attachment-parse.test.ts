@@ -45,10 +45,11 @@ describe('isImageContent', () => {
 })
 
 describe('classifyAttachment', () => {
-  it('拒绝不支持与文档类型', () => {
+  it('拒绝不支持的格式，接受 PDF / DOCX（039）', () => {
     expect(classifyAttachment('run.exe', Buffer.from('MZ')).ok).toBe(false)
-    expect(classifyAttachment('report.pdf', Buffer.from('%PDF-1.7')).ok).toBe(false)
-    expect(classifyAttachment('report.pdf', Buffer.from('%PDF-1.7')).error).toContain('暂不支持')
+    expect(classifyAttachment('report.pdf', Buffer.from('%PDF-1.7')).ok).toBe(true)
+    expect(classifyAttachment('report.pdf', Buffer.from('hello')).ok).toBe(false)
+    expect(classifyAttachment('old.doc', Buffer.from([0xd0, 0xcf])).ok).toBe(false)
   })
 
   it('二进制伪装成 .log 被拒绝', () => {
