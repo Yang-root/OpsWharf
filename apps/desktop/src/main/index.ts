@@ -16,7 +16,19 @@ import { registerSqlObjectsController } from './controllers/sql-objects.controll
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
 import { startScheduler, stopScheduler } from './services/scheduler.service'
+import {
+  applyNavigationGuards,
+  appOrigins,
+  guardIpc,
+  installContentSecurityPolicy,
+  isTrustedSenderFrame,
+  rendererEntryPath
+} from './security'
 import { closeAllTunnels, closeTunnelsByOwner } from './services/tunnel.service'
+
+/** 允许的应用源与控制器的 IPC 入口：开发为 dev server，打包为 renderer 文件。 */
+const RENDERER_FILE = rendererEntryPath(__dirname)
+const APP_ORIGINS = appOrigins(RENDERER_FILE, process.env.ELECTRON_RENDERER_URL)
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -31,10 +43,14 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      // 渲染进程进沙箱：preload 只允许用 electron 提供的接口
+      sandbox: true,
+      webviewTag: false,
+      allowRunningInsecureContent: false
     }
   })
 
+  applyNavigationGuards(win, APP_ORIGINS)
   win.once('ready-to-show', () => win.show())
 
   // 窗口销毁时释放该窗口创建的隧道，避免端口残留
@@ -51,20 +67,23 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
-  registerAppController(ipcMain)
-  registerConnectionController(ipcMain)
-  registerDashboardController(ipcMain)
-  registerQueryController(ipcMain)
-  registerSqlObjectsController(ipcMain)
-  registerSqlOptimizeController(ipcMain)
-  registerInspectionController(ipcMain)
-  registerDiagnosisController(ipcMain)
-  registerScheduledController(ipcMain)
-  registerAlertController(ipcMain)
-  registerRedisController(ipcMain)
-  registerMongodbController(ipcMain)
-  registerSshController(ipcMain)
-  registerAiController(ipcMain)
+  installContentSecurityPolicy()
+  // 所有 IPC 统一校验来源：只接受应用主框架的调用
+  const ipc = guardIpc(ipcMain, (event) => isTrustedSenderFrame(event, APP_ORIGINS))
+  registerAppController(ipc)
+  registerConnectionController(ipc)
+  registerDashboardController(ipc)
+  registerQueryController(ipc)
+  registerSqlObjectsController(ipc)
+  registerSqlOptimizeController(ipc)
+  registerInspectionController(ipc)
+  registerDiagnosisController(ipc)
+  registerScheduledController(ipc)
+  registerAlertController(ipc)
+  registerRedisController(ipc)
+  registerMongodbController(ipc)
+  registerSshController(ipc)
+  registerAiController(ipc)
   createWindow()
 
   void startScheduler().catch((error) => {
