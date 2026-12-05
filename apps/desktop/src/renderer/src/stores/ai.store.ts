@@ -55,6 +55,8 @@ export interface AiMessage {
   autoRan?: AiAutoRun
   /** Agent 工具结果落到的工区 Tab */
   workspaces?: AiWorkspaceRef[]
+  /** 本次提问携带的附件名（仅用于展示，不含内容） */
+  attachments?: string[]
 }
 
 interface AutoRunDraft {
@@ -68,6 +70,10 @@ export interface AiSendOptions {
   context?: AiWorkspaceContext
   /** Agent 本次任务允许访问的连接 */
   scopeConnectionIds?: string[]
+  /** 本次提问携带的附件 id */
+  attachmentIds?: string[]
+  /** 附件显示名，仅用于消息气泡 */
+  attachmentNames?: string[]
 }
 
 function toMessage(error: unknown): string {
@@ -350,7 +356,8 @@ export const useAiStore = create<AiState>((set, get) => ({
         thought: '',
         at: new Date().toISOString(),
         tools: [],
-        suggestion: null
+        suggestion: null,
+        ...(options?.attachmentNames?.length ? { attachments: options.attachmentNames } : {})
       })
       if (mode === 'copilot') messages.push(assistantMessage(context?.connectionId))
       else messages.push(assistantMessage())
@@ -365,12 +372,17 @@ export const useAiStore = create<AiState>((set, get) => ({
 
     try {
       if (mode === 'copilot') {
-        await window.api.ai.copilot({ text: content, context })
+        await window.api.ai.copilot({
+          text: content,
+          context,
+          attachmentIds: options?.attachmentIds
+        })
       } else {
         await window.api.ai.prompt({
           sessionId,
           text: content,
           scopeConnectionIds: options?.scopeConnectionIds,
+          attachmentIds: options?.attachmentIds,
           role: get().role
         })
       }

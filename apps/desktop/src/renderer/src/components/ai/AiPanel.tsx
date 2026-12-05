@@ -19,6 +19,8 @@ import { AiAuditDialog } from './AiAuditDialog'
 import { AiGovernancePopover } from './AiGovernancePopover'
 import { AiMessageItem } from './AiMessage'
 import { ExpertRoleSelect } from './ExpertRoleSelect'
+import { AttachmentBar } from './AttachmentBar'
+import type { AttachmentMeta } from '@shared/api'
 
 const MODES: { id: AiMode; label: string }[] = [
   { id: 'copilot', label: 'Copilot' },
@@ -87,6 +89,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
 
   const draft = useAiStore((s) => s.drafts[aiMode])
   const updateDraft = useAiStore((s) => s.setDraft)
+  const [attachments, setAttachments] = useState<AttachmentMeta[]>([])
   const setDraft = (text: string): void => {
     updateDraft(aiMode, text)
   }
@@ -162,9 +165,17 @@ export function AiPanel({ onClose }: AiPanelProps) {
   }, [approval?.id])
 
   const submit = (): void => {
-    if (!ready || !draft.trim() || streaming) return
+    const hasText = draft.trim().length > 0
+    const usable = attachments.filter((item) => item.status === 'ready')
+    const blocked = attachments.some((item) => item.status === 'failed')
+    if (!ready || streaming || blocked) return
+    if (!hasText && usable.length === 0) return
+
     const text = draft
+    const attachmentIds = usable.map((item) => item.id)
+    const attachmentNames = usable.map((item) => item.name)
     setDraft('')
+    setAttachments([])
     scrollToLatest()
     const context =
       aiMode === 'copilot' && activeSqlTab
@@ -179,6 +190,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
     // Agent 默认只允许当前 Tab 的连接；没有打开工作区时显式使用全部连接
     void send(aiMode, text, {
       context,
+      attachmentIds,
+      attachmentNames,
       scopeConnectionIds:
         aiMode === 'agent' && activeTab ? [activeTab.connectionId] : undefined
     })
@@ -459,6 +472,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
           ) : null}
 
           <div className="shrink-0 border-t border-line p-2.5">
+            <AttachmentBar items={attachments} onChange={setAttachments} disabled={!ready || streaming} />
             <div className="rounded-xl border border-line bg-panel-soft/50 p-2 transition-colors focus-within:border-brand/50 focus-within:bg-panel">
               <textarea
                 ref={inputRef}
@@ -537,7 +551,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     <button
                       type="button"
                       onClick={submit}
-                      disabled={!ready || !draft.trim()}
+                      disabled={
+                        !ready ||
+                        !(draft.trim() || attachments.some((item) => item.status === 'ready')) ||
+                        attachments.some((item) => item.status === 'failed')
+                      }
                       title="发送"
                       aria-label="发送消息"
                       className="grid h-7 w-7 place-items-center rounded-full bg-brand text-brand-ink transition-opacity hover:opacity-90 disabled:opacity-35"

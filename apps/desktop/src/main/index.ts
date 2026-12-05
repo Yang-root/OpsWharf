@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { aiEngine } from './ai/engine'
 import { registerAiController } from './controllers/ai.controller'
 import { registerAlertController } from './controllers/alert.controller'
+import { registerAttachmentController } from './controllers/attachment.controller'
 import { registerAppController } from './controllers/app.controller'
 import { registerConnectionController } from './controllers/connection.controller'
 import { registerDashboardController } from './controllers/dashboard.controller'
@@ -15,6 +16,7 @@ import { registerScheduledController } from './controllers/scheduled.controller'
 import { registerSqlObjectsController } from './controllers/sql-objects.controller'
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
+import { prepareAttachments } from './services/attachment.service'
 import { startScheduler, stopScheduler } from './services/scheduler.service'
 import {
   applyNavigationGuards,
@@ -71,6 +73,7 @@ void app.whenReady().then(() => {
   // 所有 IPC 统一校验来源：只接受应用主框架的调用
   const ipc = guardIpc(ipcMain, (event) => isTrustedSenderFrame(event, APP_ORIGINS))
   registerAppController(ipc)
+  registerAttachmentController(ipc)
   registerConnectionController(ipc)
   registerDashboardController(ipc)
   registerQueryController(ipc)
@@ -86,6 +89,7 @@ void app.whenReady().then(() => {
   registerAiController(ipc)
   createWindow()
 
+  void prepareAttachments()
   void startScheduler().catch((error) => {
     console.error('定时任务调度启动失败', error instanceof Error ? error.message : error)
   })

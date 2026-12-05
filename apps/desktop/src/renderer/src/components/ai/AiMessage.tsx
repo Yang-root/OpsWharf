@@ -74,6 +74,19 @@ export function AiMessageItem({
       <div className="flex justify-end pl-8">
         <div className="max-w-full rounded-2xl rounded-br-md border border-line bg-panel-soft px-3 py-2 text-[12px] leading-6 text-ink">
           <p className="whitespace-pre-wrap break-words">{message.text}</p>
+          {message.attachments?.length ? (
+            <p className="mt-1 flex flex-wrap gap-1 text-[12px] leading-4 text-muted">
+              {message.attachments.map((name, index) => (
+                <span
+                  key={`${name}-${index}`}
+                  className="max-w-[180px] truncate rounded border border-line bg-panel px-1 py-0.5"
+                  title={name}
+                >
+                  {name}
+                </span>
+              ))}
+            </p>
+          ) : null}
         </div>
       </div>
     )

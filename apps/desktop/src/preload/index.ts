@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
+  AttachmentFileInput,
+  AttachmentPickInput,
   AiApprovalInput,
   AiCopilotInput,
   AiEvent,
@@ -78,6 +80,11 @@ async function invoke<T>(channel: string, payload?: unknown): Promise<T> {
 
 /** 跨进程契约：只暴露白名单方法，不透传 ipcRenderer。 */
 const api: DesktopApi = {
+  attachments: {
+    pick: (input?: AttachmentPickInput) => invoke('attachments:pick', input),
+    add: (input: { files: AttachmentFileInput[] }) => invoke('attachments:add', input),
+    remove: (id: string) => invoke('attachments:remove', id)
+  },
   app: {
     getInfo: () => invoke('app:getInfo')
   },

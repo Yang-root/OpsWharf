@@ -1,0 +1,214 @@
+import { readFile } from 'node:fs/promises'
+import { basename } from 'node:path'
+import { BrowserWindow, dialog } from 'electron'
+import type { AttachmentFileInput, AttachmentMeta, AttachmentPickInput } from '../../shared/api'
+import {
+  MAX_FILE_BYTES,
+  MAX_FILES_PER_PROMPT,
+  MAX_TEXT_BYTES,
+  classifyAttachment,
+  formatBytes,
+  kindByExtension
+} from '../connectors/attachment-parse'
+import {
+  isValidAttachmentId,
+  pruneOrphans,
+  readAttachment,
+  readAttachmentText,
+  removeAttachment as removeStoredAttachment,
+  saveAttachment,
+  type StoredAttachment
+} from '../models/attachment.store'
+
+/** 默认选择器过滤器：与主进程白名单保持一致。 */
+const PICK_FILTERS = [
+  { name: '文本与图片', extensions: ['txt', 'md', 'log', 'yaml', 'yml', 'json', 'csv', 'conf', 'ini', 'sh', 'py', 'ts', 'js', 'sql', 'png', 'jpg', 'jpeg', 'webp', 'gif'] },
+  { name: '所有文件', extensions: ['*'] }
+]
+
+/** 所有附件合计的字符预算，避免把上下文撑爆。 */
+const TOTAL_TEXT_BUDGET = 1_500_000
+
+function toMeta(record: StoredAttachment): AttachmentMeta {
+  const { fileName: _fileName, sha256: _sha256, lineCount: _lineCount, ...meta } = record
+  return meta
+}
+
+/** failed 卡片不入库：直接把错误给界面，避免留下读不了的垃圾。 */
+function failure(name: string, error: string): AttachmentMeta {
+  return {
+    id: `failed-${basename(name)}`,
+    name,
+    kind: kindByExtension(name),
+    mime: '',
+    bytes: 0,
+    status: 'failed',
+    detail: '',
+    error,
+    createdAt: new Date().toISOString()
+  }
+}
+
+function decodeBase64(value: string): Buffer | null {
+  const cleaned = value.replace(/\s+/g, '')
+  if (!cleaned) return null
+  // 只接受标准 base64，避免 URL-safe 变体混进来
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0) return null
+  return Buffer.from(cleaned, 'base64')
+}
+
+/** 导入一批内存中的文件（拖入、粘贴、选择器共用）。 */
+export async function importFiles(files: readonly AttachmentFileInput[]): Promise<AttachmentMeta[]> {
+  if (files.length > MAX_FILES_PER_PROMPT) {
+    throw new Error(`一次最多 ${MAX_FILES_PER_PROMPT} 个附件`)
+  }
+
+  const results: AttachmentMeta[] = []
+  for (const file of files) {
+    const name = basename(file.name || '未命名文件').slice(0, 120)
+    const bytes = decodeBase64(file.dataBase64 ?? '')
+    if (!bytes) {
+      results.push(failure(name, '文件内容读取失败，请重新选择'))
+      continue
+    }
+    if (bytes.length > MAX_FILE_BYTES) {
+      results.push(failure(name, `文件超过 ${formatBytes(MAX_FILE_BYTES)} 上限`))
+      continue
+    }
+
+    const head = bytes.subarray(0, Math.min(bytes.length, 4096))
+    const classified = classifyAttachment(name, head)
+    if (!classified.ok) {
+      results.push(failure(name, classified.error ?? '无法识别该文件'))
+      continue
+    }
+
+    // 文本类需要完整解码才能判断行数；解码失败已在 classify 阶段拦截
+    const lineCount = classified.kind === 'text' ? bytes.toString('utf8').split('\n').length : 0
+    const detail =
+      classified.kind === 'text'
+        ? bytes.length > MAX_TEXT_BYTES
+          ? `已截断，读取前 ${formatBytes(MAX_TEXT_BYTES)}`
+          : `已读取 ${formatBytes(bytes.length)}`
+        : '已登记（图片读取需视觉能力，见后续版本）'
+
+    const saved = await saveAttachment({
+      name,
+      kind: classified.kind,
+      mime: file.mime || '',
+      bytes,
+      detail,
+      lineCount
+    })
+    results.push(toMeta(saved))
+  }
+
+  return results
+}
+
+/** 系统文件选择器导入；取消返回空数组。 */
+export async function pickFiles(input?: AttachmentPickInput): Promise<AttachmentMeta[]> {
+  const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const extensions = (input?.extensions ?? []).map((item) => item.replace(/^\./, '').toLowerCase())
+  const filters = extensions.length
+    ? [{ name: '允许的文件', extensions }, { name: '所有文件', extensions: ['*'] }]
+    : PICK_FILTERS
+
+  const result = window
+    ? await dialog.showOpenDialog(window, { title: '选择附件', properties: ['openFile', 'multiSelections'], filters })
+    : await dialog.showOpenDialog({ title: '选择附件', properties: ['openFile', 'multiSelections'], filters })
+
+  if (result.canceled || result.filePaths.length === 0) return []
+  if (result.filePaths.length > MAX_FILES_PER_PROMPT) {
+    throw new Error(`一次最多 ${MAX_FILES_PER_PROMPT} 个附件`)
+  }
+
+  const files: AttachmentFileInput[] = []
+  for (const filePath of result.filePaths) {
+    const bytes = await readFile(filePath)
+    if (bytes.length > MAX_FILE_BYTES) {
+      files.push({ name: basename(filePath), mime: '', dataBase64: '' })
+      continue
+    }
+    files.push({ name: basename(filePath), mime: '', dataBase64: bytes.toString('base64') })
+  }
+  return importFiles(files)
+}
+
+export async function removeAttachment(id: string): Promise<void> {
+  if (!isValidAttachmentId(id)) return
+  await removeStoredAttachment(id)
+}
+
+export interface AttachmentBlock {
+  name: string
+  /** 包裹后的文本片段，直接作为 prompt 内容块 */
+  text: string
+  meta: AttachmentMeta
+}
+
+/**
+ * 装配附件内容块：文本类读取正文并加来源标记，图片不发送（视觉能力见 040）。
+ * 未知 id 直接抛错，不静默忽略。
+ */
+export async function buildAttachmentBlocks(ids: readonly string[]): Promise<AttachmentBlock[]> {
+  if (ids.length === 0) return []
+  if (ids.length > MAX_FILES_PER_PROMPT) throw new Error(`一次最多 ${MAX_FILES_PER_PROMPT} 个附件`)
+
+  const blocks: AttachmentBlock[] = []
+  let budget = TOTAL_TEXT_BUDGET
+  let skipped = 0
+
+  for (let index = 0; index < ids.length; index += 1) {
+    const record = await readAttachment(ids[index])
+    if (!record) throw new Error('附件不存在或已被删除，请重新添加')
+
+    if (record.kind !== 'text') {
+      blocks.push({
+        name: record.name,
+        text: `【附件 ${index + 1}】${record.name}（${formatBytes(record.bytes)}）：当前模型未启用图片读取，本附件仅登记，未提供给模型。`,
+        meta: toMeta(record)
+      })
+      continue
+    }
+
+    if (budget <= 0) {
+      skipped += 1
+      continue
+    }
+
+    const read = await readAttachmentText(record, Math.min(MAX_TEXT_BYTES, budget))
+    if (!read) throw new Error(`附件 ${record.name} 读取失败，请重新添加`)
+
+    budget -= read.text.length
+    blocks.push({
+      name: record.name,
+      text: [
+        `【附件 ${index + 1}】${record.name}（${formatBytes(record.bytes)}，共 ${record.lineCount} 行；${read.detail}）`,
+        '<<<',
+        read.text,
+        '>>>'
+      ].join('\n'),
+      meta: toMeta(record)
+    })
+  }
+
+  if (skipped > 0) {
+    blocks.push({
+      name: '（其余附件）',
+      text: `另有 ${skipped} 个附件超出本次上下文预算，未读取。`,
+      meta: failure('（其余附件）', '超出上下文预算')
+    })
+  }
+
+  return blocks
+}
+
+/** 启动时整理无主目录；失败不影响启动。 */
+export async function prepareAttachments(): Promise<void> {
+  try {
+    await pruneOrphans()
+  } catch {
+    // 整理失败不影响启动
+  }
+}

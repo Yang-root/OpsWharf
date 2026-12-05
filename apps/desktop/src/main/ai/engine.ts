@@ -25,6 +25,7 @@ import { listScheduledRuns } from '../services/scheduler.service'
 import { AcpClient, type AcpExitInfo } from './acp-client'
 import { appendAiAudit, summarizeAuditArgs } from './audit'
 import { buildCopilotPrompt } from './copilot'
+import { buildAttachmentBlocks, type AttachmentBlock } from '../services/attachment.service'
 import { normalizePolicy } from './governance.model'
 import { readGovernancePolicy, writeGovernancePolicy } from './governance.store'
 import { summarizeRecentRunForConnection } from './history-context'
@@ -162,7 +163,11 @@ class AiEngine {
     }
 
     const text = input.text.trim()
-    if (!text) throw new Error('消息不能为空')
+    const attachments = await buildAttachmentBlocks(input.attachmentIds ?? [])
+    if (!text && attachments.length === 0) throw new Error('消息不能为空')
+    if (!text && attachments.every((item) => item.meta.kind !== 'text')) {
+      throw new Error('当前模型未启用图片读取，请补充文字说明')
+    }
     if (this.inflight.has(sessionId)) {
       throw new Error('上一条消息仍在处理，请稍候或先停止')
     }
@@ -175,7 +180,7 @@ class AiEngine {
       throw new Error('上一条消息仍在处理，请稍候或先停止')
     }
     this.scope = scope
-    this.dispatchPrompt('agent', sessionId, prompt)
+    this.dispatchPrompt('agent', sessionId, prompt, attachments)
     return { accepted: true }
   }
 
@@ -185,10 +190,15 @@ class AiEngine {
     if (this.sessions.get(sessionId) !== 'copilot') throw new Error('Copilot 会话不存在或已失效')
 
     const text = input.text.trim()
-    if (!text) throw new Error('消息不能为空')
+    const attachments = await buildAttachmentBlocks(input.attachmentIds ?? [])
+    if (!text && attachments.every((item) => item.meta.kind !== 'text')) {
+      throw new Error('消息不能为空')
+    }
 
+    const attachmentText = attachments.map((item) => item.text).join('\n\n')
+    const combined = attachmentText ? `${attachmentText}\n\n${text}` : text
     const memoryBlock = await this.buildCopilotMemoryBlock(input.context?.connectionId)
-    const prompt = await buildCopilotPrompt({ ...input, text }, memoryBlock)
+    const prompt = await buildCopilotPrompt({ ...input, text: combined }, memoryBlock)
     this.dispatchPrompt('copilot', sessionId, prompt)
     return { accepted: true }
   }
@@ -451,7 +461,12 @@ class AiEngine {
     }
   }
 
-  private dispatchPrompt(mode: AiMode, sessionId: string, text: string): void {
+  private dispatchPrompt(
+    mode: AiMode,
+    sessionId: string,
+    text: string,
+    attachments: readonly AttachmentBlock[] = []
+  ): void {
     const client = this.client
     if (!client) throw new Error('AI 引擎尚未启动')
     if (this.inflight.has(sessionId)) {
@@ -462,7 +477,14 @@ class AiEngine {
     void client
       .request<{ stopReason?: string }>(
         'session/prompt',
-        { sessionId, prompt: [{ type: 'text', text }] },
+        {
+          sessionId,
+          // 附件内容作为独立 text 块放在问题之前，便于模型区分资料与诉求
+          prompt: [
+            ...attachments.map((item) => ({ type: 'text' as const, text: item.text })),
+            { type: 'text' as const, text }
+          ]
+        },
         PROMPT_TIMEOUT_MS
       )
       .then((result) => {

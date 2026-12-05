@@ -120,6 +120,36 @@ export interface ConnectionImportResult {
   skipped: number
 }
 
+/** 对话附件：本 spec 只把文本类内联进上下文，图片仅登记（视觉能力见 040）。 */
+export type AttachmentKind = 'text' | 'image' | 'document' | 'unsupported'
+export type AttachmentStatus = 'ready' | 'failed'
+
+export interface AttachmentMeta {
+  id: string
+  name: string
+  kind: AttachmentKind
+  mime: string
+  bytes: number
+  status: AttachmentStatus
+  /** 给用户看的读取说明，如「已读取 12.3KB」「已截断，读取前 512KB」 */
+  detail: string
+  /** status=failed 时的原因 */
+  error?: string
+  createdAt: string
+}
+
+/** 拖入 / 粘贴：渲染层把文件内容转 base64 交给主进程 */
+export interface AttachmentFileInput {
+  name: string
+  mime: string
+  dataBase64: string
+}
+
+export interface AttachmentPickInput {
+  /** 预填给系统选择器的扩展名过滤；为空则用主进程默认白名单 */
+  extensions?: string[]
+}
+
 export type QueryCell = string | number | boolean | null
 
 export interface QueryInput {
@@ -1053,11 +1083,15 @@ export interface AiWorkspaceContext {
 export interface AiCopilotInput {
   text: string
   context?: AiWorkspaceContext
+  /** 已导入的附件 id；主进程解析，未知 id 直接拒绝 */
+  attachmentIds?: string[]
 }
 
 export interface AiPromptInput {
   sessionId: string
   text: string
+  /** 已导入的附件 id；主进程解析，未知 id 直接拒绝 */
+  attachmentIds?: string[]
   /** 本次任务允许访问的连接；不传表示不限制，空数组表示全部禁止 */
   scopeConnectionIds?: string[]
   /** 专家角色，仅追加提示词；缺省为通用 */
@@ -1296,6 +1330,11 @@ export type AiEvent =
 export interface DesktopApi {
   app: {
     getInfo: () => Promise<AppInfo>
+  }
+  attachments: {
+    pick: (input?: AttachmentPickInput) => Promise<AttachmentMeta[]>
+    add: (input: { files: AttachmentFileInput[] }) => Promise<AttachmentMeta[]>
+    remove: (id: string) => Promise<void>
   }
   connections: {
     list: () => Promise<ConnectionSummary[]>
