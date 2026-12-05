@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { aiEngine } from './ai/engine'
 import { registerAiController } from './controllers/ai.controller'
+import { probeImageInput } from './ai/probe-image'
 import { registerAlertController } from './controllers/alert.controller'
 import { registerAttachmentController } from './controllers/attachment.controller'
 import { registerAppController } from './controllers/app.controller'
@@ -68,7 +69,15 @@ function createWindow(): void {
   }
 }
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
+  // 诊断入口：探测当前模型是否支持图像输入，打一行 JSON 后退出（不建窗口）
+  if (process.argv.includes('--probe-image-input')) {
+    const result = await probeImageInput()
+    process.stdout.write(`PROBE_RESULT ${JSON.stringify(result)}\n`)
+    app.exit(result.ok ? 0 : 1)
+    return
+  }
+
   installContentSecurityPolicy()
   // 所有 IPC 统一校验来源：只接受应用主框架的调用
   const ipc = guardIpc(ipcMain, (event) => isTrustedSenderFrame(event, APP_ORIGINS))
