@@ -24,6 +24,10 @@ Thumbs.db
 # 截图与外部工具
 .screenshots/
 Xboard/
+前端参考/
+
+# 本地 agent 工作记录（含内部笔记，不入库）
+.workbuddy/
 
 # vendored DSH 源码（独立仓库，按需单独管理）
 vendor/deepseek-harness/
