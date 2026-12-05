@@ -1,6 +1,6 @@
 import { app } from 'electron'
 import { AcpClient } from './acp-client'
-import { DSH_MODEL, buildLaunchConfig } from './profile'
+import { DSH_MODEL, buildLaunchConfig, ensureOpsProfile } from './profile'
 import { getSecret } from '../models/secret.store'
 
 /** 1x1 透明 PNG：只用于验证准入与能力，不含任何业务信息。 */
@@ -40,6 +40,8 @@ export async function probeImageInput(): Promise<ImageProbeResult> {
     return { ok: false, stage: 'credential', message: '尚未配置模型密钥，无法探测' }
   }
 
+  // 与正式启动一致：先把随包 profile 同步到 DSH_HOME，探针才测的是同一份配置
+  await ensureOpsProfile(false)
   const config = buildLaunchConfig(apiKey)
   const client = new AcpClient({
     ...config,

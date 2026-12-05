@@ -166,3 +166,12 @@
 # ACP 客户端未实现 elicitation，避免模型调用无人应答的提问工具。
 - id: user-questions
   disabled: true
+
+# ── 模型选择 ───────────────────────────────────────────────────────────────
+# 必须使用 dsh provider 模型目录内的 id。目录外的 id 不会报错，而是被兜底成
+# 「纯文本模型」（inputModalities=["text"]），表现为看不到图片，极难排查。
+# 目录内：deepseek-flash（DeepSeek-V4.1-Flash，text+image）、deepseek-v4-pro（text）。
+- id: acp
+  config:
+    provider: deepseek-official
+    model: deepseek-flash

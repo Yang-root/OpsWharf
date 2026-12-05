@@ -10,8 +10,12 @@ const PROFILE_PACKAGE = 'package.json'
 const PROFILE_PATCH_TARGET = 'cordis.patch.yml'
 const PROFILE_MARKER = '.profile.sha256'
 
-/** ACP bundle 默认模型；变更需同步 spec 与界面文案。 */
-export const DSH_MODEL = 'deepseek-v4-flash'
+/**
+ * 实际使用的模型 id，必须存在于 dsh provider 的模型目录中。
+ * 目录内：`deepseek-flash`（DeepSeek-V4.1-Flash，text+image）、`deepseek-v4-pro`（text）。
+ * 目录外的 id 会被静默降级为纯文本模型，表现为无法读取图片。
+ */
+export const DSH_MODEL = 'deepseek-flash'
 
 /** DSH 运行目录：所有 profile、会话与凭据都在这里，由应用独占。 */
 export function dshHome(): string {
