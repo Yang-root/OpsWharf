@@ -1055,6 +1055,8 @@ export type AiEngineState = 'stopped' | 'starting' | 'ready' | 'error'
 
 export interface AiStatus {
   state: AiEngineState
+  /** 当前模型是否声明图像输入；false 时图片不会被发送 */
+  imageInput: boolean
   /** 是否已保存 DeepSeek API Key */
   configured: boolean
   /** 随应用安装的 dsh 版本 */
@@ -1324,6 +1326,7 @@ export type AiEvent =
       action: AiWorkspaceAction
     }
   | { type: 'usage'; usage: AiUsageSummary }
+  | { type: 'notice'; mode?: AiMode; sessionId: string | null; message: string }
   | { type: 'error'; mode?: AiMode; sessionId: string | null; message: string }
 
 

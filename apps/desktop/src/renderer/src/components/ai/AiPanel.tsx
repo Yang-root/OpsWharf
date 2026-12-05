@@ -1,6 +1,7 @@
 import { notify } from '../../lib/feedback'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
+  AlertCircle,
   ArrowDown,
   Download,
   History,
@@ -69,6 +70,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const streaming = useAiStore((s) => s.streaming[aiMode])
   const starting = useAiStore((s) => s.starting)
   const error = useAiStore((s) => s.error)
+  const notice = useAiStore((s) => s.notice)
+  const setNotice = useAiStore((s) => s.setNotice)
   const init = useAiStore((s) => s.init)
   const setApiKey = useAiStore((s) => s.setApiKey)
   const send = useAiStore((s) => s.send)
@@ -465,6 +468,21 @@ export function AiPanel({ onClose }: AiPanelProps) {
             </div>
           ) : null}
 
+          {notice ? (
+            <div className="flex shrink-0 items-start gap-2 border-t border-line bg-warn/5 px-3 py-1.5 text-[12px] leading-4 text-warn">
+              <AlertCircle size={12} className="mt-0.5 shrink-0" />
+              <span className="min-w-0 flex-1">{notice}</span>
+              <button
+                type="button"
+                aria-label="关闭提示"
+                onClick={() => setNotice(null)}
+                className="shrink-0 rounded p-0.5 hover:bg-panel-soft hover:text-ink"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          ) : null}
+
           {error ? (
             <p className="shrink-0 border-t border-line bg-danger/5 px-3 py-1.5 text-[12px] leading-4 text-danger">
               {error}
@@ -472,7 +490,12 @@ export function AiPanel({ onClose }: AiPanelProps) {
           ) : null}
 
           <div className="shrink-0 border-t border-line p-2.5">
-            <AttachmentBar items={attachments} onChange={setAttachments} disabled={!ready || streaming} />
+            <AttachmentBar
+              items={attachments}
+              onChange={setAttachments}
+              disabled={!ready || streaming}
+              imageInput={status?.imageInput === true}
+            />
             <div className="rounded-xl border border-line bg-panel-soft/50 p-2 transition-colors focus-within:border-brand/50 focus-within:bg-panel">
               <textarea
                 ref={inputRef}

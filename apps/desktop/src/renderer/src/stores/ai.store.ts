@@ -214,6 +214,8 @@ interface AiState {
   approval: AiApprovalRequest | null
   starting: boolean
   error: string | null
+  /** 轻量提示（例如图片被跳过/退回），不写入消息历史 */
+  notice: string | null
   usage: AiUsageSummary | null
   policy: AiGovernancePolicy | null
   memory: AiMemorySummary | null
@@ -221,6 +223,7 @@ interface AiState {
   governanceError: string | null
   /** Agent 专家角色；仅追加提示词 */
   role: AiExpertRole
+  setNotice: (message: string | null) => void
   setRole: (role: AiExpertRole) => void
   init: () => Promise<void>
   refresh: () => Promise<void>
@@ -247,12 +250,15 @@ export const useAiStore = create<AiState>((set, get) => ({
   approval: null,
   starting: false,
   error: null,
+  notice: null,
   usage: null,
   policy: null,
   memory: null,
   governanceLoading: false,
   governanceError: null,
   role: readStoredRole(),
+
+  setNotice: (message) => set({ notice: message }),
 
   setRole: (role) => {
     set({ role })
@@ -365,7 +371,8 @@ export const useAiStore = create<AiState>((set, get) => ({
         messages: { ...state.messages, [mode]: messages },
         streaming: { ...state.streaming, [mode]: true },
         cancelled: { ...state.cancelled, [mode]: false },
-        error: null
+        error: null,
+        notice: null
       }
     })
     schedulePersist(get().messages)
@@ -491,6 +498,11 @@ export const useAiStore = create<AiState>((set, get) => ({
 
     if (event.type === 'usage') {
       set({ usage: event.usage })
+      return
+    }
+
+    if (event.type === 'notice') {
+      set({ notice: event.message })
       return
     }
 

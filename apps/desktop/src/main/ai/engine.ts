@@ -25,7 +25,13 @@ import { listScheduledRuns } from '../services/scheduler.service'
 import { AcpClient, type AcpExitInfo } from './acp-client'
 import { appendAiAudit, summarizeAuditArgs } from './audit'
 import { buildCopilotPrompt } from './copilot'
-import { buildAttachmentBlocks, type AttachmentBlock } from '../services/attachment.service'
+import { resolvePromptAttachments } from '../services/attachment.service'
+import {
+  buildPromptBlocks,
+  shouldRetryWithoutImages,
+  type PromptContentBlock,
+  type PromptImage
+} from './prompt-blocks'
 import { normalizePolicy } from './governance.model'
 import { readGovernancePolicy, writeGovernancePolicy } from './governance.store'
 import { summarizeRecentRunForConnection } from './history-context'
@@ -92,8 +98,12 @@ class AiEngine {
     configured: false,
     version: null,
     model: null,
-    error: null
+    error: null,
+    imageInput: false
   }
+
+  /** 当前模型是否声明图像输入；由 initialize 结果决定，运行期失败时降级 */
+  private imageInput = false
 
   private owner: WebContents | null = null
   private client: AcpClient | null = null
@@ -163,9 +173,11 @@ class AiEngine {
     }
 
     const text = input.text.trim()
-    const attachments = await buildAttachmentBlocks(input.attachmentIds ?? [])
-    if (!text && attachments.length === 0) throw new Error('消息不能为空')
-    if (!text && attachments.every((item) => item.meta.kind !== 'text')) {
+    const resolved = await resolvePromptAttachments(input.attachmentIds ?? [])
+    if (!text && resolved.textBlocks.length === 0 && resolved.images.length === 0) {
+      throw new Error('消息不能为空')
+    }
+    if (!text && !this.imageInput && resolved.images.length > 0) {
       throw new Error('当前模型未启用图片读取，请补充文字说明')
     }
     if (this.inflight.has(sessionId)) {
@@ -180,7 +192,7 @@ class AiEngine {
       throw new Error('上一条消息仍在处理，请稍候或先停止')
     }
     this.scope = scope
-    this.dispatchPrompt('agent', sessionId, prompt, attachments)
+    this.dispatchAttachments('agent', sessionId, prompt, resolved.textBlocks.map((item) => item.text), resolved.images)
     return { accepted: true }
   }
 
@@ -190,16 +202,17 @@ class AiEngine {
     if (this.sessions.get(sessionId) !== 'copilot') throw new Error('Copilot 会话不存在或已失效')
 
     const text = input.text.trim()
-    const attachments = await buildAttachmentBlocks(input.attachmentIds ?? [])
-    if (!text && attachments.every((item) => item.meta.kind !== 'text')) {
+    const resolved = await resolvePromptAttachments(input.attachmentIds ?? [])
+    if (!text && resolved.textBlocks.length === 0 && resolved.images.length === 0) {
       throw new Error('消息不能为空')
     }
+    if (!text && !this.imageInput && resolved.images.length > 0) {
+      throw new Error('当前模型未启用图片读取，请补充文字说明')
+    }
 
-    const attachmentText = attachments.map((item) => item.text).join('\n\n')
-    const combined = attachmentText ? `${attachmentText}\n\n${text}` : text
     const memoryBlock = await this.buildCopilotMemoryBlock(input.context?.connectionId)
-    const prompt = await buildCopilotPrompt({ ...input, text: combined }, memoryBlock)
-    this.dispatchPrompt('copilot', sessionId, prompt)
+    const prompt = await buildCopilotPrompt({ ...input, text }, memoryBlock)
+    this.dispatchAttachments('copilot', sessionId, prompt, resolved.textBlocks.map((item) => item.text), resolved.images)
     return { accepted: true }
   }
 
@@ -353,7 +366,7 @@ class AiEngine {
       })
       this.client = client
 
-      await client.request(
+      const init = (await client.request(
         'initialize',
         {
           protocolVersion: PROTOCOL_VERSION,
@@ -361,7 +374,8 @@ class AiEngine {
           clientInfo: { name: 'ops-agent-desktop', version: app.getVersion() }
         },
         15_000
-      )
+      )) as { agentCapabilities?: { promptCapabilities?: { image?: unknown } } } | null
+      this.imageInput = init?.agentCapabilities?.promptCapabilities?.image === true
 
       const cwd = app.getPath('home')
       const agentMcp = [
@@ -412,7 +426,7 @@ class AiEngine {
       } catch (error) {
         console.error('AI 会话 ID 持久化失败', error instanceof Error ? error.message : error)
       }
-      this.updateCurrent({ state: 'ready', error: null, model: DSH_MODEL })
+      this.updateCurrent({ state: 'ready', error: null, model: DSH_MODEL, imageInput: this.imageInput })
       await this.publishStatus()
       this.emit({ type: 'usage', usage: this.usage.snapshot() })
       return { sessionId: agentSessionId, copilotSessionId }
@@ -461,11 +475,37 @@ class AiEngine {
     }
   }
 
-  private dispatchPrompt(
+  /** 装配内容块并发送；只有图片相关失败才自动去掉图片重发一次。 */
+  private dispatchAttachments(
     mode: AiMode,
     sessionId: string,
     text: string,
-    attachments: readonly AttachmentBlock[] = []
+    attachmentTexts: string[],
+    images: readonly PromptImage[]
+  ): void {
+    const built = buildPromptBlocks({ text, attachmentTexts, images: [...images], imageInput: this.imageInput })
+    if (built.skippedImages > 0) {
+      this.emit({
+        type: 'notice',
+        mode,
+        sessionId,
+        message: `当前模型未声明图像输入，已跳过 ${built.skippedImages} 张图片`
+      })
+    }
+
+    const retry =
+      images.length > 0 && this.imageInput
+        ? buildPromptBlocks({ text, attachmentTexts, images: [], imageInput: false }).blocks
+        : null
+
+    this.dispatchPrompt(mode, sessionId, built.blocks, retry)
+  }
+
+  private dispatchPrompt(
+    mode: AiMode,
+    sessionId: string,
+    blocks: readonly PromptContentBlock[],
+    retryWithoutImages: readonly PromptContentBlock[] | null = null
   ): void {
     const client = this.client
     if (!client) throw new Error('AI 引擎尚未启动')
@@ -475,28 +515,38 @@ class AiEngine {
 
     this.inflight.add(sessionId)
     void client
-      .request<{ stopReason?: string }>(
-        'session/prompt',
-        {
-          sessionId,
-          // 附件内容作为独立 text 块放在问题之前，便于模型区分资料与诉求
-          prompt: [
-            ...attachments.map((item) => ({ type: 'text' as const, text: item.text })),
-            { type: 'text' as const, text }
-          ]
-        },
-        PROMPT_TIMEOUT_MS
-      )
+      .request<{ stopReason?: string }>('session/prompt', { sessionId, prompt: blocks }, PROMPT_TIMEOUT_MS)
       .then((result) => {
+        this.inflight.delete(sessionId)
         this.usage.noteRequest(mode)
         this.emit({ type: 'done', mode, sessionId, stopReason: result?.stopReason ?? 'end_turn' })
         this.emit({ type: 'usage', usage: this.usage.snapshot() })
       })
       .catch((cause) => {
-        this.emit({ type: 'error', mode, sessionId, message: errorMessage(cause) })
-      })
-      .finally(() => {
+        const message = errorMessage(cause)
+
+        // 图片已发出但被拒绝：去掉图片重发一次，并把能力降级，避免下次再撞
+        if (retryWithoutImages && shouldRetryWithoutImages(message, 1)) {
+          this.inflight.delete(sessionId)
+          this.imageInput = false
+          this.updateCurrent({ imageInput: false })
+          void this.publishStatus()
+          this.emit({
+            type: 'notice',
+            mode,
+            sessionId,
+            message: `图片未被接受（${message.slice(0, 80)}），已按纯文本继续`
+          })
+          try {
+            this.dispatchPrompt(mode, sessionId, retryWithoutImages)
+          } catch (retryError) {
+            this.emit({ type: 'error', mode, sessionId, message: errorMessage(retryError) })
+          }
+          return
+        }
+
         this.inflight.delete(sessionId)
+        this.emit({ type: 'error', mode, sessionId, message })
       })
   }
 

@@ -6,6 +6,8 @@ interface AttachmentBarProps {
   items: AttachmentMeta[]
   onChange: (items: AttachmentMeta[]) => void
   disabled?: boolean
+  /** 当前模型是否支持图像输入；决定图片卡片文案 */
+  imageInput?: boolean
 }
 
 function formatSize(bytes: number): string {
@@ -30,7 +32,12 @@ function toBase64(file: File): Promise<string> {
 /** 单文件上限，与主进程保持一致；超限直接给失败卡片，不读取内容。 */
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 
-export function AttachmentBar({ items, onChange, disabled }: AttachmentBarProps): React.JSX.Element {
+export function AttachmentBar({
+  items,
+  onChange,
+  disabled,
+  imageInput = false
+}: AttachmentBarProps): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -132,7 +139,12 @@ export function AttachmentBar({ items, onChange, disabled }: AttachmentBarProps)
         {items.map((item) => (
           <span
             key={item.id}
-            title={item.error ?? `${item.name} · ${item.detail}`}
+            title={
+              item.error ??
+              (item.kind === 'image'
+                ? `${item.name} · ${imageInput ? '将随消息发送' : '当前模型不支持图片，发送时会跳过'}`
+                : `${item.name} · ${item.detail}`)
+            }
             className={`flex max-w-[220px] items-center gap-1 rounded-md border px-1.5 py-0.5 text-[12px] ${
               item.status === 'failed'
                 ? 'border-danger/40 bg-danger/10 text-danger'
@@ -142,7 +154,11 @@ export function AttachmentBar({ items, onChange, disabled }: AttachmentBarProps)
             {item.kind === 'image' ? <ImageIcon size={11} /> : <FileText size={11} />}
             <span className="min-w-0 truncate">{item.name}</span>
             <span className="shrink-0 text-muted/70">
-              {item.status === 'failed' ? '失败' : formatSize(item.bytes)}
+              {item.status === 'failed'
+                ? '失败'
+                : item.kind === 'image' && !imageInput
+                  ? '跳过'
+                  : formatSize(item.bytes)}
             </span>
             <button
               type="button"

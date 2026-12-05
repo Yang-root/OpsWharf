@@ -11,10 +11,12 @@ import {
   kindByExtension
 } from '../connectors/attachment-parse'
 import { parseDocument } from '../connectors/document-parse'
+import { toPromptImage, type PromptImage } from '../ai/prompt-blocks'
 import {
   isValidAttachmentId,
   pruneOrphans,
   readAttachment,
+  readAttachmentBytes,
   readAttachmentText,
   removeAttachment as removeStoredAttachment,
   saveAttachment,
@@ -192,15 +194,23 @@ export interface AttachmentBlock {
   meta: AttachmentMeta
 }
 
+export interface ResolvedAttachments {
+  /** 文本 / 文档类附件的文字块 */
+  textBlocks: AttachmentBlock[]
+  /** 图片附件（原始字节转 canonical base64），是否发送由模型能力决定 */
+  images: PromptImage[]
+}
+
 /**
- * 装配附件内容块：文本类读取正文并加来源标记，图片不发送（视觉能力见 040）。
+ * 装配附件：文本与文档转文字块，图片转内容块。
  * 未知 id 直接抛错，不静默忽略。
  */
-export async function buildAttachmentBlocks(ids: readonly string[]): Promise<AttachmentBlock[]> {
-  if (ids.length === 0) return []
+export async function resolvePromptAttachments(ids: readonly string[]): Promise<ResolvedAttachments> {
+  if (ids.length === 0) return { textBlocks: [], images: [] }
   if (ids.length > MAX_FILES_PER_PROMPT) throw new Error(`一次最多 ${MAX_FILES_PER_PROMPT} 个附件`)
 
-  const blocks: AttachmentBlock[] = []
+  const textBlocks: AttachmentBlock[] = []
+  const images: PromptImage[] = []
   let budget = TOTAL_TEXT_BUDGET
   let skipped = 0
 
@@ -208,12 +218,19 @@ export async function buildAttachmentBlocks(ids: readonly string[]): Promise<Att
     const record = await readAttachment(ids[index])
     if (!record) throw new Error('附件不存在或已被删除，请重新添加')
 
+    if (record.kind === 'image') {
+      const bytes = await readAttachmentBytes(record)
+      if (!bytes) throw new Error(`图片 ${record.name} 读取失败，请重新添加`)
+      try {
+        images.push(toPromptImage(record.name, bytes))
+      } catch (error) {
+        throw new Error(`${record.name}：${error instanceof Error ? error.message : '图片无法发送'}`)
+      }
+      continue
+    }
+
     if (record.kind !== 'text' && record.kind !== 'document') {
-      blocks.push({
-        name: record.name,
-        text: `【附件 ${index + 1}】${record.name}（${formatBytes(record.bytes)}）：当前模型未启用图片读取，本附件仅登记，未提供给模型。`,
-        meta: toMeta(record)
-      })
+      skipped += 1
       continue
     }
 
@@ -226,7 +243,7 @@ export async function buildAttachmentBlocks(ids: readonly string[]): Promise<Att
     if (!read) throw new Error(`附件 ${record.name} 读取失败，请重新添加`)
 
     budget -= read.text.length
-    blocks.push({
+    textBlocks.push({
       name: record.name,
       text: [
         `【附件 ${index + 1}】${record.name}（${formatBytes(record.bytes)}${
@@ -241,14 +258,14 @@ export async function buildAttachmentBlocks(ids: readonly string[]): Promise<Att
   }
 
   if (skipped > 0) {
-    blocks.push({
+    textBlocks.push({
       name: '（其余附件）',
       text: `另有 ${skipped} 个附件超出本次上下文预算，未读取。`,
       meta: failure('（其余附件）', '超出上下文预算')
     })
   }
 
-  return blocks
+  return { textBlocks, images }
 }
 
 /** 启动时整理无主目录；失败不影响启动。 */
