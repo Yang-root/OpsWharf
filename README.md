@@ -59,3 +59,9 @@ tests          测试
 ## 状态
 
 开发中，尚未发布。
+
+## 许可证
+
+本项目以 [MIT](./LICENSE) 协议发布。
+
+AI 引擎使用 [`@deepseek-ai/dsh`](https://www.npmjs.com/package/@deepseek-ai/dsh)（MIT，Copyright (c) 2026 DeepSeek），随应用运行并按需分发；`vendor/deepseek-harness` 是 DSH 源码的本地只读参考副本，不包含在本仓库中。分发本项目或其安装包时须保留上述版权与许可声明，详见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)。
