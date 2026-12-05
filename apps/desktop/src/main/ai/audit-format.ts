@@ -1,23 +1,34 @@
+import type { AiAuditQueryInput, AiAuditRecord } from '../../shared/api'
 import { maskSensitive } from './mask'
 
-export interface AiAuditEntry {
-  at: string
-  source: 'agent' | 'user'
-  tool: string
-  connectionId?: string
-  status: 'ok' | 'error'
-  durationMs: number
-  args?: string
-  error?: string
-  approval?: 'allowed' | 'denied' | 'not_required'
-  confirmedBy?: string
-}
+export type AiAuditEntry = AiAuditRecord
+
+export const DEFAULT_AUDIT_LIMIT = 500
+export const MAX_AUDIT_LIMIT = 1000
 
 const MAX_ARGS_CHARS = 1000
 
+/** 按会话过滤并保留最近 N 条；limit 超出范围时收敛。 */
+export function selectAuditEntries(
+  entries: readonly AiAuditEntry[],
+  input?: AiAuditQueryInput
+): AiAuditEntry[] {
+  const sessionId = typeof input?.sessionId === 'string' ? input.sessionId.trim() : ''
+  const requested =
+    typeof input?.limit === 'number' && Number.isFinite(input.limit)
+      ? Math.trunc(input.limit)
+      : DEFAULT_AUDIT_LIMIT
+  const limit = Math.max(1, Math.min(MAX_AUDIT_LIMIT, requested))
+  const filtered = sessionId
+    ? entries.filter((entry) => entry.sessionId === sessionId)
+    : [...entries]
+  return filtered.slice(-limit)
+}
+
 const SOURCE_LABEL: Record<AiAuditEntry['source'], string> = {
   agent: 'Agent',
-  user: '用户'
+  user: '用户',
+  diagnosis: '诊断剧本'
 }
 
 const STATUS_LABEL: Record<AiAuditEntry['status'], string> = {
@@ -34,6 +45,7 @@ const APPROVAL_LABEL: Record<NonNullable<AiAuditEntry['approval']>, string> = {
 export const AUDIT_CSV_COLUMNS = [
   '时间',
   '来源',
+  '会话ID',
   '工具',
   '连接ID',
   '状态',
@@ -67,6 +79,7 @@ export function buildAuditCsv(entries: readonly AiAuditEntry[]): string {
       [
         entry.at,
         SOURCE_LABEL[entry.source],
+        entry.sessionId,
         entry.tool,
         entry.connectionId,
         STATUS_LABEL[entry.status],

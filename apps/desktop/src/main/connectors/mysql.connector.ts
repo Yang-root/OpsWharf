@@ -1,5 +1,5 @@
 import { createConnection } from 'mysql2/promise'
-import type { QueryCell, QueryResult } from '../../shared/api'
+import type { QueryCell, QueryResult, SqlObjectColumn, SqlObjectTable } from '../../shared/api'
 
 export interface MysqlTarget {
   host: string
@@ -70,6 +70,42 @@ export interface MysqlWriteResult {
   durationMs: number
 }
 
+export interface RawExplainResult {
+  raw: string
+  durationMs: number
+}
+
+/**
+ * 只读 EXPLAIN：语句已由优化守卫校验为单条 SELECT。
+ * 只返回原始 JSON 计划，不执行原 SQL。
+ */
+export async function explainMysqlQuery(
+  target: MysqlTarget,
+  sql: string
+): Promise<RawExplainResult> {
+  const started = Date.now()
+  const connection = await createClient(target)
+
+  try {
+    const [rows] = await connection.query({
+      sql: `EXPLAIN FORMAT=JSON ${sql}`,
+      timeout: QUERY_TIMEOUT
+    })
+    const list = Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : []
+    const first = list[0]
+    const raw = first
+      ? String(
+          Object.values(first).find((value) => typeof value === 'string' && value.trim() !== '') ??
+            ''
+        )
+      : ''
+    if (!raw) throw new Error('MySQL EXPLAIN 未返回执行计划')
+    return { raw, durationMs: Date.now() - started }
+  } finally {
+    await connection.end()
+  }
+}
+
 /**
  * 执行单条 DML。语句已由写守卫校验，这里只负责执行与行数归一化。
  * 调用方负责只读连接与二次确认校验。
@@ -113,6 +149,70 @@ export async function estimateMysqlWriteImpact(
     return total
   } catch {
     return null
+  } finally {
+    await connection.end()
+  }
+}
+
+/** 对象浏览器：列出可访问数据库。 */
+export async function listMysqlNamespaces(target: MysqlTarget): Promise<string[]> {
+  const connection = await createClient(target)
+  try {
+    const [rows] = await connection.query({ sql: 'SHOW DATABASES', timeout: QUERY_TIMEOUT })
+    return (rows as unknown as Array<Record<string, unknown>>)
+      .map((row) => String(row.Database ?? ''))
+      .filter(Boolean)
+      .sort((left, right) => left.localeCompare(right, 'zh-CN'))
+      .slice(0, 500)
+  } finally {
+    await connection.end()
+  }
+}
+
+export async function listMysqlTables(
+  target: MysqlTarget,
+  namespace: string
+): Promise<SqlObjectTable[]> {
+  const connection = await createClient(target)
+  try {
+    const [rows] = await connection.execute(
+      `SELECT TABLE_NAME AS name, TABLE_TYPE AS tableType
+       FROM information_schema.TABLES
+       WHERE TABLE_SCHEMA = ?
+       ORDER BY TABLE_NAME
+       LIMIT 1000`,
+      [namespace]
+    )
+    return (rows as unknown as Array<Record<string, unknown>>).map((row) => ({
+      name: String(row.name ?? ''),
+      type: /view/i.test(String(row.tableType ?? '')) ? 'view' : 'table'
+    }))
+  } finally {
+    await connection.end()
+  }
+}
+
+export async function listMysqlColumns(
+  target: MysqlTarget,
+  namespace: string,
+  table: string
+): Promise<SqlObjectColumn[]> {
+  const connection = await createClient(target)
+  try {
+    const [rows] = await connection.execute(
+      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS columnType, IS_NULLABLE AS nullable, COLUMN_KEY AS columnKey
+       FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+       ORDER BY ORDINAL_POSITION
+       LIMIT 500`,
+      [namespace, table]
+    )
+    return (rows as unknown as Array<Record<string, unknown>>).map((row) => ({
+      name: String(row.name ?? ''),
+      type: String(row.columnType ?? ''),
+      nullable: String(row.nullable ?? '').toUpperCase() === 'YES',
+      primaryKey: String(row.columnKey ?? '').toUpperCase() === 'PRI'
+    }))
   } finally {
     await connection.end()
   }

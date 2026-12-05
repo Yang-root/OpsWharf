@@ -12,8 +12,11 @@ const ENV_LABEL: Record<Environment, string> = {
 
 const TYPE_LABEL: Record<ConnectionType, string> = {
   mysql: 'MySQL',
+  postgres: 'PostgreSQL',
   redis: 'Redis',
-  ssh: 'SSH'
+  ssh: 'SSH',
+  sqlite: 'SQLite',
+  mongodb: 'MongoDB'
 }
 
 export interface CopilotConnectionInfo {
@@ -23,6 +26,8 @@ export interface CopilotConnectionInfo {
   host: string
   port: number
   database: string
+  /** SQLite 数据库文件路径；其他类型为空 */
+  filePath?: string
 }
 
 function truncate(text: string): string {
@@ -31,8 +36,12 @@ function truncate(text: string): string {
 }
 
 function connectionBlock(connection: CopilotConnectionInfo): string {
+  const header = `- 连接：${connection.name}（${TYPE_LABEL[connection.type]}，${ENV_LABEL[connection.env]}）`
+  if (connection.type === 'sqlite') {
+    return [header, `- 文件：${connection.filePath || '未指定'}`].join('\n')
+  }
   return [
-    `- 连接：${connection.name}（${TYPE_LABEL[connection.type]}，${ENV_LABEL[connection.env]}）`,
+    header,
     `- 地址：${connection.host}:${connection.port}`,
     `- 数据库：${connection.database || '未指定'}`
   ].join('\n')
@@ -44,10 +53,11 @@ function connectionBlock(connection: CopilotConnectionInfo): string {
  */
 export function composeCopilotPrompt(
   input: AiCopilotInput,
-  connection: CopilotConnectionInfo | null
+  connection: CopilotConnectionInfo | null,
+  memoryBlock?: string
 ): string {
   const sections: string[] = [
-    '你是运维工作台的 SQL Copilot，只提供建议，不具备执行能力，也不会调用任何工具。'
+    '你是运维工作台的 SQL Copilot。应用会自动把只读 SQL 写入当前连接的 SQL Tab 并执行，完整结果显示在工作区结果表；你自己不具备工具执行能力，不会调用任何工具。'
   ]
 
   const contextLines: string[] = []
@@ -69,13 +79,15 @@ export function composeCopilotPrompt(
   }
 
   sections.push(`## 当前上下文（已脱敏）\n${contextLines.join('\n')}`)
+  if (memoryBlock) sections.push(memoryBlock)
   sections.push(`## 用户请求\n${maskSensitive(input.text.trim())}`)
   sections.push(
     [
       '## 输出要求',
-      '1. 先用不超过 5 行说明思路；信息不足时直接说明缺少什么。',
-      '2. 给出建议 SQL 时，放在唯一的 ```sql 代码块中，只给一条可直接执行的只读 SQL。',
-      '3. 不要声称已执行，不要输出 shell 命令，不要调用工具。'
+      '1. 正文用不超过 3 行给出思路或结论；信息不足时直接说明缺少什么。',
+      '2. 需要查询时，在唯一的 ```sql 代码块中给出单条可直接执行的只读 SQL；应用会自动执行并展示结果。',
+      '3. 正文不要重复 SQL，不要罗列、编造或复述查询结果数据行，也不要输出数据表格。',
+      '4. 不要声称已执行，不要输出 shell 命令，不要调用工具。'
     ].join('\n')
   )
 

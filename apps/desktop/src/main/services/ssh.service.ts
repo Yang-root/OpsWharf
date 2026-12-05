@@ -8,6 +8,7 @@ import type {
   BatchMetricsInput,
   BatchMetricsItem,
   BatchMetricsResult,
+  DiagnosisLogSource,
   SshConnectInput,
   SshConnectResult,
   SshDownloadInput,
@@ -31,6 +32,7 @@ import {
   downloadSshFile,
   listSshDir,
   mkdirSsh,
+  readSshLogTail,
   readSshMetrics,
   resolveSftpPath,
   uploadSshFile,
@@ -377,6 +379,49 @@ export async function readConnectionMetrics(connectionId: string): Promise<SshMe
 }
 
 const MAX_BATCH = 10
+const MAX_LOG_LINES = 200
+const MAX_LOG_CHARS = 20000
+
+export interface SshLogTail {
+  lines: string[]
+  totalLines: number
+  truncated: boolean
+}
+
+/**
+ * 诊断剧本：读取固定日志来源的尾部。
+ * 短连接、固定命令，不接受路径或命令参数；空输出由调用方按“无可读日志”处理。
+ */
+export async function readConnectionLogTail(
+  connectionId: string,
+  source: DiagnosisLogSource
+): Promise<SshLogTail> {
+  const { target } = await resolveSshTarget(connectionId)
+  const connection = await connectSsh(
+    target,
+    { cols: 80, rows: 24 },
+    { onData: () => {}, onClose: () => {} }
+  )
+
+  try {
+    const raw = await readSshLogTail(connection.client, source)
+    const all = raw
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .filter((line) => line.trim().length > 0)
+    const totalLines = all.length
+    let lines = totalLines > MAX_LOG_LINES ? all.slice(totalLines - MAX_LOG_LINES) : all
+    let truncated = totalLines > MAX_LOG_LINES
+    const text = lines.join('\n')
+    if (text.length > MAX_LOG_CHARS) {
+      lines = text.slice(text.length - MAX_LOG_CHARS).split('\n')
+      truncated = true
+    }
+    return { lines, totalLines, truncated }
+  } finally {
+    closeSshSession(connection)
+  }
+}
 
 /** 批量主机指标：固定只读模板，逐台执行，失败只标记该项。 */
 export async function batchMetrics(input: BatchMetricsInput): Promise<BatchMetricsResult> {

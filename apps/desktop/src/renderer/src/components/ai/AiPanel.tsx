@@ -1,9 +1,24 @@
-import { useEffect, useRef, useState } from 'react'
-import { Download, KeyRound, Send, Sparkles, Square, Wrench } from 'lucide-react'
+import { notify } from '../../lib/feedback'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  ArrowDown,
+  Download,
+  History,
+  KeyRound,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  X
+} from 'lucide-react'
+import type { AiApprovalRisk, Environment } from '@shared/api'
 import { useAiStore } from '../../stores/ai.store'
 import { useLayoutStore, type AiMode } from '../../stores/layout.store'
 import { useWorkspaceStore } from '../../stores/workspace.store'
-import { diffLines } from '../../lib/sql-suggestion'
+import { AiAuditDialog } from './AiAuditDialog'
+import { AiGovernancePopover } from './AiGovernancePopover'
+import { AiMessageItem } from './AiMessage'
+import { ExpertRoleSelect } from './ExpertRoleSelect'
 
 const MODES: { id: AiMode; label: string }[] = [
   { id: 'copilot', label: 'Copilot' },
@@ -12,12 +27,12 @@ const MODES: { id: AiMode; label: string }[] = [
 
 const HINT: Record<AiMode, { title: string; body: string }> = {
   copilot: {
-    title: '生成与解释',
-    body: '结合当前 SQL 工作区生成建议，以 diff 预览；应用只写入编辑器，由你确认后执行。'
+    title: '生成并执行查询',
+    body: '结合当前 SQL 工作区生成只读查询，自动写入查询标签并执行，完整结果直接显示在工作区结果表。'
   },
   agent: {
     title: '自主排障',
-    body: '描述目标，Agent 会用只读工具排查并给出证据链；变更操作需审批。'
+    body: '描述目标，Agent 会用只读工具排查并给出证据链；查询结果自动落到工作区，支持生成柱状图/折线图/饼图；变更操作需审批。'
   }
 }
 
@@ -26,7 +41,23 @@ const PLACEHOLDER: Record<AiMode, string> = {
   agent: '描述排查目标，Enter 发送'
 }
 
-export function AiPanel() {
+const RISK_LABEL: Record<AiApprovalRisk, string> = {
+  low: '低风险',
+  medium: '中风险',
+  high: '高风险'
+}
+
+const ENV_LABEL: Record<Environment, string> = {
+  prod: '生产',
+  test: '测试',
+  local: '本地'
+}
+
+interface AiPanelProps {
+  onClose?: () => void
+}
+
+export function AiPanel({ onClose }: AiPanelProps) {
   const aiMode = useLayoutStore((s) => s.aiMode)
   const setAiMode = useLayoutStore((s) => s.setAiMode)
   const hint = HINT[aiMode]
@@ -44,6 +75,9 @@ export function AiPanel() {
   const approval = useAiStore((s) => s.approval)
   const respondApproval = useAiStore((s) => s.respondApproval)
   const dismissSuggestion = useAiStore((s) => s.dismissSuggestion)
+  const usage = useAiStore((s) => s.usage)
+  const role = useAiStore((s) => s.role)
+  const setRole = useAiStore((s) => s.setRole)
 
   const tabs = useWorkspaceStore((s) => s.tabs)
   const activeId = useWorkspaceStore((s) => s.activeId)
@@ -51,18 +85,43 @@ export function AiPanel() {
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
   const activeSqlTab = activeTab?.kind === 'sql' ? activeTab : null
 
-  const [draft, setDraft] = useState('')
+  const draft = useAiStore((s) => s.drafts[aiMode])
+  const updateDraft = useAiStore((s) => s.setDraft)
+  const setDraft = (text: string): void => {
+    updateDraft(aiMode, text)
+  }
   const [apiKey, setApiKeyInput] = useState('')
-  const [auditNotice, setAuditNotice] = useState<string | null>(null)
+  const setAuditNotice = (message: string | null, kind: 'success' | 'error' = 'success'): void => { if (message) notify(message, kind) }
+  const [governanceOpen, setGovernanceOpen] = useState(false)
+  const [auditOpen, setAuditOpen] = useState(false)
+  const [prodConfirmed, setProdConfirmed] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
+  const governanceTrigger = useRef<HTMLButtonElement>(null)
+  const auditTrigger = useRef<HTMLButtonElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const followingRef = useRef(true)
+  const previousModeRef = useRef(aiMode)
+  const [showScrollToLatest, setShowScrollToLatest] = useState(false)
+
+  const modeUsage = usage?.[aiMode] ?? null
+  const contextPercent = modeUsage?.percent ?? null
+  const configured = status?.configured === true
+  const ready = status?.state === 'ready'
+
+  function scrollToLatest(): void {
+    followingRef.current = true
+    setShowScrollToLatest(false)
+    const node = listRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }
 
   const exportAudit = async (): Promise<void> => {
     setAuditNotice(null)
     try {
       const result = await window.api.ai.exportAudit()
-      setAuditNotice(result.saved ? `已导出审计：${result.path}` : '已取消导出')
+      setAuditNotice(result.saved ? `已导出审计：${result.path}` : null)
     } catch (error) {
-      setAuditNotice(error instanceof Error ? error.message : '导出审计失败')
+      setAuditNotice(error instanceof Error ? error.message : '导出审计失败', 'error')
     }
   }
 
@@ -70,15 +129,43 @@ export function AiPanel() {
     void init()
   }, [init])
 
+  useLayoutEffect(() => {
+    if (previousModeRef.current !== aiMode) {
+      previousModeRef.current = aiMode
+      followingRef.current = true
+      setShowScrollToLatest(false)
+    }
+    const node = listRef.current
+    // 阅读历史内容时保留位置，只有仍跟随底部才追加滚动。
+    if (node && followingRef.current) node.scrollTop = node.scrollHeight
+  }, [aiMode, messages, streaming, configured])
+
+  useLayoutEffect(() => {
+    const node = inputRef.current
+    if (!node) return
+    node.style.height = 'auto'
+    node.style.height = `${Math.min(160, Math.max(44, node.scrollHeight))}px`
+  }, [draft, aiMode, configured])
+
   useEffect(() => {
     const node = listRef.current
-    if (node) node.scrollTop = node.scrollHeight
-  }, [messages, streaming])
+    if (!node) return
+    const observer = new ResizeObserver(() => {
+      if (followingRef.current) node.scrollTop = node.scrollHeight
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [configured])
+
+  useEffect(() => {
+    setProdConfirmed(false)
+  }, [approval?.id])
 
   const submit = (): void => {
-    if (!draft.trim() || streaming) return
+    if (!ready || !draft.trim() || streaming) return
     const text = draft
     setDraft('')
+    scrollToLatest()
     const context =
       aiMode === 'copilot' && activeSqlTab
         ? {
@@ -97,57 +184,109 @@ export function AiPanel() {
     })
   }
 
-  const configured = status?.configured === true
-  const ready = status?.state === 'ready'
-
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
-        <span className="text-[11px] font-medium tracking-wide text-muted">AI 助手</span>
-        <div className="flex items-center gap-1.5">
+    <div className="ai-panel relative flex h-full flex-col bg-panel">
+      <div className="ai-panel-header flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand">
+          <Sparkles size={14} />
+        </span>
+        <div className="min-w-0">
+          <p className="text-[12px] font-semibold text-ink">AI 助手</p>
+          <p className="truncate text-[12px] text-muted">
+            {hint.title} · {status?.model ?? 'deepseek'}
+          </p>
+        </div>
+
+        <div className="ai-header-actions ml-auto flex shrink-0 items-center gap-1">
+          <button
+            ref={governanceTrigger}
+            type="button"
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={() => {
+              setAuditOpen(false)
+              setGovernanceOpen((open) => !open)
+            }}
+            title="AI 治理与用量"
+            aria-label="AI 治理与用量"
+            aria-expanded={governanceOpen}
+            className={`icon-btn h-7 w-7 ${governanceOpen ? 'text-brand' : ''}`}
+          >
+            <ShieldCheck size={13} />
+          </button>
+          <button
+            ref={auditTrigger}
+            type="button"
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={() => {
+              setGovernanceOpen(false)
+              setAuditOpen((open) => !open)
+            }}
+            title="会话审计与回溯"
+            aria-label="会话审计与回溯"
+            aria-expanded={auditOpen}
+            className={`icon-btn h-7 w-7 ${auditOpen ? 'text-brand' : ''}`}
+          >
+            <History size={13} />
+          </button>
           <button
             type="button"
             onClick={() => void exportAudit()}
             title="导出审计日志"
-            className="grid h-6 w-6 place-items-center rounded border border-line text-muted transition-colors hover:border-brand/40 hover:text-ink"
+            aria-label="导出审计日志"
+            className="icon-btn h-7 w-7"
           >
-            <Download size={12} />
+            <Download size={13} />
           </button>
-          <div className="flex rounded-md border border-line bg-canvas p-0.5">
+          <div className="segmented">
             {MODES.map((mode) => (
               <button
                 key={mode.id}
                 type="button"
                 onClick={() => setAiMode(mode.id)}
-                className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
-                  aiMode === mode.id ? 'bg-brand/15 text-brand' : 'text-muted hover:text-ink'
+                className={`segmented-item h-[22px] px-2 text-[12px] ${
+                  aiMode === mode.id ? 'is-active' : ''
                 }`}
               >
                 {mode.label}
               </button>
             ))}
           </div>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="收起 AI"
+              aria-label="收起 AI"
+              className="icon-btn h-7 w-7"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
       </div>
 
-      {auditNotice && (
-        <p className="shrink-0 truncate border-b border-line px-3 py-1 text-[10px] text-muted">
-          {auditNotice}
-        </p>
-      )}
+      {governanceOpen ? (
+        <AiGovernancePopover onClose={() => { setGovernanceOpen(false); governanceTrigger.current?.focus() }} />
+      ) : null}
+
+      {auditOpen ? (
+        <AiAuditDialog mode={aiMode} onClose={() => { setAuditOpen(false); auditTrigger.current?.focus() }} />
+      ) : null}
+
+
 
       {!configured ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center px-5">
-          <div className="w-full max-w-[280px] text-center">
-            <div className="mx-auto mb-3 grid h-10 w-10 place-items-center rounded-xl border border-line bg-panel-soft text-brand">
-              <KeyRound size={18} />
+        <div className="flex min-h-0 flex-1 items-center justify-center px-6">
+          <div className="w-full max-w-[300px] text-center">
+            <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-brand-soft text-brand">
+              <KeyRound size={19} />
             </div>
-            <p className="text-[13px] text-ink">配置 DeepSeek API Key</p>
+            <p className="text-[12px] font-medium text-ink">配置 DeepSeek API Key</p>
             <p className="mt-1 text-[12px] leading-5 text-muted">
-              Key 经系统加密保存在本机，仅用于启动 AI 引擎。
+              Key 经系统加密保存在本机，仅用于启动本地 AI 引擎。
             </p>
             <form
-              className="mt-3 flex flex-col gap-2"
+              className="mt-4 flex flex-col gap-2"
               onSubmit={(event) => {
                 event.preventDefault()
                 if (apiKey.trim()) void setApiKey(apiKey)
@@ -158,198 +297,177 @@ export function AiPanel() {
                 value={apiKey}
                 onChange={(event) => setApiKeyInput(event.target.value)}
                 placeholder="sk-..."
-                className="rounded-md border border-line bg-canvas px-2 py-1.5 text-[12px] text-ink placeholder:text-muted/60 focus:border-brand/50 focus:outline-none"
+                className="field font-mono"
               />
               <button
                 type="submit"
                 disabled={starting || !apiKey.trim()}
-                className="rounded-md bg-brand/15 px-2 py-1.5 text-[12px] text-brand transition-colors hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-50"
+                className="btn btn-primary w-full"
               >
                 {starting ? '启动中…' : '保存并启动'}
               </button>
             </form>
-            {error ? <p className="mt-2 text-[11px] leading-4 text-red-400">{error}</p> : null}
+            {error ? <p className="mt-2 text-[12px] leading-4 text-danger">{error}</p> : null}
           </div>
         </div>
       ) : (
         <>
-          <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+          <div className="relative min-h-0 flex-1">
+          <div
+            ref={listRef}
+            role="region"
+            aria-label="AI 对话记录"
+            onScroll={(event) => {
+              const node = event.currentTarget
+              const nearBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= 64
+              followingRef.current = nearBottom
+              setShowScrollToLatest(!nearBottom)
+            }}
+            className="h-full space-y-4 overflow-y-auto overscroll-contain px-3 py-4"
+          >
             {messages.length === 0 ? (
               <div className="flex h-full items-center justify-center">
-                <div className="text-center">
-                  <div className="mx-auto mb-3 grid h-10 w-10 place-items-center rounded-xl border border-line bg-panel-soft text-brand">
-                    <Sparkles size={18} />
+                <div className="max-w-[260px] text-center">
+                  <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-brand-soft text-brand">
+                    <Sparkles size={19} />
                   </div>
-                  <p className="text-[13px] text-ink">{hint.title}</p>
-                  <p className="mt-1 max-w-[240px] text-[12px] leading-5 text-muted">{hint.body}</p>
-                  {aiMode === 'copilot' ? (
-                    <p className="mt-2 text-[10px] text-muted/70">
-                      {activeSqlTab ? `当前上下文：${activeSqlTab.title}` : '未关联 SQL 工作区'}
-                    </p>
-                  ) : null}
+                  <p className="text-[12px] font-medium text-ink">{hint.title}</p>
+                  <p className="mt-1 text-[12px] leading-5 text-muted">{hint.body}</p>
+                  <div className="mt-3">
+                    <span className="chip">
+                      {aiMode === 'copilot'
+                        ? activeSqlTab
+                          ? `上下文：${activeSqlTab.title}`
+                          : '未关联 SQL 工作区'
+                        : activeTab
+                          ? `作用域：${activeTab.title}`
+                          : '作用域：全部连接'}
+                    </span>
+                  </div>
                 </div>
               </div>
             ) : (
-              messages.map((message) => {
+              messages.map((message, index) => {
                 const targetTab =
                   activeSqlTab && message.connectionId === activeSqlTab.connectionId
                     ? activeSqlTab
                     : null
-                const diff =
-                  message.suggestion && targetTab
-                    ? diffLines(targetTab.sql, message.suggestion.sql)
-                    : []
+                const isStreaming =
+                  streaming && message.role === 'assistant' && index === messages.length - 1
 
                 return (
-                  <div
+                  <AiMessageItem
                     key={message.id}
-                    className={message.role === 'user' ? 'flex justify-end' : 'flex justify-start'}
-                  >
-                    <div
-                      className={`max-w-[92%] rounded-lg px-2.5 py-2 text-[12px] leading-5 ${
-                        message.role === 'user'
-                          ? 'bg-brand/15 text-ink'
-                          : 'border border-line bg-panel-soft text-ink'
-                      }`}
-                    >
-                      {message.thought ? (
-                        <p className="mb-1 whitespace-pre-wrap text-[11px] leading-4 text-muted/80">
-                          {message.thought}
-                        </p>
-                      ) : null}
-                      {message.text ? (
-                        <p className="whitespace-pre-wrap break-words">{message.text}</p>
-                      ) : null}
-                      {message.tools.length > 0 ? (
-                        <div className="mt-1.5 space-y-1 border-t border-line/60 pt-1.5">
-                          {message.tools.map((tool) => (
-                            <div
-                              key={tool.id}
-                              className="flex items-center gap-1.5 text-[11px] text-muted"
-                            >
-                              <Wrench size={11} />
-                              <span className="truncate">{tool.title}</span>
-                              {tool.status ? (
-                                <span className="shrink-0 text-muted/70">{tool.status}</span>
-                              ) : null}
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      {message.suggestion ? (
-                        <div className="mt-2 rounded-md border border-line bg-canvas">
-                          <div className="flex items-center justify-between border-b border-line px-2 py-1 text-[10px] text-muted">
-                            <span>建议 SQL</span>
-                            <span>应用只写入编辑器，不会执行</span>
-                          </div>
-                          {targetTab ? (
-                            <div className="max-h-40 overflow-auto py-1 font-mono text-[11px] leading-4">
-                              {diff.map((line, index) => (
-                                <div
-                                  key={`${message.id}-${index}`}
-                                  className={`whitespace-pre-wrap break-all px-2 ${
-                                    line.kind === 'add'
-                                      ? 'bg-emerald-500/10 text-emerald-300'
-                                      : line.kind === 'remove'
-                                        ? 'bg-red-500/10 text-red-300'
-                                        : 'text-muted'
-                                  }`}
-                                >
-                                  {line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '- ' : '  '}
-                                  {line.text || ' '}
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="px-2 py-2 text-[10px] leading-4 text-muted">
-                              目标 SQL Tab 已关闭或已切换连接，请重新发起。
-                            </p>
-                          )}
-                          <div className="flex items-center justify-end gap-1 border-t border-line px-2 py-1">
-                            <button
-                              type="button"
-                              onClick={() => dismissSuggestion('copilot', message.id)}
-                              className="rounded px-2 py-0.5 text-[11px] text-muted transition-colors hover:text-ink"
-                            >
-                              放弃
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!targetTab}
-                              onClick={() => {
-                                if (!targetTab || !message.suggestion) return
-                                updateSql(targetTab.id, message.suggestion.sql)
-                                dismissSuggestion('copilot', message.id)
-                              }}
-                              className="rounded bg-brand/15 px-2 py-0.5 text-[11px] text-brand transition-colors hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                              应用到编辑器
-                            </button>
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {message.role === 'assistant' &&
-                      !message.text &&
-                      !message.thought &&
-                      message.tools.length === 0 &&
-                      streaming ? (
-                        <span className="text-[11px] text-muted">思考中…</span>
-                      ) : null}
-                    </div>
-                  </div>
+                    message={message}
+                    targetTab={targetTab}
+                    streaming={isStreaming}
+                    onApply={(tabId, sql, messageId) => {
+                      updateSql(tabId, sql)
+                      dismissSuggestion('copilot', messageId)
+                    }}
+                    onDismiss={(messageId) => dismissSuggestion('copilot', messageId)}
+                  />
                 )
               })
             )}
           </div>
+          {showScrollToLatest && (
+            <button
+              type="button"
+              onClick={scrollToLatest}
+              className="btn btn-secondary absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-[var(--app-shadow-pop)]"
+            >
+              <ArrowDown size={13} />
+              回到最新
+            </button>
+          )}
+          </div>
 
           {approval ? (
-            <div className="shrink-0 border-t border-line bg-brand/5 px-3 py-1.5">
-              <p className="text-[11px] leading-4 text-ink">审批请求：{approval.title}</p>
+            <div className="shrink-0 border-t border-line bg-warn/5 px-3 py-2">
+              <div className="flex items-start justify-between gap-2">
+                <p className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-ink">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
+                  <span className="truncate">审批请求：{approval.title}</span>
+                </p>
+                <div className="flex shrink-0 items-center gap-1">
+                  {approval.env ? (
+                    <span className="chip px-1.5 py-0 text-[12px]">
+                      {ENV_LABEL[approval.env]}
+                    </span>
+                  ) : null}
+                  <span
+                    className={`chip px-1.5 py-0 text-[12px] ${
+                      approval.risk === 'high'
+                        ? 'bg-danger/10 text-danger'
+                        : approval.risk === 'medium'
+                          ? 'bg-warn/10 text-warn'
+                          : ''
+                    }`}
+                  >
+                    {RISK_LABEL[approval.risk]}
+                  </span>
+                </div>
+              </div>
               {approval.detail ? (
-                <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded border border-line bg-canvas px-2 py-1 font-mono text-[10px] leading-4 text-ink">
+                <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-panel px-2 py-1.5 font-mono text-[12px] leading-4 text-ink">
                   {approval.detail}
                 </pre>
               ) : null}
-              <p className="text-[10px] leading-4 text-muted">60 秒内未处理将自动拒绝。</p>
-              <div className="mt-1 flex flex-wrap justify-end gap-1">
-                {approval.options
-                  .filter((option) => option.kind === 'allow_once' || option.kind === 'allow_always')
-                  .map((option) => (
-                    <button
-                      key={option.optionId}
-                      type="button"
-                      onClick={() => void respondApproval(option.optionId)}
-                      className="rounded bg-brand/15 px-2 py-0.5 text-[11px] text-brand transition-colors hover:bg-brand/20"
-                    >
-                      {option.kind === 'allow_always' ? '始终允许' : '允许一次'}
-                    </button>
-                  ))}
-                <button
-                  type="button"
-                  onClick={() => void respondApproval(null)}
-                  className="rounded px-2 py-0.5 text-[11px] text-muted transition-colors hover:text-ink"
-                >
-                  拒绝
-                </button>
+              {approval.requiresProdConfirm ? (
+                <label className="mt-1.5 flex items-center gap-1.5 text-[12px] text-danger">
+                  <input
+                    type="checkbox"
+                    checked={prodConfirmed}
+                    onChange={(event) => setProdConfirmed(event.target.checked)}
+                  />
+                  我确认在生产环境执行
+                </label>
+              ) : null}
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <p className="text-[12px] text-muted">60 秒内未处理将自动拒绝。</p>
+                <div className="flex flex-wrap justify-end gap-1">
+                  {approval.options
+                    .filter((option) => option.kind === 'allow_once' || option.kind === 'allow_always')
+                    .map((option) => (
+                      <button
+                        key={option.optionId}
+                        type="button"
+                        disabled={approval.requiresProdConfirm === true && !prodConfirmed}
+                        onClick={() => void respondApproval(option.optionId, prodConfirmed)}
+                        className="btn h-6 bg-brand-soft px-2 text-[12px] text-brand hover:bg-brand/15 disabled:opacity-40"
+                      >
+                        {option.kind === 'allow_always' ? '始终允许' : '允许一次'}
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    onClick={() => void respondApproval(null)}
+                    className="btn btn-ghost h-6 px-2 text-[12px]"
+                  >
+                    拒绝
+                  </button>
+                </div>
               </div>
             </div>
           ) : null}
 
           {error ? (
-            <p className="shrink-0 border-t border-line px-3 py-1.5 text-[11px] leading-4 text-red-400">
+            <p className="shrink-0 border-t border-line bg-danger/5 px-3 py-1.5 text-[12px] leading-4 text-danger">
               {error}
             </p>
           ) : null}
 
-          <div className="shrink-0 border-t border-line p-2">
-            <div className="flex items-end gap-2 rounded-md border border-line bg-canvas px-2 py-1.5">
+          <div className="shrink-0 border-t border-line p-2.5">
+            <div className="rounded-xl border border-line bg-panel-soft/50 p-2 transition-colors focus-within:border-brand/50 focus-within:bg-panel">
               <textarea
+                ref={inputRef}
+                aria-label={aiMode === 'agent' ? '排查目标' : '查询需求'}
                 rows={2}
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                   if (event.key === 'Enter' && !event.shiftKey) {
                     event.preventDefault()
                     submit()
@@ -357,59 +475,80 @@ export function AiPanel() {
                 }}
                 placeholder={ready ? PLACEHOLDER[aiMode] : 'AI 引擎未就绪'}
                 disabled={!ready}
-                className="min-h-0 flex-1 resize-none bg-transparent text-[12px] text-ink placeholder:text-muted/60 focus:outline-none"
+                className="max-h-40 min-h-11 w-full resize-none overflow-y-auto bg-transparent px-1 text-[12px] leading-5 text-ink placeholder:text-muted/60 focus:outline-none disabled:opacity-60"
               />
-              {streaming ? (
-                <button
-                  type="button"
-                  onClick={() => void cancel(aiMode)}
-                  className="grid h-6 w-6 shrink-0 place-items-center rounded bg-brand/15 text-brand"
-                  title="停止"
-                >
-                  <Square size={11} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={submit}
-                  disabled={!ready || !draft.trim()}
-                  className="grid h-6 w-6 shrink-0 place-items-center rounded bg-brand/15 text-brand disabled:text-brand/40"
-                  title="发送"
-                >
-                  <Send size={13} />
-                </button>
-              )}
-            </div>
-            <div className="mt-1 flex items-center justify-between gap-2 px-1 text-[10px] text-muted/70">
-              <span className="truncate">{status?.model ?? 'deepseek'}</span>
-              <span className="min-w-0 flex-1 truncate text-center">
-                {aiMode === 'agent'
-                  ? activeTab
-                    ? `作用域：${activeTab.title}`
-                    : '作用域：全部连接'
-                  : activeSqlTab
-                    ? `上下文：${activeSqlTab.title}`
-                    : '未关联 SQL'}
-              </span>
-              <span className="shrink-0">
-                {status?.state === 'ready'
-                  ? '就绪'
-                  : status?.state === 'starting'
-                    ? '启动中…'
-                    : status?.state === 'error'
-                      ? '异常'
-                      : '已停止'}
-                {status?.state === 'error' || status?.state === 'stopped' ? (
-                  <button
-                    type="button"
-                    onClick={() => void start()}
-                    className="ml-1.5 text-brand hover:underline"
+              <div className="ai-composer-footer mt-1 flex flex-wrap items-end justify-between gap-2 px-1">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  {aiMode === 'agent' ? (
+                    <ExpertRoleSelect value={role} onChange={setRole} />
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
+                    {aiMode === 'agent'
+                      ? activeTab
+                        ? `作用域：${activeTab.title}`
+                        : '作用域：全部连接'
+                      : activeSqlTab
+                        ? `上下文：${activeSqlTab.title}`
+                        : '未关联 SQL'}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span
+                    className="chip px-1.5 py-0 text-[12px]"
+                    title={
+                      modeUsage?.used !== null &&
+                      modeUsage?.used !== undefined &&
+                      modeUsage.size !== null
+                        ? `已用 ${modeUsage.used} / ${modeUsage.size} tokens`
+                        : '暂无上下文用量'
+                    }
                   >
-                    重试
-                  </button>
-                ) : null}
-              </span>
+                    上下文 {contextPercent === null ? '—' : `${contextPercent}%`}
+                  </span>
+                  <span className="flex items-center gap-1 text-[12px] text-muted">
+                    {status?.state === 'ready'
+                      ? '就绪'
+                      : status?.state === 'starting'
+                        ? '启动中…'
+                        : status?.state === 'error'
+                          ? '异常'
+                          : '已停止'}
+                    {status?.state === 'error' || status?.state === 'stopped' ? (
+                      <button
+                        type="button"
+                        onClick={() => void start()}
+                        className="text-brand hover:underline"
+                      >
+                        重试
+                      </button>
+                    ) : null}
+                  </span>
+                  {streaming ? (
+                    <button
+                      type="button"
+                      onClick={() => void cancel(aiMode)}
+                      title="停止"
+                      aria-label="停止回复"
+                      className="grid h-7 w-7 place-items-center rounded-full bg-danger/10 text-danger transition-colors hover:bg-danger/15"
+                    >
+                      <Square size={11} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={submit}
+                      disabled={!ready || !draft.trim()}
+                      title="发送"
+                      aria-label="发送消息"
+                      className="grid h-7 w-7 place-items-center rounded-full bg-brand text-brand-ink transition-opacity hover:opacity-90 disabled:opacity-35"
+                    >
+                      <Send size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
+            <p className="mt-1 px-1 text-[12px] text-muted">Enter 发送 · Shift + Enter 换行</p>
           </div>
         </>
       )}

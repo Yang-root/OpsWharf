@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import {
   ArrowUp,
   Download,
@@ -5,10 +6,12 @@ import {
   Folder,
   FolderPlus,
   Gauge,
+  Loader2,
   Network,
   RefreshCw,
   Server,
-  Upload
+  Upload,
+  X
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SshDirEntry, SshTunnelInfo } from '@shared/api'
@@ -348,34 +351,36 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
 
   return (
     <div className="relative flex h-full flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line bg-panel px-3">
-        <Server size={13} className="text-muted" />
-        <span className="max-w-40 truncate text-[12px] text-ink">{tab.title}</span>
-        <span className="rounded border border-warn/25 bg-warn/10 px-1.5 text-[10px] text-warn">交互终端</span>
-
-        <span
-          className={`ml-1 h-1.5 w-1.5 rounded-full ${
-            connected ? 'bg-brand' : connecting ? 'bg-warn' : 'bg-muted/40'
-          }`}
-        />
-        <span className="text-[11px] text-muted">
-          {connected ? '已连接' : connecting ? '连接中…' : '未连接'}
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-panel px-3">
+        <span className="conn-icon conn-icon-ssh h-7 w-7">
+          <Server size={14} />
         </span>
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="max-w-40 truncate text-[12px] font-medium text-ink">{tab.title}</span>
+            <span className="chip chip-warn">交互终端</span>
+          </div>
+          <span className="flex items-center gap-1.5 text-[12px] text-muted">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                connected ? 'bg-success' : connecting ? 'bg-warn' : 'bg-muted/40'
+              }`}
+            />
+            {connected ? '已连接' : connecting ? '连接中…' : '未连接'}
+            <span className="text-muted">· SSH</span>
+          </span>
+        </div>
 
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => setMonitorOpen((open) => !open)}
             disabled={!connected}
             title="主机监控"
             aria-label="主机监控"
-            className={`grid h-7 w-7 place-items-center rounded-md border transition-colors disabled:opacity-40 ${
-              monitorOpen
-                ? 'border-brand/40 bg-brand/10 text-brand'
-                : 'border-line text-muted hover:border-brand/40 hover:text-ink'
-            }`}
+            className={`icon-btn h-7 w-7 ${monitorOpen ? 'is-active' : ''}`}
           >
-            <Gauge size={12} />
+            <Gauge size={13} />
           </button>
 
           <button
@@ -383,22 +388,16 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
             onClick={() => void openTunnelPanel()}
             title="本地端口转发"
             aria-label="本地端口转发"
-            className={`grid h-7 w-7 place-items-center rounded-md border transition-colors ${
-              tunnelOpen
-                ? 'border-brand/40 bg-brand/10 text-brand'
-                : 'border-line text-muted hover:border-brand/40 hover:text-ink'
-            }`}
+            className={`icon-btn h-7 w-7 ${tunnelOpen ? 'is-active' : ''}`}
           >
-            <Network size={12} />
+            <Network size={13} />
           </button>
 
           <button
             type="button"
             onClick={() => setDirOpen((open) => !open)}
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
-              dirOpen
-                ? 'border-brand/40 bg-brand/10 text-brand'
-                : 'border-line text-muted hover:border-brand/40 hover:text-ink'
+            className={`btn h-7 px-2 text-[12px] ${
+              dirOpen ? 'border border-brand/30 bg-brand-soft text-brand' : 'btn-ghost'
             }`}
           >
             <Folder size={12} />
@@ -409,7 +408,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
             <button
               type="button"
               onClick={handleDisconnect}
-              className="rounded-md border border-line px-2 py-1 text-[11px] text-muted transition-colors hover:border-danger/40 hover:text-danger"
+              className="btn btn-ghost h-7 px-2 text-[12px] hover:text-danger"
             >
               断开
             </button>
@@ -420,8 +419,9 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
               type="button"
               onClick={handleReconnect}
               disabled={connecting}
-              className="rounded-md bg-brand px-3 py-1 text-[11px] font-medium text-[#04331c] transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="btn btn-primary h-7 px-2.5 text-[12px]"
             >
+              {connecting ? <Loader2 size={12} className="animate-spin" /> : null}
               {connecting ? '连接中…' : '重连'}
             </button>
           )}
@@ -429,15 +429,17 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
       </div>
 
       {connectError && (
-        <p className="border-b border-danger/20 bg-danger/10 px-3 py-1.5 text-[11px] text-danger">{connectError}</p>
+        <p className="border-b border-danger/20 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">
+          {connectError}
+        </p>
       )}
       {!connected && closeReason && !connectError && (
-        <p className="border-b border-warn/20 bg-warn/10 px-3 py-1.5 text-[11px] text-warn">
+        <p className="border-b border-warn/20 bg-warn/10 px-3 py-1.5 text-[12px] text-warn">
           连接已断开（{closeReason}），终端内容已保留，点击「重连」继续。
         </p>
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 bg-panel">
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1">
             <SshTerminal
@@ -453,14 +455,14 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
         </div>
 
         {dirOpen && (
-          <aside className="flex w-[280px] shrink-0 flex-col border-l border-line bg-panel">
-            <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line px-2">
+          <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel">
+            <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-2">
               <button
                 type="button"
                 onClick={() => void loadDir(parentPath)}
                 disabled={!sftpAvailable || dirLoading}
                 title="上级目录"
-                className="grid h-6 w-6 place-items-center rounded border border-line text-muted transition-colors hover:text-ink disabled:opacity-40"
+                className="icon-btn h-6 w-6"
               >
                 <ArrowUp size={12} />
               </button>
@@ -469,7 +471,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
                 onClick={() => void loadDir(dirPath || '/')}
                 disabled={!sftpAvailable || dirLoading}
                 title="刷新"
-                className="grid h-6 w-6 place-items-center rounded border border-line text-muted transition-colors hover:text-ink disabled:opacity-40"
+                className="icon-btn h-6 w-6"
               >
                 <RefreshCw size={12} />
               </button>
@@ -482,42 +484,42 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
                 disabled={!sftpAvailable}
                 spellCheck={false}
                 placeholder="/var/log"
-                className="h-6 min-w-0 flex-1 rounded border border-line bg-canvas px-2 font-mono text-[11px] text-ink placeholder:text-muted/50 focus:border-brand/50 focus:outline-none disabled:opacity-50"
+                className="field h-6 min-w-0 flex-1 font-mono text-[12px]"
               />
             </div>
 
-            <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line px-2">
+            <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-2">
               <button
                 type="button"
                 onClick={() => void handleUpload()}
                 disabled={!sftpAvailable || !connected || transferBusy}
-                className="flex items-center gap-1 rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-brand/40 hover:text-ink disabled:opacity-40"
+                className="btn btn-secondary h-6 px-1.5 text-[12px]"
               >
-                <Upload size={11} />
+                <Upload size={10} />
                 {transferBusy ? '传输中…' : '上传'}
               </button>
               <button
                 type="button"
                 onClick={() => void handleDownload()}
                 disabled={!selectedEntry || selectedEntry.type === 'dir' || transferBusy}
-                className="flex items-center gap-1 rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-brand/40 hover:text-ink disabled:opacity-40"
+                className="btn btn-secondary h-6 px-1.5 text-[12px]"
               >
-                <Download size={11} />
+                <Download size={10} />
                 下载
               </button>
               <button
                 type="button"
                 onClick={() => setMkdirOpen((open) => !open)}
                 disabled={!sftpAvailable || !connected || transferBusy}
-                className="flex items-center gap-1 rounded border border-line px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-brand/40 hover:text-ink disabled:opacity-40"
+                className="btn btn-secondary h-6 px-1.5 text-[12px]"
               >
-                <FolderPlus size={11} />
+                <FolderPlus size={10} />
                 新建
               </button>
             </div>
 
             {mkdirOpen && (
-              <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1">
+              <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1.5">
                 <input
                   value={mkdirName}
                   onChange={(event) => setMkdirName(event.target.value)}
@@ -531,13 +533,13 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
                   autoFocus
                   spellCheck={false}
                   placeholder="目录名"
-                  className="h-6 min-w-0 flex-1 rounded border border-line bg-canvas px-1.5 font-mono text-[11px] text-ink placeholder:text-muted/50 focus:border-brand/50 focus:outline-none"
+                  className="field h-7 min-w-0 flex-1 font-mono text-[12px]"
                 />
                 <button
                   type="button"
                   onClick={() => void handleMkdir()}
                   disabled={!mkdirName.trim() || transferBusy}
-                  className="rounded bg-brand px-1.5 py-0.5 text-[10px] font-medium text-[#04331c] disabled:opacity-40"
+                  className="btn btn-primary h-7 px-2 text-[12px]"
                 >
                   确定
                 </button>
@@ -547,7 +549,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
                     setMkdirOpen(false)
                     setMkdirName('')
                   }}
-                  className="rounded px-1 py-0.5 text-[10px] text-muted hover:text-ink"
+                  className="btn btn-ghost h-7 px-1.5 text-[12px]"
                 >
                   取消
                 </button>
@@ -555,15 +557,17 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
             )}
 
             {!sftpAvailable ? (
-              <p className="px-3 py-4 text-[11px] leading-5 text-muted/70">
+              <p className="px-3 py-4 text-[12px] leading-5 text-muted">
                 SFTP 不可用，仅终端模式。
                 <br />
                 目录浏览需要目标机开启 sftp subsystem。
               </p>
             ) : (
-              <div className="min-h-0 flex-1 overflow-y-auto py-1">
-                {dirLoading && entries.length === 0 && <p className="px-3 py-3 text-[11px] text-muted">加载中…</p>}
-                {dirError && <p className="px-3 py-3 text-[11px] text-danger">{dirError}</p>}
+              <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+                {dirLoading && entries.length === 0 && (
+                  <p className="px-2 py-3 text-[12px] text-muted">加载中…</p>
+                )}
+                {dirError && <p className="px-2 py-3 text-[12px] text-danger">{dirError}</p>}
 
                 {entries.map((entry) => (
                   <button
@@ -571,29 +575,35 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
                     type="button"
                     onClick={() => openEntry(entry)}
                     title={entry.name}
-                    className={`flex w-full items-center gap-2 px-2 py-1 text-left transition-colors hover:bg-panel-soft ${
-                      entry.name === selectedName ? 'bg-brand/10' : ''
+                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+                      entry.name === selectedName ? 'bg-brand-soft' : 'hover:bg-panel-soft'
                     }`}
                   >
                     {entry.type === 'dir' ? (
                       <Folder size={13} className="shrink-0 text-warn" />
                     ) : (
-                      <FileText size={13} className="shrink-0 text-muted/70" />
+                      <FileText size={13} className="shrink-0 text-muted" />
                     )}
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{entry.name}</span>
+                    <span
+                      className={`min-w-0 flex-1 truncate text-[12px] ${
+                        entry.name === selectedName ? 'text-brand' : 'text-muted'
+                      }`}
+                    >
+                      {entry.name}
+                    </span>
                     {entry.type !== 'dir' && (
-                      <span className="shrink-0 text-[10px] text-muted/40">{formatSize(entry.size)}</span>
+                      <span className="shrink-0 text-[12px] text-muted">{formatSize(entry.size)}</span>
                     )}
                   </button>
                 ))}
 
                 {!dirLoading && !dirError && entries.length === 0 && (
-                  <p className="px-3 py-6 text-center text-[11px] text-muted/60">空目录</p>
+                  <p className="px-2 py-6 text-center text-[12px] text-muted">空目录</p>
                 )}
               </div>
             )}
 
-            <div className="shrink-0 border-t border-line px-2 py-1 text-[10px] text-muted/50">
+            <div className="shrink-0 border-t border-line px-2.5 py-1.5 text-[12px] text-muted">
               {dirNotice ? (
                 <span className="text-brand">{dirNotice}</span>
               ) : (
@@ -604,78 +614,84 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
         )}
       </div>
 
-      {tunnelOpen && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-6">
-          <div className="w-full max-w-lg rounded-lg border border-line bg-panel shadow-2xl">
-            <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-              <div>
-                <p className="text-[13px] text-ink">本地端口转发</p>
-                <p className="mt-0.5 text-[11px] text-muted">{tab.title} · 仅监听 127.0.0.1</p>
+      {tunnelOpen && createPortal(
+        <div className="dialog-backdrop">
+          <div className="w-full max-w-[560px] overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-pop)]">
+            <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3.5">
+              <div className="flex items-start gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
+                  <Network size={17} />
+                </span>
+                <div>
+                  <p className="text-[12px] font-semibold text-ink">本地端口转发</p>
+                  <p className="mt-0.5 text-[12px] text-muted">{tab.title} · 仅监听 127.0.0.1</p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setTunnelOpen(false)}
-                className="rounded px-2 py-1 text-[11px] text-muted hover:text-ink"
+                aria-label="关闭"
+                className="icon-btn -mr-1 -mt-1 h-7 w-7"
               >
-                关闭
+                <X size={14} />
               </button>
             </div>
 
             <div className="grid grid-cols-[1fr_90px_90px_auto] items-end gap-2 border-b border-line px-4 py-3">
               <label className="block">
-                <span className="text-[10px] text-muted">远程主机</span>
+                <span className="text-[12px] text-muted">远程主机</span>
                 <input
                   value={tunnelHost}
                   onChange={(event) => setTunnelHost(event.target.value)}
                   spellCheck={false}
-                  className="mt-1 w-full rounded border border-line bg-canvas px-2 py-1 font-mono text-[11px] text-ink focus:border-brand/50 focus:outline-none"
+                  className="field mt-1 h-8 font-mono text-[12px]"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] text-muted">远程端口</span>
+                <span className="text-[12px] text-muted">远程端口</span>
                 <input
                   value={tunnelRemotePort}
                   onChange={(event) => setTunnelRemotePort(event.target.value)}
                   inputMode="numeric"
-                  className="mt-1 w-full rounded border border-line bg-canvas px-2 py-1 font-mono text-[11px] text-ink focus:border-brand/50 focus:outline-none"
+                  className="field mt-1 h-8 font-mono text-[12px]"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] text-muted">本地端口</span>
+                <span className="text-[12px] text-muted">本地端口</span>
                 <input
                   value={tunnelLocalPort}
                   onChange={(event) => setTunnelLocalPort(event.target.value)}
                   inputMode="numeric"
-                  className="mt-1 w-full rounded border border-line bg-canvas px-2 py-1 font-mono text-[11px] text-ink focus:border-brand/50 focus:outline-none"
+                  className="field mt-1 h-8 font-mono text-[12px]"
                 />
               </label>
               <button
                 type="button"
                 onClick={() => void handleCreateTunnel()}
                 disabled={tunnelBusy}
-                className="rounded bg-brand px-3 py-1 text-[11px] font-medium text-[#04331c] disabled:opacity-40"
+                className="btn btn-primary h-8"
               >
                 {tunnelBusy ? '建立中…' : '建立'}
               </button>
             </div>
 
             <div className="max-h-56 overflow-y-auto px-4 py-2">
-              {tunnelError && <p className="pb-2 text-[11px] text-danger">{tunnelError}</p>}
+              {tunnelError && <p className="pb-2 text-[12px] text-danger">{tunnelError}</p>}
               {connectionTunnels.length === 0 ? (
-                <p className="py-4 text-center text-[11px] text-muted/60">当前连接暂无隧道</p>
+                <p className="py-6 text-center text-[12px] text-muted">当前连接暂无隧道</p>
               ) : (
                 connectionTunnels.map((tunnel) => (
                   <div
                     key={tunnel.id}
-                    className="flex items-center justify-between gap-2 border-b border-line/60 py-1.5 last:border-b-0"
+                    className="flex items-center justify-between gap-2 border-b border-line/60 py-2 last:border-b-0"
                   >
-                    <span className="min-w-0 truncate font-mono text-[11px] text-ink">
+                    <span className="min-w-0 truncate font-mono text-[12px] text-ink">
                       127.0.0.1:{tunnel.localPort} → {tunnel.remoteHost}:{tunnel.remotePort}
                     </span>
                     <button
                       type="button"
                       onClick={() => void handleCloseTunnel(tunnel.id)}
-                      className="shrink-0 rounded px-2 py-0.5 text-[10px] text-muted hover:text-danger"
+                      className="btn btn-ghost h-6 shrink-0 px-1.5 text-[12px] hover:text-danger"
                     >
                       断开
                     </button>
@@ -684,12 +700,12 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
               )}
             </div>
 
-            <p className="border-t border-line px-4 py-2 text-[10px] text-muted/60">
+            <p className="border-t border-line bg-panel-soft/40 px-4 py-2 text-[12px] text-muted">
               本地端口填 0 由系统自动分配；应用退出或窗口关闭时隧道自动释放。
             </p>
           </div>
         </div>
-      )}
+      , document.body)}
     </div>
   )
 }

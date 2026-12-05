@@ -1,5 +1,5 @@
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
-import type { SshDirEntry, SshListDirResult, SshMetrics } from '../../shared/api'
+import type { DiagnosisLogSource, SshDirEntry, SshListDirResult, SshMetrics } from '../../shared/api'
 
 export interface SshTarget {
   host: string
@@ -24,6 +24,15 @@ export interface SshShellSession {
 
 const READY_TIMEOUT = 15_000
 const METRICS_TIMEOUT = 6_000
+const LOG_TIMEOUT = 8_000
+
+/** 诊断剧本固定日志来源；不拼接任何用户输入。 */
+const LOG_COMMANDS: Record<DiagnosisLogSource, string> = {
+  system:
+    'LC_ALL=C; tail -n 200 /var/log/syslog 2>/dev/null || tail -n 200 /var/log/messages 2>/dev/null',
+  auth:
+    'LC_ALL=C; tail -n 120 /var/log/auth.log 2>/dev/null || tail -n 120 /var/log/secure 2>/dev/null'
+}
 
 /** 指标采集固定模板，不拼接任何用户输入。 */
 const METRICS_COMMAND = [
@@ -310,13 +319,18 @@ export function writeSshFile(
   })
 }
 
-function execCommand(client: Client, command: string, timeoutMs: number): Promise<string> {
+function execCommand(
+  client: Client,
+  command: string,
+  timeoutMs: number,
+  timeoutMessage = '指标采集超时'
+): Promise<string> {
   return new Promise((resolve, reject) => {
     let done = false
     const timer = setTimeout(() => {
       if (done) return
       done = true
-      reject(new Error('指标采集超时'))
+      reject(new Error(timeoutMessage))
     }, timeoutMs)
 
     client.exec(command, (error, stream) => {
@@ -439,6 +453,15 @@ export function parseSshMetrics(raw: string): SshMetrics {
 export async function readSshMetrics(client: Client): Promise<SshMetrics> {
   const raw = await execCommand(client, METRICS_COMMAND, METRICS_TIMEOUT)
   return parseSshMetrics(raw)
+}
+
+/** 读取固定来源的日志尾部；文件不存在或无权限时返回空字符串。 */
+export async function readSshLogTail(
+  client: Client,
+  source: DiagnosisLogSource,
+  timeoutMs = LOG_TIMEOUT
+): Promise<string> {
+  return execCommand(client, LOG_COMMANDS[source], timeoutMs, '日志读取超时')
 }
 
 function messageOf(error: unknown): string {

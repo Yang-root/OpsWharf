@@ -1,5 +1,7 @@
 /** ACP 权限请求的本地策略：只读允许，变更询问，未知拒绝。 */
 
+import type { AiApprovalRisk, Environment } from '../../shared/api'
+
 export type PermissionDecision = 'allow' | 'ask' | 'deny'
 
 export interface PermissionToolInfo {
@@ -26,6 +28,20 @@ export function decidePermission(tool: PermissionToolInfo): PermissionDecision {
   if (READ_KINDS.has(kind)) return 'allow'
   if (ASK_KINDS.has(kind)) return 'ask'
   return 'deny'
+}
+
+/**
+ * 审批风险分级：只读为低；变更类在非生产为中、生产为高；未知类型按高处理。
+ * 仅影响界面提示与确认强度，不改变 decidePermission 的决策。
+ */
+export function classifyApprovalRisk(
+  tool: PermissionToolInfo,
+  env?: Environment
+): AiApprovalRisk {
+  const kind = tool.kind ?? ''
+  if (READ_KINDS.has(kind)) return 'low'
+  if (ASK_KINDS.has(kind)) return env === 'prod' ? 'high' : 'medium'
+  return 'high'
 }
 
 /** 按决策选择协议选项；找不到对应选项返回 null（按取消处理）。 */

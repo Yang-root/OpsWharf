@@ -17,7 +17,9 @@ import {
   executeRedisWrite,
   getRedisOverview,
   inspectRedisKey,
+  readRedisInfoSection,
   scanRedisKeys,
+  type RedisInfoSection,
   type RedisTarget
 } from '../connectors/redis.connector'
 import { readConnections, type StoredConnection } from '../models/connection.repository'
@@ -76,6 +78,15 @@ function assertKey(key: string): string {
 export async function getOverview(input: RedisOverviewInput): Promise<RedisOverview> {
   const target = await resolveTarget(input.connectionId)
   return getRedisOverview(target)
+}
+
+/** 巡检专用：读取固定 INFO 分区，不经过用户命令白名单。 */
+export async function readInspectionInfo(
+  connectionId: string,
+  section: RedisInfoSection
+): Promise<string> {
+  const target = await resolveTarget(connectionId)
+  return readRedisInfoSection(target, section)
 }
 
 export async function scan(input: RedisScanInput): Promise<RedisScanResult> {

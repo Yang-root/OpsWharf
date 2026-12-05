@@ -12,6 +12,7 @@ import type {
   QueryImpact,
   QueryImpactInput,
   QueryInput,
+  QueryPageInput,
   QueryResult,
   QueryWriteInput,
   QueryWriteResult,
@@ -23,17 +24,49 @@ import {
   runMysqlWrite,
   type MysqlTarget
 } from '../connectors/mysql.connector'
+import {
+  estimatePostgresWriteImpact,
+  runPostgresQuery,
+  runPostgresWrite,
+  type PostgresTarget
+} from '../connectors/postgres.connector'
+import { runSqliteQuery } from '../connectors/sqlite.connector'
 import { readConnections, type StoredConnection } from '../models/connection.repository'
 import { appendAiAudit, summarizeAuditArgs } from '../ai/audit'
 import { getSecret } from '../models/secret.store'
 import { assertReadOnlySql } from './sql-guard'
+import {
+  buildPageSql,
+  finalizePageResult,
+  isPageableSelect,
+  QUERY_PAGE_LIMIT
+} from './query-page'
 import { assertWriteSql, isWriteSql } from './sql-write-guard'
 
-async function findMysqlConnection(connectionId: string): Promise<StoredConnection> {
+async function findConnection(connectionId: string): Promise<StoredConnection> {
   const items = await readConnections()
   const connection = items.find((item) => item.id === connectionId)
   if (!connection) throw new Error('连接不存在')
-  if (connection.type !== 'mysql') throw new Error('当前仅支持 MySQL 查询')
+  return connection
+}
+
+async function findWritableSqlConnection(connectionId: string): Promise<StoredConnection> {
+  const connection = await findConnection(connectionId)
+  if (connection.type !== 'mysql' && connection.type !== 'postgres') {
+    throw new Error('写操作仅支持 MySQL / PostgreSQL 连接')
+  }
+  return connection
+}
+
+async function findWritableMysqlConnection(connectionId: string): Promise<StoredConnection> {
+  const connection = await findWritableSqlConnection(connectionId)
+  if (connection.type !== 'mysql') throw new Error('写操作仅支持 MySQL 连接')
+  return connection
+}
+
+async function findWritablePostgresConnection(connectionId: string): Promise<StoredConnection> {
+  const connection = await findWritableSqlConnection(connectionId)
+  if (connection.type !== 'postgres') throw new Error('写操作仅支持 PostgreSQL 连接')
   return connection
 }
 
@@ -49,23 +82,84 @@ async function resolveTarget(connection: StoredConnection): Promise<MysqlTarget>
   }
 }
 
-export async function runQuery(input: QueryInput): Promise<QueryResult> {
-  const sql = assertReadOnlySql(input.sql)
-  const connection = await findMysqlConnection(input.connectionId)
-  const target = await resolveTarget(connection)
-  return runMysqlQuery(target, sql)
+async function resolvePostgresTarget(connection: StoredConnection): Promise<PostgresTarget> {
+  const password = await getSecret(connection.id)
+  if (!password) throw new Error('该连接未保存密码，请编辑连接后重新输入')
+  return {
+    host: connection.host,
+    port: connection.port,
+    username: connection.username,
+    password,
+    database: connection.database
+  }
 }
 
-export interface MysqlWritePreview {
+export async function runQuery(input: QueryInput): Promise<QueryResult> {
+  const sql = assertReadOnlySql(input.sql)
+  const connection = await findConnection(input.connectionId)
+
+  let result: QueryResult
+  if (connection.type === 'postgres') {
+    const target = await resolvePostgresTarget(connection)
+    result = await runPostgresQuery(target, sql)
+  } else if (connection.type === 'mysql') {
+    const target = await resolveTarget(connection)
+    result = await runMysqlQuery(target, sql)
+  } else if (connection.type === 'sqlite') {
+    result = await runSqliteQuery({ filePath: connection.filePath ?? '' }, sql)
+  } else {
+    throw new Error('当前仅支持 MySQL / PostgreSQL / SQLite 查询')
+  }
+
+  return {
+    ...result,
+    page: {
+      offset: 0,
+      limit: QUERY_PAGE_LIMIT,
+      hasMore: result.rowCount > result.rows.length
+    }
+  }
+}
+
+/** 翻页查询：仅 SELECT，使用只读子查询包装，多取 1 行判断下一页。 */
+export async function runQueryPage(input: QueryPageInput): Promise<QueryResult> {
+  const sql = assertReadOnlySql(input.sql)
+  if (!isPageableSelect(sql)) throw new Error('只有 SELECT 查询支持分页')
+
+  const limit = input.limit ?? QUERY_PAGE_LIMIT
+  const wrapped = buildPageSql(sql, input.offset, limit)
+  const connection = await findConnection(input.connectionId)
+
+  let base: QueryResult
+  if (connection.type === 'postgres') {
+    const target = await resolvePostgresTarget(connection)
+    base = await runPostgresQuery(target, wrapped, limit + 1)
+  } else if (connection.type === 'mysql') {
+    const target = await resolveTarget(connection)
+    base = await runMysqlQuery(target, wrapped, limit + 1)
+  } else if (connection.type === 'sqlite') {
+    base = await runSqliteQuery(
+      { filePath: connection.filePath ?? '' },
+      wrapped,
+      limit + 1
+    )
+  } else {
+    throw new Error('当前仅支持 MySQL / PostgreSQL / SQLite 查询')
+  }
+
+  return finalizePageResult(base, input.offset, limit)
+}
+
+export interface SqlWritePreview {
   kind: SqlWriteKind
   statement: string
   estimatedRows: number | null
 }
 
-/** 写语句预览：只读连接在这里就拒绝，不连接数据库执行任何写。 */
-export async function inspectMysqlWrite(input: QueryImpactInput): Promise<MysqlWritePreview> {
+/** MySQL 写语句预览：只读连接在这里就拒绝，不连接数据库执行任何写。 */
+export async function inspectMysqlWrite(input: QueryImpactInput): Promise<SqlWritePreview> {
   const { kind, statement } = assertWriteSql(input.sql)
-  const connection = await findMysqlConnection(input.connectionId)
+  const connection = await findWritableMysqlConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
 
   const target = await resolveTarget(connection)
@@ -73,49 +167,102 @@ export async function inspectMysqlWrite(input: QueryImpactInput): Promise<MysqlW
   return { kind, statement, estimatedRows }
 }
 
+/** PostgreSQL 写语句预览：EXPLAIN 在只读会话中执行，不会修改数据。 */
+export async function inspectPostgresWrite(input: QueryImpactInput): Promise<SqlWritePreview> {
+  const { kind, statement } = assertWriteSql(input.sql)
+  const connection = await findWritablePostgresConnection(input.connectionId)
+  if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
+
+  const target = await resolvePostgresTarget(connection)
+  const estimatedRows = await estimatePostgresWriteImpact(target, statement)
+  return { kind, statement, estimatedRows }
+}
+
 /** 执行前分类：只读返回 mode=read，写语句附带预估供确认框展示。 */
 export async function planQuery(input: QueryImpactInput): Promise<QueryImpact> {
   if (!isWriteSql(input.sql)) {
     const statement = assertReadOnlySql(input.sql)
-    await findMysqlConnection(input.connectionId)
+    const connection = await findConnection(input.connectionId)
+    if (
+      connection.type !== 'mysql' &&
+      connection.type !== 'postgres' &&
+      connection.type !== 'sqlite'
+    ) {
+      throw new Error('当前仅支持 MySQL / PostgreSQL / SQLite 查询')
+    }
     return { mode: 'read', kind: null, statement, estimatedRows: null }
   }
 
-  const preview = await inspectMysqlWrite(input)
+  // SQLite 没有写链路，在进入审批 / 执行前就明确拒绝
+  const probe = await findConnection(input.connectionId)
+  if (probe.type === 'sqlite') throw new Error('SQLite 连接仅支持只读查询')
+
+  const connection = await findWritableSqlConnection(input.connectionId)
+  const preview =
+    connection.type === 'postgres'
+      ? await inspectPostgresWrite(input)
+      : await inspectMysqlWrite(input)
   return { mode: 'write', ...preview }
 }
 
-/** Agent 写工具的执行入口；只读与确认由调用方在此之前完成。 */
+async function executeSqlWrite(
+  connection: StoredConnection,
+  statement: string
+): Promise<{ affectedRows: number; durationMs: number }> {
+  if (connection.type === 'postgres') {
+    const target = await resolvePostgresTarget(connection)
+    return runPostgresWrite(target, statement)
+  }
+  if (connection.type === 'mysql') {
+    const target = await resolveTarget(connection)
+    return runMysqlWrite(target, statement)
+  }
+  throw new Error('写操作仅支持 MySQL / PostgreSQL 连接')
+}
+
+/** Agent MySQL 写工具的执行入口；只读与确认由调用方在此之前完成。 */
 export async function executeMysqlWrite(input: {
   connectionId: string
   sql: string
 }): Promise<QueryWriteResult> {
   const { kind, statement } = assertWriteSql(input.sql)
-  const connection = await findMysqlConnection(input.connectionId)
+  const connection = await findWritableMysqlConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
 
-  const target = await resolveTarget(connection)
-  const result = await runMysqlWrite(target, statement)
+  const result = await executeSqlWrite(connection, statement)
+  return { kind, affectedRows: result.affectedRows, durationMs: result.durationMs }
+}
+
+/** Agent PostgreSQL 写工具的执行入口；只读与确认由调用方在此之前完成。 */
+export async function executePostgresWrite(input: {
+  connectionId: string
+  sql: string
+}): Promise<QueryWriteResult> {
+  const { kind, statement } = assertWriteSql(input.sql)
+  const connection = await findWritablePostgresConnection(input.connectionId)
+  if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
+
+  const result = await executeSqlWrite(connection, statement)
   return { kind, affectedRows: result.affectedRows, durationMs: result.durationMs }
 }
 
 /** 本地工作区写入口：先校验连接名二次确认，再执行并落审计。 */
 export async function runWriteQuery(input: QueryWriteInput): Promise<QueryWriteResult> {
   const { kind, statement } = assertWriteSql(input.sql)
-  const connection = await findMysqlConnection(input.connectionId)
+  const connection = await findWritableSqlConnection(input.connectionId)
   if (connection.readonly) throw new Error('该连接为只读，禁止写操作')
   if (input.confirmText.trim() !== connection.name.trim()) {
     throw new Error('确认文本与连接名称不一致，未执行')
   }
 
-  const target = await resolveTarget(connection)
+  const tool = connection.type === 'postgres' ? 'ui_postgres_write' : 'ui_mysql_write'
   const started = Date.now()
   try {
-    const result = await runMysqlWrite(target, statement)
+    const result = await executeSqlWrite(connection, statement)
     void appendAiAudit({
       at: new Date().toISOString(),
       source: 'user',
-      tool: 'ui_mysql_write',
+      tool,
       connectionId: connection.id,
       status: 'ok',
       durationMs: result.durationMs,
@@ -129,7 +276,7 @@ export async function runWriteQuery(input: QueryWriteInput): Promise<QueryWriteR
     void appendAiAudit({
       at: new Date().toISOString(),
       source: 'user',
-      tool: 'ui_mysql_write',
+      tool,
       connectionId: connection.id,
       status: 'error',
       durationMs: Date.now() - started,

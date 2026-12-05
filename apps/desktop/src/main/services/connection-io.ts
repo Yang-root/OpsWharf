@@ -1,4 +1,5 @@
 import type { ConnectionPortable, ConnectionType, Environment } from '../../shared/api'
+import { parseMongoUri } from '../connectors/mongodb-uri'
 
 export interface PortableFile {
   version: 1
@@ -13,12 +14,16 @@ interface PortableSource {
   port: number
   username: string
   database: string
+  /** SQLite 数据库文件路径；其他类型为空 */
+  filePath?: string
+  /** MongoDB 连接串（不含密码）；其他类型为空 */
+  mongoUri?: string
   env: Environment
   group?: string
   readonly: boolean
 }
 
-const TYPES = new Set<string>(['mysql', 'redis', 'ssh'])
+const TYPES = new Set<string>(['mysql', 'postgres', 'redis', 'ssh', 'sqlite', 'mongodb'])
 const ENVS = new Set<string>(['prod', 'test', 'local'])
 
 /** 导出时只保留可移植字段，id、密码、私钥与时间戳一律不落文件。 */
@@ -30,6 +35,10 @@ export function toPortable(records: readonly PortableSource[]): ConnectionPortab
     port: item.port,
     username: item.username,
     database: item.database,
+    // 仅 SQLite 需要携带文件路径；导出文件会包含本机路径
+    ...(item.type === 'sqlite' && item.filePath ? { filePath: item.filePath } : {}),
+    // MongoDB 连接串不含密码，导出时保留；可能包含内网主机名
+    ...(item.type === 'mongodb' && item.mongoUri ? { mongoUri: item.mongoUri } : {}),
     env: item.env,
     group: item.group ?? '',
     readonly: item.readonly
@@ -45,13 +54,58 @@ function toPortableEntry(value: unknown): ConnectionPortable | null {
   const raw = value as Record<string, unknown>
 
   const name = asText(raw.name)
-  const host = asText(raw.host)
   const type = asText(raw.type)
   const env = asText(raw.env)
-  const port = Number(raw.port)
 
-  if (!name || !host) return null
+  if (!name) return null
   if (!TYPES.has(type) || !ENVS.has(env)) return null
+
+  const group = asText(raw.group).slice(0, 50)
+
+  // MongoDB 只校验连接串，密码必须由用户重新填写
+  if (type === 'mongodb') {
+    const mongoUri = asText(raw.mongoUri)
+    if (!mongoUri) return null
+    try {
+      const parsed = parseMongoUri(mongoUri)
+      return {
+        name,
+        type: 'mongodb',
+        host: parsed.host,
+        port: parsed.port,
+        username: parsed.username,
+        database: parsed.database,
+        mongoUri: parsed.uri,
+        env: env as Environment,
+        group,
+        readonly: true
+      }
+    } catch {
+      return null
+    }
+  }
+
+  // SQLite 只校验文件路径，主机端口等字段由导入方忽略
+  if (type === 'sqlite') {
+    const filePath = asText(raw.filePath)
+    if (!filePath) return null
+    return {
+      name,
+      type: 'sqlite',
+      host: '',
+      port: 0,
+      username: '',
+      database: '',
+      filePath,
+      env: env as Environment,
+      group,
+      readonly: true
+    }
+  }
+
+  const host = asText(raw.host)
+  const port = Number(raw.port)
+  if (!host) return null
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null
 
   const username = asText(raw.username)
@@ -65,8 +119,9 @@ function toPortableEntry(value: unknown): ConnectionPortable | null {
     username,
     database: asText(raw.database),
     env: env as Environment,
-    group: asText(raw.group).slice(0, 50),
-    readonly: raw.readonly !== false
+    group,
+    // Redis / SSH 强制只读；MySQL / PostgreSQL 保留导入值
+    readonly: type === 'redis' || type === 'ssh' ? true : raw.readonly !== false
   }
 }
 

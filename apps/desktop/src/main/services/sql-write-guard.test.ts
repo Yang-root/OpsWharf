@@ -41,6 +41,30 @@ describe('assertWriteSql', () => {
     )
   })
 
+  it('支持 PostgreSQL 常见 DML 形态', () => {
+    expect(
+      assertWriteSql('INSERT INTO public.users (id) VALUES (1) ON CONFLICT (id) DO NOTHING')
+    ).toMatchObject({ kind: 'insert' })
+    expect(
+      assertWriteSql('UPDATE public.users SET note = $1 WHERE id = $2 RETURNING id')
+    ).toMatchObject({ kind: 'update' })
+    expect(
+      assertWriteSql('DELETE FROM public.users USING public.old_users WHERE users.id = old_users.id')
+    ).toMatchObject({ kind: 'delete' })
+  })
+
+  it('拒绝 PostgreSQL 事务控制与匿名块', () => {
+    for (const sql of [
+      'BEGIN',
+      'COMMIT',
+      'DO $$ BEGIN DELETE FROM users; END $$',
+      'WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x',
+      'COPY users TO STDOUT'
+    ]) {
+      expect(() => assertWriteSql(sql)).toThrow()
+    }
+  })
+
   it('拒绝注释绕过与文件写入', () => {
     expect(assertWriteSql('/* SELECT */ DELETE FROM users WHERE id = 1')).toMatchObject({
       kind: 'delete'

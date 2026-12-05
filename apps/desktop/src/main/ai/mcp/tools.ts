@@ -1,4 +1,15 @@
 import { readConnections } from '../../models/connection.repository'
+import type {
+  AiGovernancePolicy,
+  AiWorkspaceAction,
+  ChartAggregation,
+  ChartSort,
+  ChartSpec,
+  ChartType,
+  MongoQueryResult,
+  QueryResult,
+  SqlOptimizationReport
+} from '../../../shared/api'
 import {
   command as runRedisCommand,
   executeRedisWriteCommand,
@@ -8,13 +19,31 @@ import {
   scan
 } from '../../services/redis.service'
 import { assertReadOnlyRedisCommand } from '../../services/redis-guard'
-import { executeMysqlWrite, inspectMysqlWrite, runQuery } from '../../services/query.service'
+import {
+  executeMysqlWrite,
+  executePostgresWrite,
+  inspectMysqlWrite,
+  inspectPostgresWrite,
+  runQuery
+} from '../../services/query.service'
+import { listDiagnosisPlaybooks, runDiagnosis } from '../../services/diagnosis.service'
+import { aggregateDocuments, findDocuments } from '../../services/mongodb.service'
+import { listScheduledRuns } from '../../services/scheduler.service'
+import { compareSqlPlans, explainSql } from '../../services/sql-optimize.service'
 import {
   listConnectionDir,
   readConnectionMetrics,
   writeConnectionFile
 } from '../../services/ssh.service'
 import { summarizeAuditArgs, type AiAuditEntry } from '../audit'
+import { runCollaborationTasks } from '../collaboration'
+import {
+  MAX_COLLABORATION_TASKS,
+  normalizeCollaborationTasks
+} from '../collaboration.model'
+import { isWriteToolDenied } from '../governance.model'
+import { selectRunHistory } from '../history-context'
+import type { MemoryUseInput } from '../memory.model'
 import { assertInScope } from '../scope'
 import type { McpToolDefinition } from './server'
 
@@ -23,6 +52,8 @@ export interface AgentApprovalInput {
   /** 待执行的 SQL / 命令预览 */
   detail?: string
   kind?: string
+  /** 目标连接；用于解析环境与生产二次确认 */
+  connectionId?: string
 }
 
 export interface OpsToolOptions {
@@ -31,6 +62,59 @@ export interface OpsToolOptions {
   audit: (entry: AiAuditEntry) => void | Promise<void>
   /** 写工具调用前的界面审批；无界面、超时或拒绝都返回 false。 */
   requestApproval: (request: AgentApprovalInput) => Promise<boolean>
+  /** 把查询结果推送到渲染层工作区；聊天只保留摘要。 */
+  publishWorkspace?: (action: AiWorkspaceAction) => void
+  /** 本地治理策略；写工具执行前据此判断是否被禁用。 */
+  getPolicy?: () => AiGovernancePolicy
+  /** 工具成功后的连接记忆回调；失败不影响工具调用。 */
+  remember?: (input: MemoryUseInput) => void
+}
+
+const PREVIEW_ROWS = 10
+const PREVIEW_KEYS = 10
+
+/** 只向模型返回元数据与少量样例行，完整结果留在工作区。 */
+function summarizeQueryResult(result: QueryResult): Record<string, unknown> {
+  return {
+    displayedIn: 'workspace',
+    note: '完整结果已自动显示在中间工作区的 SQL 结果表。回复只需给出简短结论，不要重复 SQL，也不要罗列或编造数据行。如需图表，调用 ops_render_chart 生成柱状图/折线图/饼图。',
+    columns: result.columns,
+    returnedRows: result.rows.length,
+    rowCount: result.rowCount,
+    truncated: result.truncated,
+    durationMs: result.durationMs,
+    sampleRows: result.rows.slice(0, PREVIEW_ROWS)
+  }
+}
+
+/** 优化报告只向模型返回摘要，完整计划留在工作区面板。 */
+function summarizeOptimization(report: SqlOptimizationReport): Record<string, unknown> {
+  return {
+    displayedIn: 'workspace-sql-optimize',
+    note: '完整执行计划与优化建议已显示在工作区 SQL 优化面板。回复只给关键结论与 1-3 条建议，不要罗列完整计划、DDL 或编造数据。',
+    dialect: report.dialect,
+    totalCost: report.totalCost,
+    estimatedScanRows: report.totalRows,
+    warnings: report.warnings,
+    nodes: report.nodes.slice(0, 10),
+    suggestions: report.suggestions.slice(0, 8)
+  }
+}
+
+const CHART_TYPES: ChartType[] = ['bar', 'line', 'area', 'scatter', 'pie']
+const CHART_AGGREGATIONS: ChartAggregation[] = ['sum', 'avg', 'max', 'min', 'count']
+const CHART_SORTS: ChartSort[] = ['none', 'asc', 'desc']
+
+/** 至少有一个可解析为数字的值，避免把文本列画成全是 0。 */
+function hasNumericValue(result: QueryResult, column: string): boolean {
+  const index = result.columns.indexOf(column)
+  if (index === -1) return false
+  return result.rows.some((row) => {
+    const cell = row[index]
+    if (typeof cell === 'number') return Number.isFinite(cell)
+    if (typeof cell === 'string' && cell.trim() !== '') return Number.isFinite(Number(cell))
+    return false
+  })
 }
 
 const CONNECTION_ID = {
@@ -62,6 +146,28 @@ function optionalNumber(input: Record<string, unknown>, field: string): number |
   return value
 }
 
+function optionalObject(
+  input: Record<string, unknown>,
+  field: string
+): Record<string, unknown> | undefined {
+  const value = input[field]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`参数 ${field} 必须是 JSON 对象`)
+  }
+  return value as Record<string, unknown>
+}
+
+function summarizeMongoResult(result: MongoQueryResult): Record<string, unknown> {
+  return {
+    displayedIn: 'workspace-mongodb',
+    note: '完整结果已自动显示在中间工作区的 MongoDB 结果表。回复只需给出简短结论，不要重复查询条件或罗列文档内容。',
+    returnedRows: result.rowCount,
+    truncated: result.truncated,
+    durationMs: result.durationMs
+  }
+}
+
 function requiredDb(input: Record<string, unknown>): number {
   const db = optionalNumber(input, 'db')
   if (db === undefined) throw new Error('参数 db 必填')
@@ -74,6 +180,111 @@ function requiredDb(input: Record<string, unknown>): number {
  * 所有写操作、任意命令执行、文件与网络能力都不在此暴露。
  */
 export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
+  /** 复用最近一次查询结果，供图表工具使用；按连接缓存。 */
+  const lastResults = new Map<string, { sql: string; result: QueryResult }>()
+  const diagnosisPlaybooks = listDiagnosisPlaybooks()
+  const diagnosisCatalog = diagnosisPlaybooks
+    .map((item) => `${item.id}（${item.name}，需要 ${item.requires.join(' + ')}）`)
+    .join('；')
+
+  /** 从工具结果提取一行摘要；只读结构化字段，不读取数据行。 */
+  function summarizeToolOutcome(name: string, result: unknown): string | undefined {
+    if (!result || typeof result !== 'object') return undefined
+    const data = result as Record<string, unknown>
+    const numberText = (field: string): string | null => {
+      const value = data[field]
+      return typeof value === 'number' && Number.isFinite(value) ? String(value) : null
+    }
+    const text = (field: string): string | null => {
+      const value = data[field]
+      return typeof value === 'string' && value.trim() ? value.trim() : null
+    }
+
+    if (
+      name === 'ops_mysql_query' ||
+      name === 'ops_postgres_query' ||
+      name === 'ops_sqlite_query' ||
+      name === 'ops_mongodb_find' ||
+      name === 'ops_mongodb_aggregate'
+    ) {
+      const rows = numberText('rowCount') ?? numberText('returnedRows')
+      const duration = numberText('durationMs')
+      return rows ? `返回 ${rows} 行${duration ? `，耗时 ${duration}ms` : ''}` : undefined
+    }
+    if (name === 'ops_explain_query') {
+      const cost = numberText('totalCost')
+      const rows = numberText('estimatedScanRows')
+      return `总成本 ${cost ?? '—'}，预估扫描 ${rows ?? '—'} 行`
+    }
+    if (name === 'ops_compare_sql_plans') {
+      const verdict = text('verdict')
+      return verdict ? `对比结果：${verdict}` : undefined
+    }
+    if (name === 'ops_run_diagnosis') {
+      return text('conclusion') ?? undefined
+    }
+    if (name === 'ops_redis_overview') {
+      const version = text('version')
+      const dbs = numberText('totalDatabases')
+      return version ? `Redis ${version}${dbs ? `，${dbs} 个库` : ''}` : undefined
+    }
+    if (name === 'ops_redis_scan') {
+      const keys = numberText('returnedKeys')
+      return keys ? `扫描到 ${keys} 个键` : undefined
+    }
+    if (name === 'ops_ssh_metrics') {
+      const load = numberText('load1')
+      const used = numberText('memoryUsed')
+      const total = numberText('memoryTotal')
+      const memory =
+        used && total && Number(total) > 0
+          ? String(Math.round((Number(used) / Number(total)) * 100))
+          : null
+      return `负载 ${load ?? '—'}，内存 ${memory ?? '—'}%`
+    }
+    if (name === 'ops_mysql_write') {
+      const affected = numberText('affectedRows')
+      return affected ? `影响 ${affected} 行` : undefined
+    }
+    if (name === 'ops_redis_write') {
+      const command = text('command')
+      return command ? `执行 ${command}` : undefined
+    }
+    if (name === 'ops_sftp_write') {
+      const path = text('path')
+      return path ? `写入 ${path}` : undefined
+    }
+    return undefined
+  }
+
+  /** 记录一次成功使用；诊断等多连接工具逐个连接记录。失败静默。 */
+  function rememberSuccess(
+    name: string,
+    input: Record<string, unknown>,
+    result: unknown
+  ): void {
+    if (!options.remember) return
+    const ids = new Set<string>()
+    for (const field of ['connectionId', 'sqlConnectionId', 'sshConnectionId']) {
+      const value = input[field]
+      if (typeof value === 'string' && value) ids.add(value)
+    }
+    if (ids.size === 0) return
+    const summary = summarizeToolOutcome(name, result)
+    for (const connectionId of ids) {
+      try {
+        options.remember({
+          connectionId,
+          tool: name,
+          sql: typeof input.sql === 'string' ? input.sql : undefined,
+          summary
+        })
+      } catch {
+        // 记忆失败不影响工具调用
+      }
+    }
+  }
+
   /** 统一做作用域校验与审计；作用域检查先于任何连接解析。 */
   function guarded(
     name: string,
@@ -94,6 +305,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         if (connectionId) assertInScope(options.scope(), connectionId)
         const result = await handler(input)
         void options.audit({ ...base, status: 'ok', durationMs: Date.now() - started })
+        rememberSuccess(name, input, result)
         return result
       } catch (cause) {
         void options.audit({
@@ -129,6 +341,18 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
 
       try {
         if (connectionId) assertInScope(options.scope(), connectionId)
+        const policy = options.getPolicy?.()
+        if (policy && isWriteToolDenied(policy, name)) {
+          const message = `写工具 ${name} 已被本地治理策略禁用`
+          void options.audit({
+            ...base,
+            status: 'error',
+            durationMs: 0,
+            error: message,
+            approval: 'denied'
+          })
+          throw new Error(message)
+        }
         const result = await handler(input, (value) => {
           approval = value
         })
@@ -138,6 +362,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           durationMs: Date.now() - started,
           ...(approval ? { approval, confirmedBy: 'local-user' } : {})
         })
+        rememberSuccess(name, input, result)
         return result
       } catch (cause) {
         void options.audit({
@@ -152,11 +377,94 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
     }
   }
 
+  /** SQL 只读查询：MySQL 与 PostgreSQL 共用落工作区与摘要逻辑，按连接类型分发执行。 */
+  function sqlQueryHandler(name: string): (input: Record<string, unknown>) => Promise<unknown> {
+    return guarded(name, async (input) => {
+      const connectionId = requiredString(input, 'connectionId')
+      const sql = requiredString(input, 'sql')
+      try {
+        const result = await runQuery({ connectionId, sql })
+        lastResults.set(connectionId, { sql, result })
+        options.publishWorkspace?.({ kind: 'sql_result', connectionId, sql, result })
+        return summarizeQueryResult(result)
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        options.publishWorkspace?.({ kind: 'sql_error', connectionId, sql, error: message })
+        throw cause
+      }
+    })
+  }
+
+  /** MongoDB 只读查询：结构化参数直传服务层，结果推送 Mongo 工作区。 */
+  function mongoFindHandler(): (input: Record<string, unknown>) => Promise<unknown> {
+    return guarded('ops_mongodb_find', async (input) => {
+      const connectionId = requiredString(input, 'connectionId')
+      const database = requiredString(input, 'database')
+      const collection = requiredString(input, 'collection')
+      const filter = optionalObject(input, 'filter')
+      const projection = optionalObject(input, 'projection')
+      const sort = optionalObject(input, 'sort')
+      const limit = optionalNumber(input, 'limit')
+
+      const result = await findDocuments({
+        connectionId,
+        database,
+        collection,
+        ...(filter ? { filter } : {}),
+        ...(projection ? { projection } : {}),
+        ...(sort ? { sort } : {}),
+        ...(limit !== undefined ? { limit } : {})
+      })
+      options.publishWorkspace?.({
+        kind: 'mongo_result',
+        connectionId,
+        database,
+        collection,
+        operation: 'find',
+        input: JSON.stringify(filter ?? {}, null, 2),
+        ...(limit !== undefined ? { limit } : {}),
+        result
+      })
+      return summarizeMongoResult(result)
+    })
+  }
+
+  function mongoAggregateHandler(): (input: Record<string, unknown>) => Promise<unknown> {
+    return guarded('ops_mongodb_aggregate', async (input) => {
+      const connectionId = requiredString(input, 'connectionId')
+      const database = requiredString(input, 'database')
+      const collection = requiredString(input, 'collection')
+      const rawPipeline = input.pipeline
+      if (!Array.isArray(rawPipeline)) throw new Error('参数 pipeline 必须是 JSON 数组')
+      const pipeline = rawPipeline as Record<string, unknown>[]
+      const limit = optionalNumber(input, 'limit')
+
+      const result = await aggregateDocuments({
+        connectionId,
+        database,
+        collection,
+        pipeline,
+        ...(limit !== undefined ? { limit } : {})
+      })
+      options.publishWorkspace?.({
+        kind: 'mongo_result',
+        connectionId,
+        database,
+        collection,
+        operation: 'aggregate',
+        input: JSON.stringify(pipeline, null, 2),
+        ...(limit !== undefined ? { limit } : {}),
+        result
+      })
+      return summarizeMongoResult(result)
+    })
+  }
+
   return [
     {
       name: 'ops_list_connections',
       description:
-        '列出本机保存的运维连接（MySQL / Redis / SSH）的元数据，不包含密码或私钥。返回的 id 用于其他工具。当前任务有作用域时只返回授权范围内的连接。',
+        '列出本机保存的运维连接（MySQL / PostgreSQL / SQLite / MongoDB / Redis / SSH）的元数据，不包含密码、私钥或文件内容。返回的 id 用于其他工具。当前任务有作用域时只返回授权范围内的连接。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       handler: guarded('ops_list_connections', async () => {
         const items = await readConnections()
@@ -178,7 +486,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
     {
       name: 'ops_mysql_query',
       description:
-        '在指定 MySQL 连接上执行只读查询。仅允许单条 SELECT / SHOW / EXPLAIN / DESC 语句，禁止写操作与多语句。',
+        '在指定 MySQL 连接上执行只读查询。仅允许单条 SELECT / SHOW / EXPLAIN / DESC 语句，禁止写操作与多语句。执行结果会自动写入工作区 SQL 结果表，本工具只返回元数据摘要；回复中不要重复 SQL 或数据行。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -188,15 +496,285 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         required: ['connectionId', 'sql'],
         additionalProperties: false
       },
-      handler: guarded('ops_mysql_query', async (input) => {
+      handler: sqlQueryHandler('ops_mysql_query')
+    },
+    {
+      name: 'ops_postgres_query',
+      description:
+        '在指定 PostgreSQL 连接上执行只读查询。仅允许单条 SELECT / SHOW / EXPLAIN / DESC 语句，禁止写操作与多语句。执行结果会自动写入工作区 SQL 结果表，本工具只返回元数据摘要；回复中不要重复 SQL 或数据行。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          sql: { type: 'string', description: '单条只读 SQL' }
+        },
+        required: ['connectionId', 'sql'],
+        additionalProperties: false
+      },
+      handler: sqlQueryHandler('ops_postgres_query')
+    },
+    {
+      name: 'ops_sqlite_query',
+      description:
+        '在指定 SQLite 连接上执行只读查询。仅允许单条 SELECT / EXPLAIN，禁止写操作、DDL、多语句、ATTACH 与 PRAGMA；驱动层另有只读白名单兜底。执行结果会自动写入工作区 SQL 结果表，本工具只返回元数据摘要；回复中不要重复 SQL 或数据行。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          sql: { type: 'string', description: '单条只读 SQL' }
+        },
+        required: ['connectionId', 'sql'],
+        additionalProperties: false
+      },
+      handler: sqlQueryHandler('ops_sqlite_query')
+    },
+    {
+      name: 'ops_mongodb_find',
+      description:
+        '在指定 MongoDB 连接上执行只读 find 查询。只允许结构化 filter / projection / sort，禁止写操作、shell、db.command、$where、$function 与 $accumulator。执行结果会自动写入工作区 MongoDB 结果表，本工具只返回元数据摘要；回复中不要重复查询条件或文档内容。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          database: { type: 'string', description: '数据库名' },
+          collection: { type: 'string', description: '集合或视图名' },
+          filter: { type: 'object', description: 'MongoDB 过滤条件（JSON 对象）' },
+          projection: { type: 'object', description: '字段投影（JSON 对象）' },
+          sort: { type: 'object', description: '排序（JSON 对象，如 { "createdAt": -1 }）' },
+          limit: { type: 'number', description: '返回条数，默认 200，最大 2000' }
+        },
+        required: ['connectionId', 'database', 'collection'],
+        additionalProperties: false
+      },
+      handler: mongoFindHandler()
+    },
+    {
+      name: 'ops_mongodb_aggregate',
+      description:
+        '在指定 MongoDB 连接上执行只读聚合管道。禁止 $out、$merge、$function、$accumulator 等服务端写入或 JavaScript 阶段。执行结果会自动写入工作区 MongoDB 结果表，本工具只返回元数据摘要；回复中不要重复管道或文档内容。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          database: { type: 'string', description: '数据库名' },
+          collection: { type: 'string', description: '集合或视图名' },
+          pipeline: {
+            type: 'array',
+            description: '聚合管道数组，例如 [{ "$match": { "status": "ok" } }]',
+            items: { type: 'object' }
+          },
+          limit: { type: 'number', description: '返回条数，默认 200，最大 2000' }
+        },
+        required: ['connectionId', 'database', 'collection', 'pipeline'],
+        additionalProperties: false
+      },
+      handler: mongoAggregateHandler()
+    },
+    {
+      name: 'ops_explain_query',
+      description:
+        '对 MySQL / PostgreSQL 的单条 SELECT 执行只读 EXPLAIN，解析访问方式、成本、预估扫描行数与索引建议，并把完整报告显示在工作区 SQL 优化面板。只执行 EXPLAIN，不执行原 SQL，不创建索引；写语句、多语句、EXPLAIN ANALYZE 与 SHOW / DESC 会被拒绝。当前任务有作用域时连接必须在范围内。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          sql: { type: 'string', description: '单条 SELECT 语句' }
+        },
+        required: ['connectionId', 'sql'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_explain_query', async (input) => {
         const connectionId = requiredString(input, 'connectionId')
         const sql = requiredString(input, 'sql')
-        return runQuery({ connectionId, sql })
+        const report = await explainSql({ connectionId, sql })
+        options.publishWorkspace?.({ kind: 'sql_optimization', connectionId, report })
+        return summarizeOptimization(report)
+      })
+    },
+    {
+      name: 'ops_compare_sql_plans',
+      description:
+        '对比原始 SELECT 与候选 SELECT 的只读 EXPLAIN 计划，返回成本 / 预估扫描行数变化、更好 / 更差 / 接近的判断与候选建议，并把报告显示在工作区 SQL 优化面板。两条语句都必须是单条 SELECT；只执行 EXPLAIN，不执行 SQL，不创建索引。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          sql: { type: 'string', description: '原始单条 SELECT' },
+          candidateSql: { type: 'string', description: '改写后的候选单条 SELECT' }
+        },
+        required: ['connectionId', 'sql', 'candidateSql'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_compare_sql_plans', async (input) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const sql = requiredString(input, 'sql')
+        const candidateSql = requiredString(input, 'candidateSql')
+        const comparison = await compareSqlPlans({ connectionId, sql, candidateSql })
+        options.publishWorkspace?.({
+          kind: 'sql_optimization',
+          connectionId,
+          report: comparison.original,
+          compare: comparison
+        })
+        return {
+          displayedIn: 'workspace-sql-optimize',
+          note: '原始计划与对比结果已显示在工作区优化面板。回复只给判断与关键变化，不要罗列完整计划或 DDL。',
+          verdict: comparison.verdict,
+          summary: comparison.summary,
+          costDeltaPercent: comparison.costDeltaPercent,
+          rowsDeltaPercent: comparison.rowsDeltaPercent,
+          original: {
+            totalCost: comparison.original.totalCost,
+            estimatedScanRows: comparison.original.totalRows,
+            warnings: comparison.original.warnings,
+            suggestions: comparison.original.suggestions.slice(0, 5)
+          },
+          candidate: {
+            totalCost: comparison.candidate.totalCost,
+            estimatedScanRows: comparison.candidate.totalRows,
+            warnings: comparison.candidate.warnings,
+            suggestions: comparison.candidate.suggestions.slice(0, 5)
+          }
+        }
+      })
+    },
+    {
+      name: 'ops_render_chart',
+      description:
+        '把 MySQL / PostgreSQL / SQLite 查询结果渲染成工作区图表：bar 柱状图 / line 折线图 / area 面积图 / scatter 散点图 / pie 饼图。用户要求图表、可视化、趋势、占比、对比时使用。默认复用最近一次 ops_mysql_query / ops_postgres_query / ops_sqlite_query 的结果；传入 sql 时会重新执行只读查询。xColumn / yColumn 必须来自结果列，yColumn 需为数值列（aggregation=count 时忽略），空字符串表示按记录数统计。可用 aggregation 选择聚合方式、sort 排序、topN 取前 N 类、seriesColumn 按第二列拆分序列（饼图忽略）。图表会在工作区打开，回复只写 1-2 句结论，不要输出 ASCII 图、SQL 或数据行。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          chartType: {
+            type: 'string',
+            enum: ['bar', 'line', 'area', 'scatter', 'pie'],
+            description: '图表类型：柱状图 / 折线图 / 面积图 / 散点图 / 饼图'
+          },
+          xColumn: { type: 'string', description: '分类列名（X 轴）' },
+          yColumn: {
+            type: 'string',
+            description: '数值列名（Y 轴）；空字符串表示按记录数统计；aggregation=count 时忽略'
+          },
+          aggregation: {
+            type: 'string',
+            enum: ['sum', 'avg', 'max', 'min', 'count'],
+            description: '聚合方式，默认 sum；count 统计记录数'
+          },
+          sort: {
+            type: 'string',
+            enum: ['none', 'asc', 'desc'],
+            description: '分类排序，默认 none（结果出现顺序）'
+          },
+          topN: { type: 'number', description: '只保留前 N 个分类，0 表示全部，最大 50' },
+          seriesColumn: {
+            type: 'string',
+            description: '可选：按该列拆分多序列（最多 4 条，其余合并为「其他」）；饼图忽略'
+          },
+          title: { type: 'string', description: '图表标题，可省略' },
+          sql: { type: 'string', description: '可选：重新执行的单条只读 SQL；不传则复用最近一次查询结果' }
+        },
+        required: ['connectionId', 'chartType', 'xColumn', 'yColumn'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_render_chart', async (input) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const chartType = requiredString(input, 'chartType')
+        if (!CHART_TYPES.includes(chartType as ChartType)) {
+          throw new Error('参数 chartType 只能是 bar / line / area / scatter / pie')
+        }
+        const xColumn = requiredString(input, 'xColumn')
+        const yColumn = optionalString(input, 'yColumn') ?? ''
+        const aggregationInput = optionalString(input, 'aggregation') ?? 'sum'
+        if (!CHART_AGGREGATIONS.includes(aggregationInput as ChartAggregation)) {
+          throw new Error('参数 aggregation 只能是 sum / avg / max / min / count')
+        }
+        const aggregation = aggregationInput as ChartAggregation
+        const sortInput = optionalString(input, 'sort') ?? 'none'
+        if (!CHART_SORTS.includes(sortInput as ChartSort)) {
+          throw new Error('参数 sort 只能是 none / asc / desc')
+        }
+        const sort = sortInput as ChartSort
+        const topNInput = optionalNumber(input, 'topN') ?? 0
+        if (!Number.isInteger(topNInput) || topNInput < 0 || topNInput > 50) {
+          throw new Error('参数 topN 必须是 0-50 的整数')
+        }
+        const topN = topNInput
+        const seriesInput = (optionalString(input, 'seriesColumn') ?? '').trim()
+        const title = (optionalString(input, 'title') ?? '').trim()
+        const sql = optionalString(input, 'sql')?.trim()
+
+        let result: QueryResult
+        let usedSql: string
+        if (sql) {
+          result = await runQuery({ connectionId, sql })
+          lastResults.set(connectionId, { sql, result })
+          usedSql = sql
+        } else {
+          const cached = lastResults.get(connectionId)
+          if (!cached) {
+            throw new Error(
+              '没有可复用的查询结果，请先调用 ops_mysql_query / ops_postgres_query / ops_sqlite_query 或传入 sql 参数'
+            )
+          }
+          result = cached.result
+          usedSql = cached.sql
+        }
+
+        if (result.rows.length === 0) throw new Error('查询结果为空，无法生成图表')
+        if (!result.columns.includes(xColumn)) {
+          throw new Error(`结果中没有列「${xColumn}」，可用列：${result.columns.join(', ')}`)
+        }
+        if (yColumn && !result.columns.includes(yColumn)) {
+          throw new Error(`结果中没有列「${yColumn}」，可用列：${result.columns.join(', ')}`)
+        }
+        if (aggregation !== 'count' && yColumn && !hasNumericValue(result, yColumn)) {
+          throw new Error(
+            `列「${yColumn}」不是数值列；请改用数值列，或把 yColumn 设为空字符串按记录数统计`
+          )
+        }
+        let seriesColumn = ''
+        if (seriesInput && chartType !== 'pie') {
+          if (!result.columns.includes(seriesInput)) {
+            throw new Error(
+              `结果中没有序列列「${seriesInput}」，可用列：${result.columns.join(', ')}`
+            )
+          }
+          if (seriesInput === xColumn) {
+            throw new Error('参数 seriesColumn 不能与 xColumn 相同')
+          }
+          if (seriesInput === yColumn) {
+            throw new Error('参数 seriesColumn 不能与 yColumn 相同')
+          }
+          seriesColumn = seriesInput
+        }
+
+        const chart: ChartSpec = {
+          type: chartType as ChartType,
+          xColumn,
+          yColumn: aggregation === 'count' ? '' : yColumn,
+          title: title || `${aggregation === 'count' ? '记录数' : yColumn || '记录数'} 按 ${xColumn}`,
+          aggregation,
+          sort,
+          topN,
+          seriesColumn
+        }
+        options.publishWorkspace?.({ kind: 'chart', connectionId, sql: usedSql, result, chart })
+        const ignoredSeriesColumn = chartType === 'pie' ? seriesInput : ''
+        return {
+          displayedIn: 'workspace-chart',
+          note: ignoredSeriesColumn
+            ? `饼图不支持序列分组，已忽略 seriesColumn「${ignoredSeriesColumn}」。回复只需 1-2 句结论。`
+            : '图表已显示在工作区。回复只需 1-2 句结论，不要输出 ASCII 图、SQL 或数据行。',
+          chart,
+          rows: result.rows.length,
+          columns: result.columns
+        }
       })
     },
     {
       name: 'ops_redis_overview',
-      description: '查看 Redis 实例版本、库数量与各库键数量。',
+      description: '查看 Redis 实例版本、库数量与各库键数量；概览会自动打开在工作区 Redis 面板。',
       inputSchema: {
         type: 'object',
         properties: { connectionId: CONNECTION_ID },
@@ -205,13 +783,21 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       },
       handler: guarded('ops_redis_overview', async (input) => {
         const connectionId = requiredString(input, 'connectionId')
-        return getOverview({ connectionId })
+        const overview = await getOverview({ connectionId })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'redis' })
+        return {
+          displayedIn: 'workspace-redis',
+          note: 'Redis 概览已打开在工作区。回复只需概括版本与键数量，不要罗列全部库明细。',
+          version: overview.version,
+          totalDatabases: overview.totalDatabases,
+          databases: overview.databases
+        }
       })
     },
     {
       name: 'ops_redis_scan',
       description:
-        '按游标扫描 Redis 键，支持 MATCH 模式与 COUNT；单次最多返回 500 个键。不要使用 KEYS。',
+        '按游标扫描 Redis 键，支持 MATCH 模式与 COUNT；单次最多返回 500 个键。键列表会自动显示在工作区 Redis 面板，本工具只返回计数与少量样例键。不要使用 KEYS。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -227,13 +813,29 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       handler: guarded('ops_redis_scan', async (input) => {
         const connectionId = requiredString(input, 'connectionId')
         const db = requiredDb(input)
-        return scan({
+        const pattern = optionalString(input, 'pattern')
+        const result = await scan({
           connectionId,
           db,
           cursor: optionalString(input, 'cursor') ?? '0',
-          pattern: optionalString(input, 'pattern'),
+          pattern,
           count: optionalNumber(input, 'count')
         })
+        options.publishWorkspace?.({
+          kind: 'open',
+          connectionId,
+          workspace: 'redis',
+          db,
+          pattern: pattern ?? ''
+        })
+        return {
+          displayedIn: 'workspace-redis',
+          note: '完整键列表已显示在工作区 Redis 面板。回复只需总结数量或少量代表性键，不要罗列全部键。',
+          cursor: result.cursor,
+          done: result.done,
+          returnedKeys: result.keys.length,
+          sampleKeys: result.keys.slice(0, PREVIEW_KEYS).map((item) => item.key)
+        }
       })
     },
     {
@@ -253,7 +855,9 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         const connectionId = requiredString(input, 'connectionId')
         const db = requiredDb(input)
         const key = requiredString(input, 'key')
-        return inspect({ connectionId, db, key })
+        const detail = await inspect({ connectionId, db, key })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'redis', db })
+        return detail
       })
     },
     {
@@ -275,11 +879,13 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         const db = requiredDb(input)
         const command = requiredString(input, 'command')
         const parsed = assertReadOnlyRedisCommand(command)
-        return runRedisCommand({
+        const result = await runRedisCommand({
           connectionId,
           db,
           command: [parsed.command, ...parsed.args].join(' ')
         })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'redis', db })
+        return result
       })
     },
     {
@@ -294,7 +900,62 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       },
       handler: guarded('ops_ssh_metrics', async (input) => {
         const connectionId = requiredString(input, 'connectionId')
-        return readConnectionMetrics(connectionId)
+        const metrics = await readConnectionMetrics(connectionId)
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return metrics
+      })
+    },
+    {
+      name: 'ops_run_diagnosis',
+      description:
+        `运行固定的只读诊断剧本，跨 SSH 与数据库采集证据并生成结论。可用剧本：${diagnosisCatalog}。剧本步骤与 SQL / 日志命令均固定在主进程，不接受自定义语句或命令；完整证据会自动显示在诊断视图，本工具只返回结论与步骤摘要。执行前会校验所有连接均在当前任务作用域内。`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          playbookId: {
+            type: 'string',
+            enum: diagnosisPlaybooks.map((item) => item.id),
+            description: '诊断剧本 ID'
+          },
+          sshConnectionId: {
+            type: 'string',
+            description: 'SSH 连接 ID；剧本需要 SSH 时必填'
+          },
+          sqlConnectionId: {
+            type: 'string',
+            description: 'MySQL / PostgreSQL 连接 ID；剧本需要数据库时必填'
+          }
+        },
+        required: ['playbookId'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_run_diagnosis', async (input) => {
+        const playbookId = requiredString(input, 'playbookId')
+        const sshConnectionId = optionalString(input, 'sshConnectionId')
+        const sqlConnectionId = optionalString(input, 'sqlConnectionId')
+
+        // 多连接工具：逐个校验作用域，避免通过诊断入口访问范围外连接
+        for (const id of [sshConnectionId, sqlConnectionId]) {
+          if (id) assertInScope(options.scope(), id)
+        }
+
+        const report = await runDiagnosis({ playbookId, sshConnectionId, sqlConnectionId })
+        options.publishWorkspace?.({ kind: 'diagnosis', report })
+        return {
+          displayedIn: 'diagnosis-view',
+          note: '完整证据已显示在诊断视图。回复只需给出结论与关键证据，不要罗列全部日志、SQL 或数据行。',
+          conclusion: report.conclusion,
+          findings: report.findings,
+          targets: report.targets.map((item) => `${item.name}（${item.type}）`),
+          steps: report.steps.map((step) => ({
+            id: step.id,
+            title: step.title,
+            status: step.status,
+            summary: step.summary,
+            ...(step.error ? { error: step.error } : {})
+          })),
+          scopeConnectionIds: report.scopeConnectionIds
+        }
       })
     },
     {
@@ -319,12 +980,47 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         const approved = await options.requestApproval({
           title: `执行 MySQL ${preview.kind.toUpperCase()}（预估影响 ${preview.estimatedRows ?? '未知'} 行）`,
           kind: 'edit',
+          connectionId,
           detail: preview.statement
         })
         markApproval(approved ? 'allowed' : 'denied')
         if (!approved) throw new Error('用户拒绝执行写操作，已取消')
 
         return executeMysqlWrite({ connectionId, sql })
+      })
+    },
+    {
+      name: 'ops_postgres_write',
+      description:
+        '执行单条 PostgreSQL 写语句（INSERT / UPDATE / DELETE）。UPDATE / DELETE 必须带 WHERE，禁止 DDL 与多语句。执行前会向用户请求审批并展示预估影响行数；用户拒绝、超时或界面不可用时不会执行。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          sql: {
+            type: 'string',
+            description: '单条 INSERT / UPDATE / DELETE 语句，UPDATE/DELETE 必须带 WHERE'
+          }
+        },
+        required: ['connectionId', 'sql'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_postgres_write', async (input, markApproval) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const sql = requiredString(input, 'sql')
+        const preview = await inspectPostgresWrite({ connectionId, sql })
+
+        const approved = await options.requestApproval({
+          title: `执行 PostgreSQL ${preview.kind.toUpperCase()}（预估影响 ${preview.estimatedRows ?? '未知'} 行）`,
+          kind: 'edit',
+          connectionId,
+          detail: preview.statement
+        })
+        markApproval(approved ? 'allowed' : 'denied')
+        if (!approved) throw new Error('用户拒绝执行写操作，已取消')
+
+        return executePostgresWrite({ connectionId, sql })
       })
     },
     {
@@ -351,6 +1047,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         const approved = await options.requestApproval({
           title: `执行 Redis ${preview.command}`,
           kind: 'edit',
+          connectionId,
           detail:
             preview.keys.length > 0
               ? `${preview.command}\n涉及键：${preview.keys.join(', ')}`
@@ -378,7 +1075,9 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       handler: guarded('ops_ssh_list_dir', async (input) => {
         const connectionId = requiredString(input, 'connectionId')
         const path = optionalString(input, 'path')
-        return listConnectionDir(connectionId, path)
+        const listing = await listConnectionDir(connectionId, path)
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return listing
       })
     },
     {
@@ -410,12 +1109,127 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         const approved = await options.requestApproval({
           title: `写入远程文件 ${remotePath}`,
           kind: 'edit',
+          connectionId,
           detail: preview
         })
         markApproval(approved ? 'allowed' : 'denied')
         if (!approved) throw new Error('用户拒绝写入文件，已取消')
 
         return writeConnectionFile(connectionId, remotePath, content)
+      })
+    },
+    {
+      name: 'ops_task_history',
+      description:
+        '列出最近的定时巡检任务运行记录（只读）。可按任务 ID 或连接 ID 过滤，最多返回 20 条。返回任务名、状态、时间、成功 / 失败数与范围内连接的逐项结果；当前任务有作用域时，范围外连接明细会被剔除。本工具不会触发任务、补跑或修改任何记录。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string', description: '可选：只看指定任务的运行记录' },
+          connectionId: {
+            type: 'string',
+            description: '可选：只看包含该连接的运行结果；有作用域时连接必须在范围内'
+          },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 20,
+            description: '返回条数，默认 5'
+          }
+        },
+        additionalProperties: false
+      },
+      handler: guarded('ops_task_history', async (input) => {
+        const taskId = optionalString(input, 'taskId')
+        const connectionId = optionalString(input, 'connectionId')
+        const limit = optionalNumber(input, 'limit') ?? 5
+        // 先取较多记录再按作用域裁剪，避免范围过滤后样本不足
+        const runs = await listScheduledRuns({ ...(taskId ? { taskId } : {}), limit: 50 })
+        const result = selectRunHistory(runs, options.scope(), {
+          ...(connectionId ? { connectionId } : {}),
+          limit
+        })
+        return {
+          displayedIn: 'chat',
+          note: '只返回运行摘要；完整巡检报告请在定时任务运行历史中查看。回复只概述任务状态与失败连接，不要罗列全部记录或编造结果。',
+          runs: result.entries,
+          hiddenConnections: result.hiddenConnections,
+          hiddenRuns: result.hiddenRuns,
+          scopeLimited: options.scope() !== null
+        }
+      })
+    },
+    {
+      name: 'ops_collaborate',
+      description:
+        `并行执行最多 ${MAX_COLLABORATION_TASKS} 个相互独立的只读取证任务，再根据摘要汇总。支持 sql_query（单条只读 SQL）、redis_overview、ssh_metrics、diagnosis（固定剧本）与 task_history。所有连接必须位于当前任务作用域内；写语句会被拒绝且不会进入审批。完整结果自动显示在工作区，本工具只返回每个任务的一行摘要；任务失败不影响其他任务，需要更多证据时再发起一次调用。可用诊断剧本：${diagnosisCatalog}。`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            minItems: 1,
+            maxItems: MAX_COLLABORATION_TASKS,
+            description: '相互独立的只读任务，最多 4 个',
+            items: {
+              type: 'object',
+              properties: {
+                id: {
+                  type: 'string',
+                  description: '任务标识，1–32 位字母、数字、- 或 _，任务内唯一'
+                },
+                kind: {
+                  type: 'string',
+                  enum: ['sql_query', 'redis_overview', 'ssh_metrics', 'diagnosis', 'task_history'],
+                  description: '任务类型'
+                },
+                connectionId: CONNECTION_ID,
+                sql: {
+                  type: 'string',
+                  description: 'sql_query 必填：单条只读 SELECT'
+                },
+                playbookId: {
+                  type: 'string',
+                  description: 'diagnosis 必填：诊断剧本 ID'
+                },
+                sshConnectionId: {
+                  type: 'string',
+                  description: 'diagnosis 可选：需要 SSH 证据时提供'
+                },
+                limit: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 20,
+                  description: 'task_history 返回条数，默认 5'
+                }
+              },
+              required: ['id', 'kind'],
+              additionalProperties: false
+            }
+          }
+        },
+        required: ['tasks'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_collaborate', async (input) => {
+        const normalized = normalizeCollaborationTasks(input.tasks)
+        if (!normalized.ok) throw new Error(normalized.error)
+
+        const summary = await runCollaborationTasks(normalized.tasks, {
+          scope: options.scope,
+          audit: options.audit,
+          ...(options.publishWorkspace ? { publishWorkspace: options.publishWorkspace } : {}),
+          ...(options.remember ? { remember: options.remember } : {})
+        })
+        const hasWorkspace = normalized.tasks.some((task) => task.kind !== 'task_history')
+        return {
+          displayedIn: hasWorkspace ? 'workspace' : 'chat',
+          note: '任务结果已按摘要返回；完整查询、指标与诊断证据在工作区。回复只综合关键结论，不要罗列数据行或重复 SQL；需要补充证据时再调用一次。',
+          tasks: summary.tasks,
+          succeeded: summary.succeeded,
+          failed: summary.failed,
+          scopeLimited: options.scope() !== null
+        }
       })
     }
   ]

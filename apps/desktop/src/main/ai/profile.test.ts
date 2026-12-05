@@ -42,6 +42,34 @@ describe('ops profile', () => {
     expect(patch).toContain('personaPrefix')
   })
 
+  it('默认 patch 禁用子代理', async () => {
+    const dir = await ensureOpsProfile()
+    const patch = await readFile(join(dir, 'cordis.patch.yml'), 'utf8')
+    expect(patch).toMatch(/- id: subagent\r?\n  disabled: true/)
+    expect(patch).not.toContain('maxActiveSubagents')
+  })
+
+  it('开启实验后切换到子代理 patch 并限制并发与深度', async () => {
+    const dir = await ensureOpsProfile(false)
+    const before = (await readFile(join(dir, '.profile.sha256'), 'utf8')).trim()
+    await ensureOpsProfile(true)
+    const patch = await readFile(join(dir, 'cordis.patch.yml'), 'utf8')
+    const after = (await readFile(join(dir, '.profile.sha256'), 'utf8')).trim()
+
+    expect(after).not.toBe(before)
+    expect(patch).not.toMatch(/- id: subagent\r?\n  disabled: true/)
+    expect(patch).toContain('maxActiveSubagents: 2')
+    expect(patch).toContain('maxDepth: 1')
+    expect(patch).toContain('toolName: subagent')
+  })
+
+  it('关闭实验后恢复标准 patch', async () => {
+    const dir = await ensureOpsProfile(false)
+    const patch = await readFile(join(dir, 'cordis.patch.yml'), 'utf8')
+    expect(patch).toMatch(/- id: subagent\r?\n  disabled: true/)
+    expect(patch).not.toContain('maxActiveSubagents')
+  })
+
   it('启动参数使用独立 Node，并注入 DSH_HOME 与 Key', () => {
     const launch = buildLaunchConfig('sk-test')
     expect(launch.args[1]).toBe('--profile')

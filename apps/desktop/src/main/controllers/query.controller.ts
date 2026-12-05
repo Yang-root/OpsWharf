@@ -6,6 +6,7 @@ import type {
   ExportResultInput,
   QueryImpactInput,
   QueryInput,
+  QueryPageInput,
   QueryWriteInput
 } from '../../shared/api'
 import {
@@ -15,11 +16,13 @@ import {
   planQuery,
   runBatchQuery,
   runQuery,
+  runQueryPage,
   runWriteQuery
 } from '../services/query.service'
 
 export function registerQueryController(ipc: IpcMain): void {
   ipc.handle('query:run', (_event, input: QueryInput) => runQuery(input))
+  ipc.handle('query:page', (_event, input: QueryPageInput) => runQueryPage(input))
   ipc.handle('query:impact', (_event, input: QueryImpactInput) => planQuery(input))
   ipc.handle('query:write', (_event, input: QueryWriteInput) => runWriteQuery(input))
   ipc.handle('query:batch', (_event, input: BatchMysqlInput) => runBatchQuery(input))

@@ -6,7 +6,7 @@ export interface AppInfo {
   platform: string
 }
 
-export type ConnectionType = 'mysql' | 'redis' | 'ssh'
+export type ConnectionType = 'mysql' | 'postgres' | 'redis' | 'ssh' | 'sqlite' | 'mongodb'
 export type Environment = 'prod' | 'test' | 'local'
 
 export interface ConnectionSummary {
@@ -17,6 +17,10 @@ export interface ConnectionSummary {
   port: number
   username: string
   database: string
+  /** SQLite 数据库文件绝对路径；其他类型为空 */
+  filePath: string
+  /** MongoDB 连接串（不含密码）；其他类型为空 */
+  mongoUri: string
   env: Environment
   /** 自定义分组；为空时按 env 归组 */
   group: string
@@ -39,6 +43,10 @@ export interface ConnectionInput {
   privateKey?: string
   passphrase?: string
   database: string
+  /** SQLite 数据库文件绝对路径；其他类型忽略 */
+  filePath?: string
+  /** MongoDB 连接串（不含密码）；其他类型忽略 */
+  mongoUri?: string
   env: Environment
   group?: string
   readonly: boolean
@@ -58,6 +66,10 @@ export interface ConnectionPortable {
   port: number
   username: string
   database: string
+  /** SQLite 数据库文件路径（导出时会写入文件，迁移到其他机器需重新选择） */
+  filePath?: string
+  /** MongoDB 连接串（不含密码） */
+  mongoUri?: string
   env: Environment
   group: string
   readonly: boolean
@@ -81,12 +93,150 @@ export interface QueryInput {
   sql: string
 }
 
+export interface QueryPageInfo {
+  offset: number
+  limit: number
+  hasMore: boolean
+}
+
+export interface QueryPageInput {
+  connectionId: string
+  sql: string
+  offset: number
+  /** 每页行数，默认 500，范围 1–2000 */
+  limit?: number
+}
+
 export interface QueryResult {
   columns: string[]
   rows: QueryCell[][]
   rowCount: number
   durationMs: number
   truncated: boolean
+  /** SELECT 查询的分页信息；非 SELECT 不用于翻页 */
+  page?: QueryPageInfo
+}
+
+/** SQL 对象浏览器：只返回元数据，不返回表数据。 */
+export interface SqlObjectConnectionInput {
+  connectionId: string
+}
+
+export interface SqlObjectTablesInput {
+  connectionId: string
+  namespace: string
+}
+
+export interface SqlObjectColumnsInput {
+  connectionId: string
+  namespace: string
+  table: string
+}
+
+export interface SqlObjectNamespace {
+  name: string
+  kind: 'database' | 'schema'
+  isCurrent: boolean
+}
+
+export interface SqlObjectTable {
+  name: string
+  type: 'table' | 'view'
+}
+
+export interface SqlObjectColumn {
+  name: string
+  type: string
+  nullable: boolean
+  primaryKey: boolean
+}
+
+/** MongoDB 只读结构化查询：不提供 shell 或任意 db.command。 */
+export type MongoOperation = 'find' | 'aggregate' | 'count' | 'distinct'
+
+export interface MongoObjectInput {
+  connectionId: string
+}
+
+export interface MongoCollectionInput {
+  connectionId: string
+  database: string
+}
+
+export interface MongoIndexInput {
+  connectionId: string
+  database: string
+  collection: string
+}
+
+export interface MongoDatabaseInfo {
+  name: string
+  /** listDatabases 无权限时回退为连接串默认库 */
+  fallback: boolean
+}
+
+export interface MongoCollectionInfo {
+  name: string
+  type: 'collection' | 'view'
+}
+
+export interface MongoIndexInfo {
+  name: string
+  keys: string
+  unique: boolean
+}
+
+export interface MongoFindInput {
+  connectionId: string
+  database: string
+  collection: string
+  filter?: Record<string, unknown>
+  projection?: Record<string, unknown>
+  sort?: Record<string, unknown>
+  /** 默认 200，范围 1–2000 */
+  limit?: number
+  skip?: number
+}
+
+export interface MongoAggregateInput {
+  connectionId: string
+  database: string
+  collection: string
+  pipeline: Record<string, unknown>[]
+  /** 默认 200，范围 1–2000 */
+  limit?: number
+}
+
+export interface MongoCountInput {
+  connectionId: string
+  database: string
+  collection: string
+  filter?: Record<string, unknown>
+}
+
+export interface MongoDistinctInput {
+  connectionId: string
+  database: string
+  collection: string
+  field: string
+  filter?: Record<string, unknown>
+  /** 默认 200，范围 1–2000 */
+  limit?: number
+}
+
+export interface MongoQueryResult {
+  columns: string[]
+  rows: QueryCell[][]
+  rowCount: number
+  durationMs: number
+  truncated: boolean
+  /** canonical EJSON 文本，供 JSON 视图与导出使用 */
+  json: string
+}
+
+export interface MongoExportInput {
+  defaultName: string
+  json: string
 }
 
 export interface ExportCsvInput {
@@ -182,6 +332,397 @@ export interface BatchMetricsItem {
 
 export interface BatchMetricsResult {
   items: BatchMetricsItem[]
+}
+
+/** 运维巡检：模板固定在主进程，渲染层只能选择模板与连接。 */
+export type InspectionType = 'mysql' | 'postgres' | 'redis' | 'ssh'
+
+export interface InspectionTemplateSummary {
+  id: string
+  type: InspectionType
+  name: string
+  description: string
+}
+
+export interface InspectionRunInput {
+  templateId: string
+  connectionIds: string[]
+}
+
+export interface InspectionQueryData {
+  columns: string[]
+  rows: QueryCell[][]
+  rowCount: number
+  truncated: boolean
+}
+
+export interface InspectionRedisData {
+  columns: string[]
+  rows: string[][]
+}
+
+export interface InspectionReportItem {
+  connectionId: string
+  name: string
+  type: InspectionType
+  ok: boolean
+  durationMs: number
+  error?: string
+  query?: InspectionQueryData
+  redis?: InspectionRedisData
+  metrics?: SshMetrics
+}
+
+export interface InspectionReport {
+  templateId: string
+  templateName: string
+  type: InspectionType
+  startedAt: string
+  durationMs: number
+  successCount: number
+  failureCount: number
+  items: InspectionReportItem[]
+}
+
+export type InspectionExportFormat = 'json' | 'markdown'
+
+export interface InspectionExportInput {
+  defaultName: string
+  format: InspectionExportFormat
+  report: InspectionReport
+}
+
+export interface InspectionExportResult {
+  saved: boolean
+  path?: string
+}
+
+/** 定时任务：复用巡检模板，不接受自定义 SQL 或命令。 */
+export interface ScheduledTaskInput {
+  id?: string
+  name: string
+  templateId: string
+  connectionIds: string[]
+  /** 5 段 cron：分 时 日 月 周 */
+  cron: string
+  enabled: boolean
+  /** 失败连接重试次数，0–3 */
+  maxRetries: number
+  /** 同一任务允许同时运行的实例数，1–3 */
+  concurrency: number
+}
+
+export type ScheduledRunStatus = 'success' | 'partial' | 'failed' | 'skipped'
+export type ScheduledRunTrigger = 'schedule' | 'manual'
+
+export interface ScheduledRunConnectionResult {
+  connectionId: string
+  name: string
+  ok: boolean
+  durationMs: number
+  error?: string
+}
+
+export interface ScheduledRunRecord {
+  id: string
+  taskId: string
+  taskName: string
+  templateId: string
+  templateName: string
+  trigger: ScheduledRunTrigger
+  status: ScheduledRunStatus
+  startedAt: string
+  finishedAt: string
+  durationMs: number
+  /** 实际执行次数（含重试） */
+  attempts: number
+  successCount: number
+  failureCount: number
+  /** skipped 的跳过原因或批次级失败原因 */
+  message?: string
+  items: ScheduledRunConnectionResult[]
+}
+
+export interface ScheduledTask {
+  id: string
+  name: string
+  templateId: string
+  templateName: string
+  connectionIds: string[]
+  cron: string
+  enabled: boolean
+  maxRetries: number
+  concurrency: number
+  createdAt: string
+  updatedAt: string
+  /** 仅启用任务返回；暂停或表达式无效为 null */
+  nextRunAt: string | null
+  running: boolean
+  lastRun: ScheduledRunRecord | null
+}
+
+export interface ScheduledCronPreview {
+  valid: boolean
+  error?: string
+  nextRuns: string[]
+}
+
+export interface ScheduledRunQueryInput {
+  taskId?: string
+  limit?: number
+}
+
+export interface ScheduledRunAccepted {
+  accepted: boolean
+  message?: string
+}
+
+export interface ScheduledTaskToggleInput {
+  id: string
+  enabled: boolean
+}
+
+export interface ScheduledChangeEvent {
+  type: 'tasks' | 'runs'
+  taskId?: string
+}
+
+/** 告警阈值规则：只基于巡检结果判定，不执行任何语句。 */
+export type AlertMetric =
+  | 'runFailureCount'
+  | 'rowCount'
+  | 'memoryPercent'
+  | 'diskPercent'
+  | 'load1'
+  | 'loadPerCpu'
+
+export type AlertOperator = 'gt' | 'gte' | 'lt' | 'lte'
+export type AlertSeverity = 'warning' | 'critical'
+
+export interface AlertRuleInput {
+  id?: string
+  name: string
+  /** 绑定的内置巡检模板 */
+  templateId: string
+  /** 空数组表示该模板下全部连接 */
+  connectionIds: string[]
+  metric: AlertMetric
+  operator: AlertOperator
+  threshold: number
+  /** 同一规则同一目标的冷却分钟，0 表示不冷却 */
+  cooldownMinutes: number
+  severity: AlertSeverity
+  enabled: boolean
+}
+
+export interface AlertRule extends Omit<AlertRuleInput, 'id'> {
+  id: string
+  templateName: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AlertNotification {
+  id: string
+  ruleId: string
+  ruleName: string
+  severity: AlertSeverity
+  metric: AlertMetric
+  operator: AlertOperator
+  threshold: number
+  /** 触发时的实际值 */
+  value: number
+  connectionId?: string
+  connectionName?: string
+  taskId?: string
+  taskName?: string
+  runId?: string
+  templateId: string
+  templateName: string
+  message: string
+  createdAt: string
+  read: boolean
+}
+
+export interface NotificationList {
+  items: AlertNotification[]
+  unreadCount: number
+}
+
+export interface NotificationQueryInput {
+  limit?: number
+}
+
+export interface AlertRuleToggleInput {
+  id: string
+  enabled: boolean
+}
+
+export interface AlertsChangeEvent {
+  type: 'rules' | 'notifications'
+}
+
+/** 诊断剧本：固定只读步骤，渲染层只能选择剧本与连接。 */
+export type DiagnosisRequirement = 'ssh' | 'sql'
+
+export interface DiagnosisPlaybookSummary {
+  id: string
+  name: string
+  description: string
+  /** 必选连接类型 */
+  requires: DiagnosisRequirement[]
+}
+
+export interface DiagnosisRunInput {
+  playbookId: string
+  sshConnectionId?: string
+  sqlConnectionId?: string
+}
+
+export type DiagnosisStepKind = 'ssh-metrics' | 'ssh-log' | 'sql'
+export type DiagnosisStepStatus = 'ok' | 'warn' | 'error' | 'skipped'
+export type DiagnosisLogSource = 'system' | 'auth'
+
+export interface DiagnosisQueryEvidence {
+  kind: 'query'
+  columns: string[]
+  rows: QueryCell[][]
+  rowCount: number
+  truncated: boolean
+}
+
+export interface DiagnosisMetricsEvidence {
+  kind: 'metrics'
+  metrics: SshMetrics
+}
+
+export interface DiagnosisLogEvidence {
+  kind: 'log'
+  source: DiagnosisLogSource
+  lines: string[]
+  matched: string[]
+  totalLines: number
+  truncated: boolean
+}
+
+export type DiagnosisEvidence =
+  | DiagnosisQueryEvidence
+  | DiagnosisMetricsEvidence
+  | DiagnosisLogEvidence
+
+export interface DiagnosisStep {
+  id: string
+  title: string
+  kind: DiagnosisStepKind
+  connectionId: string | null
+  connectionName: string
+  status: DiagnosisStepStatus
+  durationMs: number
+  summary: string
+  error?: string
+  /** 供结论规则使用的数值信号；缺失表示该步骤未取到 */
+  signals?: Record<string, number>
+  evidence?: DiagnosisEvidence
+}
+
+export type DiagnosisSeverity = 'info' | 'warning' | 'critical'
+
+export interface DiagnosisFinding {
+  id: string
+  severity: DiagnosisSeverity
+  title: string
+  detail: string
+  evidenceStepIds: string[]
+}
+
+export interface DiagnosisTarget {
+  connectionId: string
+  name: string
+  type: ConnectionType
+  host: string
+  port: number
+}
+
+export interface DiagnosisReport {
+  id: string
+  playbookId: string
+  playbookName: string
+  startedAt: string
+  durationMs: number
+  targets: DiagnosisTarget[]
+  steps: DiagnosisStep[]
+  findings: DiagnosisFinding[]
+  conclusion: string
+  /** AI 解读与 Agent 工具允许访问的连接 */
+  scopeConnectionIds: string[]
+}
+
+/** SQL 优化：只执行 EXPLAIN，不执行原 SQL，也不自动执行 DDL。 */
+export type SqlOptimizeDialect = 'mysql' | 'postgres'
+
+export interface SqlExplainInput {
+  connectionId: string
+  sql: string
+}
+
+export interface SqlExplainCompareInput extends SqlExplainInput {
+  candidateSql: string
+}
+
+export type SqlPlanAccessKind = 'fullScan' | 'fullIndex' | 'index' | 'other'
+
+export interface SqlPlanNode {
+  /** table：真实表 / 视图；operation：连接、排序、聚合等计划节点 */
+  kind: 'table' | 'operation'
+  table: string
+  alias: string | null
+  accessType: string
+  accessKind: SqlPlanAccessKind
+  key: string | null
+  rows: number | null
+  filteredPercent: number | null
+  cost: number | null
+  extra: string[]
+}
+
+export type SqlSuggestionSeverity = 'info' | 'warning' | 'critical'
+export type SqlSuggestionKind = 'index' | 'rewrite' | 'general'
+
+export interface SqlOptimizationSuggestion {
+  id: string
+  kind: SqlSuggestionKind
+  severity: SqlSuggestionSeverity
+  title: string
+  detail: string
+  table?: string
+  columns?: string[]
+  /** 供人工复制；工具不会执行 */
+  ddl?: string
+}
+
+export interface SqlExplainPlan {
+  dialect: SqlOptimizeDialect
+  sql: string
+  nodes: SqlPlanNode[]
+  warnings: string[]
+  totalCost: number | null
+  /** 各表节点预估扫描行数之和 */
+  totalRows: number | null
+  rawPlan: string
+  durationMs: number
+}
+
+export interface SqlOptimizationReport extends SqlExplainPlan {
+  suggestions: SqlOptimizationSuggestion[]
+}
+
+export interface SqlOptimizationCompare {
+  original: SqlOptimizationReport
+  candidate: SqlOptimizationReport
+  costDeltaPercent: number | null
+  rowsDeltaPercent: number | null
+  verdict: 'better' | 'worse' | 'similar' | 'unknown'
+  summary: string
 }
 
 export interface RedisOverviewInput {
@@ -417,6 +958,34 @@ export interface SshMetricsHistory {
 /** AI 双模式：Copilot 只给建议，Agent 可调只读工具。 */
 export type AiMode = 'copilot' | 'agent'
 
+export type AiAuditSource = 'agent' | 'user' | 'diagnosis'
+export type AiAuditStatus = 'ok' | 'error'
+export type AiAuditApproval = 'allowed' | 'denied' | 'not_required'
+
+/** AI 审计条目；参数已脱敏并截断，不包含 prompt 正文。 */
+export interface AiAuditRecord {
+  at: string
+  source: AiAuditSource
+  tool: string
+  /** 关联的 AI 会话；旧记录或非 AI 来源为空 */
+  sessionId?: string
+  connectionId?: string
+  status: AiAuditStatus
+  durationMs: number
+  args?: string
+  error?: string
+  approval?: AiAuditApproval
+  confirmedBy?: string
+}
+
+export interface AiAuditQueryInput {
+  sessionId?: string
+  limit?: number
+}
+
+/** Agent 专家角色：只影响提示词，不改变工具集、scope 与审批。 */
+export type AiExpertRole = 'general' | 'dba' | 'host' | 'inspection'
+
 /** AI 引擎生命周期状态。 */
 export type AiEngineState = 'stopped' | 'starting' | 'ready' | 'error'
 
@@ -457,6 +1026,8 @@ export interface AiPromptInput {
   text: string
   /** 本次任务允许访问的连接；不传表示不限制，空数组表示全部禁止 */
   scopeConnectionIds?: string[]
+  /** 专家角色，仅追加提示词；缺省为通用 */
+  role?: AiExpertRole
 }
 
 export interface AiSessionInput {
@@ -464,6 +1035,9 @@ export interface AiSessionInput {
 }
 
 export type AiApprovalOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
+
+/** 审批风险等级：只读 / 普通变更 / 生产变更。 */
+export type AiApprovalRisk = 'low' | 'medium' | 'high'
 
 export interface AiApprovalOption {
   optionId: string
@@ -478,13 +1052,183 @@ export interface AiApprovalRequest {
   options: AiApprovalOption[]
   /** 待执行的 SQL / 命令预览，仅本地写工具审批使用 */
   detail?: string
+  /** 审批风险等级；界面据此标色 */
+  risk: AiApprovalRisk
+  /** 目标连接环境；仅能解析到具体连接时提供 */
+  env?: Environment
+  /** 生产连接写操作需要界面显式确认 */
+  requiresProdConfirm?: boolean
 }
 
 export interface AiApprovalInput {
   id: string
   /** null 表示拒绝 */
   optionId: string | null
+  /** 生产连接写操作确认；缺失视为未确认 */
+  confirmedProd?: boolean
 }
+
+/** 连接级 AI 记忆：只存脱敏后的工具与 SQL 摘要，不含结果行与凭据。 */
+export interface AiMemoryEntry {
+  connectionId: string
+  connectionName: string
+  useCount: number
+  lastUsedAt: string
+  lastTool: string
+  lastSql: string | null
+  lastSummary: string | null
+}
+
+export interface AiMemorySummary {
+  entries: AiMemoryEntry[]
+  total: number
+  updatedAt: string | null
+}
+
+/** 单模式上下文用量；数据来自 ACP usage_update。 */
+export interface AiUsageStats {
+  used: number | null
+  size: number | null
+  percent: number | null
+  peakUsed: number | null
+  samples: number
+  requests: number
+  toolCalls: number
+  updatedAt: string | null
+}
+
+export interface AiUsageSummary {
+  agent: AiUsageStats
+  copilot: AiUsageStats
+}
+
+/** AI 治理策略：只允许加严，不提供放宽审批的选项。 */
+export interface AiGovernancePolicy {
+  /** 被禁用的本地写工具名；空数组表示不额外禁用 */
+  deniedWriteTools: string[]
+  /** 生产连接写操作需要界面二次确认 */
+  requireProdConfirm: boolean
+  /** 实验：允许 dsh 派生同进程 spawn 子代理；默认关闭，重启应用生效 */
+  subagentEnabled: boolean
+}
+
+export interface AiPolicyInput {
+  deniedWriteTools: string[]
+  requireProdConfirm: boolean
+  subagentEnabled: boolean
+}
+
+/** 图表类型：柱状 / 折线 / 饼图 / 面积 / 散点。 */
+export type ChartType = 'bar' | 'line' | 'pie' | 'area' | 'scatter'
+
+/** 图表聚合方式。 */
+export type ChartAggregation = 'sum' | 'avg' | 'max' | 'min' | 'count'
+
+/** 图表排序方式。 */
+export type ChartSort = 'none' | 'asc' | 'desc'
+
+/** 工作区图表配置；yColumn 为空字符串时按记录数统计。 */
+export interface ChartSpec {
+  type: ChartType
+  xColumn: string
+  yColumn: string
+  title: string
+  /** 聚合方式，默认 sum；count 不依赖 yColumn */
+  aggregation?: ChartAggregation
+  /** 排序方式，默认 none（按结果出现顺序） */
+  sort?: ChartSort
+  /** 取前 N 个分类，0 / 未设置为全部，最大 50 */
+  topN?: number
+  /** 可选：按该列拆分多序列；饼图忽略 */
+  seriesColumn?: string
+}
+
+/** 仪表盘图表卡片；sql 为收藏时执行的单条只读查询。 */
+export interface DashboardWidget {
+  id: string
+  title: string
+  connectionId: string
+  connectionName: string
+  sql: string
+  chart: ChartSpec
+  createdAt: string
+  updatedAt: string
+}
+
+export interface DashboardState {
+  widgets: DashboardWidget[]
+  /** 自动刷新间隔（秒）；0 表示关闭 */
+  refreshIntervalSeconds: number
+}
+
+export interface DashboardWidgetInput {
+  /** 传入时更新已有卡片 */
+  id?: string
+  /** 新建时可选；更新时省略表示保留原卡片标题 */
+  title?: string
+  connectionId: string
+  sql: string
+  chart: ChartSpec
+}
+
+export interface DashboardSaveResult {
+  state: DashboardState
+  widgetId: string
+  created: boolean
+}
+
+/** AI 工具执行结果在工作区的落点；由主进程推送到渲染层。 */
+export type AiWorkspaceAction =
+  | {
+      kind: 'sql_result'
+      connectionId: string
+      sql: string
+      result: QueryResult
+    }
+  | {
+      kind: 'sql_error'
+      connectionId: string
+      sql: string
+      error: string
+    }
+  | {
+      kind: 'chart'
+      connectionId: string
+      sql: string
+      result: QueryResult
+      chart: ChartSpec
+    }
+  | {
+      kind: 'open'
+      connectionId: string
+      workspace: 'redis' | 'ssh'
+      /** Redis 库索引 */
+      db?: number
+      /** Redis MATCH 模式 */
+      pattern?: string
+    }
+  | {
+      kind: 'diagnosis'
+      report: DiagnosisReport
+    }
+  | {
+      kind: 'sql_optimization'
+      connectionId: string
+      report: SqlOptimizationReport
+      compare?: SqlOptimizationCompare
+    }
+  | {
+      kind: 'mongo_result'
+      connectionId: string
+      database: string
+      collection: string
+      operation: MongoOperation
+      /** 回填到编辑器的原始输入 */
+      input: string
+      field?: string
+      limit?: number
+      result: MongoQueryResult
+    }
 
 export type AiEvent =
   | { type: 'status'; status: AiStatus }
@@ -505,6 +1249,13 @@ export type AiEvent =
       sessionId: string
       request: AiApprovalRequest
     }
+  | {
+      type: 'workspace'
+      mode: AiMode
+      sessionId: string
+      action: AiWorkspaceAction
+    }
+  | { type: 'usage'; usage: AiUsageSummary }
   | { type: 'error'; mode?: AiMode; sessionId: string | null; message: string }
 
 
@@ -517,17 +1268,75 @@ export interface DesktopApi {
     save: (input: ConnectionInput) => Promise<ConnectionSummary>
     remove: (id: string) => Promise<void>
     test: (input: ConnectionInput) => Promise<TestConnectionResult>
+    pickSqliteFile: () => Promise<string | null>
     exportConfig: () => Promise<ConnectionExportResult>
     importConfig: () => Promise<ConnectionImportResult>
   }
   query: {
     run: (input: QueryInput) => Promise<QueryResult>
+    page: (input: QueryPageInput) => Promise<QueryResult>
     impact: (input: QueryImpactInput) => Promise<QueryImpact>
     write: (input: QueryWriteInput) => Promise<QueryWriteResult>
     batch: (input: BatchMysqlInput) => Promise<BatchMysqlResult>
     exportCsv: (input: ExportCsvInput) => Promise<ExportCsvResult>
     exportResult: (input: ExportResultInput) => Promise<ExportCsvResult>
     exportAll: (input: ExportAllInput) => Promise<ExportCsvResult>
+  }
+  sqlObjects: {
+    namespaces: (input: SqlObjectConnectionInput) => Promise<SqlObjectNamespace[]>
+    tables: (input: SqlObjectTablesInput) => Promise<SqlObjectTable[]>
+    columns: (input: SqlObjectColumnsInput) => Promise<SqlObjectColumn[]>
+  }
+  mongodb: {
+    databases: (input: MongoObjectInput) => Promise<MongoDatabaseInfo[]>
+    collections: (input: MongoCollectionInput) => Promise<MongoCollectionInfo[]>
+    indexes: (input: MongoIndexInput) => Promise<MongoIndexInfo[]>
+    find: (input: MongoFindInput) => Promise<MongoQueryResult>
+    aggregate: (input: MongoAggregateInput) => Promise<MongoQueryResult>
+    count: (input: MongoCountInput) => Promise<MongoQueryResult>
+    distinct: (input: MongoDistinctInput) => Promise<MongoQueryResult>
+    exportJson: (input: MongoExportInput) => Promise<ExportCsvResult>
+  }
+  inspection: {
+    templates: () => Promise<InspectionTemplateSummary[]>
+    run: (input: InspectionRunInput) => Promise<InspectionReport>
+    exportReport: (input: InspectionExportInput) => Promise<InspectionExportResult>
+  }
+  scheduled: {
+    list: () => Promise<ScheduledTask[]>
+    save: (input: ScheduledTaskInput) => Promise<ScheduledTask>
+    remove: (id: string) => Promise<void>
+    setEnabled: (input: ScheduledTaskToggleInput) => Promise<ScheduledTask>
+    run: (id: string) => Promise<ScheduledRunAccepted>
+    runs: (input?: ScheduledRunQueryInput) => Promise<ScheduledRunRecord[]>
+    previewCron: (cron: string) => Promise<ScheduledCronPreview>
+    onChange: (listener: (event: ScheduledChangeEvent) => void) => () => void
+  }
+  dashboard: {
+    list: () => Promise<DashboardState>
+    saveWidget: (input: DashboardWidgetInput) => Promise<DashboardSaveResult>
+    removeWidget: (id: string) => Promise<DashboardState>
+    reorderWidgets: (ids: string[]) => Promise<DashboardState>
+    setRefreshInterval: (seconds: number) => Promise<DashboardState>
+  }
+  alerts: {
+    listRules: () => Promise<AlertRule[]>
+    saveRule: (input: AlertRuleInput) => Promise<AlertRule>
+    removeRule: (id: string) => Promise<void>
+    setRuleEnabled: (input: AlertRuleToggleInput) => Promise<AlertRule>
+    notifications: (input?: NotificationQueryInput) => Promise<NotificationList>
+    markRead: (ids: string[]) => Promise<NotificationList>
+    markAllRead: () => Promise<NotificationList>
+    clearNotifications: () => Promise<NotificationList>
+    onChange: (listener: (event: AlertsChangeEvent) => void) => () => void
+  }
+  diagnosis: {
+    playbooks: () => Promise<DiagnosisPlaybookSummary[]>
+    run: (input: DiagnosisRunInput) => Promise<DiagnosisReport>
+  }
+  sqlOptimize: {
+    explain: (input: SqlExplainInput) => Promise<SqlOptimizationReport>
+    compare: (input: SqlExplainCompareInput) => Promise<SqlOptimizationCompare>
   }
   redis: {
     overview: (input: RedisOverviewInput) => Promise<RedisOverview>
@@ -564,6 +1373,12 @@ export interface DesktopApi {
     approval: (input: AiApprovalInput) => Promise<void>
     cancel: (input: AiSessionInput) => Promise<void>
     exportAudit: () => Promise<ExportCsvResult>
+    audit: (input?: AiAuditQueryInput) => Promise<AiAuditRecord[]>
+    usage: () => Promise<AiUsageSummary>
+    memory: () => Promise<AiMemorySummary>
+    clearMemory: () => Promise<{ cleared: number }>
+    policy: () => Promise<AiGovernancePolicy>
+    setPolicy: (input: AiPolicyInput) => Promise<AiGovernancePolicy>
     onEvent: (listener: (event: AiEvent) => void) => () => void
   }
 }

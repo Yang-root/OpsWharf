@@ -59,32 +59,43 @@ export function StatusBar() {
   }, [])
 
   return (
-    <footer className="flex h-7 shrink-0 items-center gap-3 border-t border-line bg-panel px-3 text-[11px] text-muted">
+    <footer className="flex h-6 shrink-0 items-center gap-3 border-t border-line bg-panel px-3 text-[12px] text-muted">
       {host ? (
-        <>
+        <div className="flex min-w-0 items-center gap-2">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${connected ? 'bg-brand' : 'bg-muted/50'}`} />
-            <span className="max-w-48 truncate">{host}</span>
-            <span className="shrink-0 text-muted/70">{connected ? '已连接' : '未连接'}</span>
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                connected ? 'bg-success' : 'bg-muted/50'
+              }`}
+            />
+            <span className="max-w-48 truncate font-medium text-ink">{host}</span>
+            <span className="shrink-0">{connected ? '已连接' : '未连接'}</span>
           </span>
-          <span className="text-muted/40">|</span>
-          <span>负载 {formatLoad(metrics)}</span>
-          <span>内存 {formatPair(metrics?.memoryUsed ?? null, metrics?.memoryTotal ?? null)}</span>
-          <span>磁盘 {formatPair(metrics?.diskUsed ?? null, metrics?.diskTotal ?? null)}</span>
-          <span className="hidden xl:inline">运行 {formatUptime(metrics?.uptimeSeconds ?? null)}</span>
-        </>
+          <span className="h-3 w-px shrink-0 bg-line" />
+          <span className="hidden shrink-0 sm:inline">负载 {formatLoad(metrics)}</span>
+          <span className="hidden shrink-0 md:inline">
+            内存 {formatPair(metrics?.memoryUsed ?? null, metrics?.memoryTotal ?? null)}
+          </span>
+          <span className="hidden shrink-0 lg:inline">
+            磁盘 {formatPair(metrics?.diskUsed ?? null, metrics?.diskTotal ?? null)}
+          </span>
+          <span className="hidden shrink-0 xl:inline">运行 {formatUptime(metrics?.uptimeSeconds ?? null)}</span>
+        </div>
       ) : (
-        <>
-          <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-muted/50" />
-            未连接
-          </span>
-          <span className="text-muted/40">|</span>
-          <span>只读模式</span>
-        </>
+        <span className="flex items-center gap-1.5">
+          <span className="h-1.5 w-1.5 rounded-full bg-success" />
+          应用就绪
+          <span className="text-muted">· 本地直连</span>
+        </span>
       )}
-      <span className="ml-auto shrink-0 font-mono">
-        {info ? `${info.name} v${info.version} · ${info.platform}` : '—'}
+
+      <span className="ml-auto hidden shrink-0 items-center gap-1.5 lg:flex">
+        <span className="kbd">Ctrl K</span>
+        命令面板
+      </span>
+      <span className="h-3 w-px shrink-0 bg-line" />
+      <span className="shrink-0 font-mono text-muted">
+        {info ? `OpsWharf v${info.version} · ${info.platform}` : '—'}
       </span>
     </footer>
   )

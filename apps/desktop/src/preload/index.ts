@@ -3,18 +3,35 @@ import type {
   AiApprovalInput,
   AiCopilotInput,
   AiEvent,
+  AiPolicyInput,
   AiPromptInput,
   AiSessionInput,
   AiSetApiKeyInput,
+  AlertRuleInput,
+  AlertRuleToggleInput,
+  AlertsChangeEvent,
   BatchMetricsInput,
   BatchMysqlInput,
   ConnectionInput,
   DesktopApi,
+  DiagnosisRunInput,
   ExportAllInput,
   ExportCsvInput,
   ExportResultInput,
+  InspectionExportInput,
+  InspectionRunInput,
+  MongoAggregateInput,
+  MongoCollectionInput,
+  MongoCountInput,
+  MongoDistinctInput,
+  MongoExportInput,
+  MongoFindInput,
+  MongoIndexInput,
+  MongoObjectInput,
+  NotificationQueryInput,
   QueryImpactInput,
   QueryInput,
+  QueryPageInput,
   QueryWriteInput,
   RedisAnalyzeInput,
   RedisCommandInput,
@@ -22,6 +39,10 @@ import type {
   RedisOverviewInput,
   RedisScanInput,
   RedisWriteInput,
+  ScheduledChangeEvent,
+  ScheduledRunQueryInput,
+  ScheduledTaskInput,
+  ScheduledTaskToggleInput,
   SshCloseEvent,
   SshConnectInput,
   SshDataEvent,
@@ -33,7 +54,12 @@ import type {
   SshTunnelCloseInput,
   SshTunnelInput,
   SshUploadInput,
-  SshWriteInput
+  SshWriteInput,
+  SqlExplainCompareInput,
+  SqlExplainInput,
+  SqlObjectColumnsInput,
+  SqlObjectConnectionInput,
+  SqlObjectTablesInput
 } from '../shared/api'
 
 /** 去掉 IPC 包装层的前缀，让界面只看到业务错误。 */
@@ -60,17 +86,87 @@ const api: DesktopApi = {
     save: (input: ConnectionInput) => invoke('connections:save', input),
     remove: (id: string) => invoke('connections:remove', id),
     test: (input: ConnectionInput) => invoke('connections:test', input),
+    pickSqliteFile: () => invoke('connections:pickSqliteFile'),
     exportConfig: () => invoke('connections:exportConfig'),
     importConfig: () => invoke('connections:importConfig')
   },
   query: {
     run: (input: QueryInput) => invoke('query:run', input),
+    page: (input: QueryPageInput) => invoke('query:page', input),
     impact: (input: QueryImpactInput) => invoke('query:impact', input),
     write: (input: QueryWriteInput) => invoke('query:write', input),
     batch: (input: BatchMysqlInput) => invoke('query:batch', input),
     exportCsv: (input: ExportCsvInput) => invoke('query:exportCsv', input),
     exportResult: (input: ExportResultInput) => invoke('query:exportResult', input),
     exportAll: (input: ExportAllInput) => invoke('query:exportAll', input)
+  },
+  sqlObjects: {
+    namespaces: (input: SqlObjectConnectionInput) => invoke('sqlObjects:namespaces', input),
+    tables: (input: SqlObjectTablesInput) => invoke('sqlObjects:tables', input),
+    columns: (input: SqlObjectColumnsInput) => invoke('sqlObjects:columns', input)
+  },
+  mongodb: {
+    databases: (input: MongoObjectInput) => invoke('mongodb:databases', input),
+    collections: (input: MongoCollectionInput) => invoke('mongodb:collections', input),
+    indexes: (input: MongoIndexInput) => invoke('mongodb:indexes', input),
+    find: (input: MongoFindInput) => invoke('mongodb:find', input),
+    aggregate: (input: MongoAggregateInput) => invoke('mongodb:aggregate', input),
+    count: (input: MongoCountInput) => invoke('mongodb:count', input),
+    distinct: (input: MongoDistinctInput) => invoke('mongodb:distinct', input),
+    exportJson: (input: MongoExportInput) => invoke('mongodb:exportJson', input)
+  },
+  sqlOptimize: {
+    explain: (input: SqlExplainInput) => invoke('sqlOptimize:explain', input),
+    compare: (input: SqlExplainCompareInput) => invoke('sqlOptimize:compare', input)
+  },
+  inspection: {
+    templates: () => invoke('inspection:templates'),
+    run: (input: InspectionRunInput) => invoke('inspection:run', input),
+    exportReport: (input: InspectionExportInput) => invoke('inspection:exportReport', input)
+  },
+  scheduled: {
+    list: () => invoke('scheduled:list'),
+    save: (input: ScheduledTaskInput) => invoke('scheduled:save', input),
+    remove: (id: string) => invoke('scheduled:remove', id),
+    setEnabled: (input: ScheduledTaskToggleInput) => invoke('scheduled:setEnabled', input),
+    run: (id: string) => invoke('scheduled:run', id),
+    runs: (input?: ScheduledRunQueryInput) => invoke('scheduled:runs', input),
+    previewCron: (cron: string) => invoke('scheduled:previewCron', cron),
+    onChange: (listener: (event: ScheduledChangeEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: ScheduledChangeEvent) => listener(payload)
+      ipcRenderer.on('scheduled:changed', handler)
+      return () => {
+        ipcRenderer.removeListener('scheduled:changed', handler)
+      }
+    }
+  },
+  dashboard: {
+    list: () => invoke('dashboard:list'),
+    saveWidget: (input) => invoke('dashboard:saveWidget', input),
+    removeWidget: (id) => invoke('dashboard:removeWidget', id),
+    reorderWidgets: (ids) => invoke('dashboard:reorderWidgets', ids),
+    setRefreshInterval: (seconds) => invoke('dashboard:setRefreshInterval', seconds)
+  },
+  alerts: {
+    listRules: () => invoke('alerts:listRules'),
+    saveRule: (input: AlertRuleInput) => invoke('alerts:saveRule', input),
+    removeRule: (id: string) => invoke('alerts:removeRule', id),
+    setRuleEnabled: (input: AlertRuleToggleInput) => invoke('alerts:setRuleEnabled', input),
+    notifications: (input?: NotificationQueryInput) => invoke('alerts:notifications', input),
+    markRead: (ids: string[]) => invoke('alerts:markRead', ids),
+    markAllRead: () => invoke('alerts:markAllRead'),
+    clearNotifications: () => invoke('alerts:clearNotifications'),
+    onChange: (listener: (event: AlertsChangeEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: AlertsChangeEvent) => listener(payload)
+      ipcRenderer.on('alerts:changed', handler)
+      return () => {
+        ipcRenderer.removeListener('alerts:changed', handler)
+      }
+    }
+  },
+  diagnosis: {
+    playbooks: () => invoke('diagnosis:playbooks'),
+    run: (input: DiagnosisRunInput) => invoke('diagnosis:run', input)
   },
   redis: {
     overview: (input: RedisOverviewInput) => invoke('redis:overview', input),
@@ -119,6 +215,12 @@ const api: DesktopApi = {
     approval: (input: AiApprovalInput) => invoke('ai:approval', input),
     cancel: (input: AiSessionInput) => invoke('ai:cancel', input),
     exportAudit: () => invoke('ai:exportAudit'),
+    audit: (input) => invoke('ai:audit', input),
+    usage: () => invoke('ai:usage'),
+    memory: () => invoke('ai:memory'),
+    clearMemory: () => invoke('ai:clearMemory'),
+    policy: () => invoke('ai:policy'),
+    setPolicy: (input: AiPolicyInput) => invoke('ai:setPolicy', input),
     onEvent: (listener: (event: AiEvent) => void) => {
       const handler = (_event: IpcRendererEvent, payload: AiEvent) => listener(payload)
       ipcRenderer.on('ai:event', handler)

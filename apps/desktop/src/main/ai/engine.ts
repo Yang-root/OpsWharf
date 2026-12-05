@@ -1,28 +1,56 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { app, type WebContents } from 'electron'
 import type {
   AiApprovalInput,
   AiApprovalOption,
   AiApprovalOptionKind,
   AiApprovalRequest,
+  AiApprovalRisk,
   AiCopilotInput,
   AiEvent,
+  AiGovernancePolicy,
+  AiMemorySummary,
   AiMode,
+  AiPolicyInput,
   AiPromptInput,
   AiSessionInput,
   AiStartResult,
-  AiStatus
+  AiStatus,
+  AiUsageSummary,
+  Environment
 } from '../../shared/api'
 import { getSecret, setSecret } from '../models/secret.store'
+import { readConnections } from '../models/connection.repository'
+import { listScheduledRuns } from '../services/scheduler.service'
 import { AcpClient, type AcpExitInfo } from './acp-client'
 import { appendAiAudit, summarizeAuditArgs } from './audit'
 import { buildCopilotPrompt } from './copilot'
+import { normalizePolicy } from './governance.model'
+import { readGovernancePolicy, writeGovernancePolicy } from './governance.store'
+import { summarizeRecentRunForConnection } from './history-context'
 import { startMcpServer, type McpServerHandle } from './mcp/server'
 import { createOpsTools, type AgentApprovalInput } from './mcp/tools'
-import { decidePermission, pickPermissionOption, type PermissionOptionInfo } from './policy'
+import {
+  buildAgentMemoryBlock,
+  buildCopilotMemoryBlock,
+  toMemoryEntry
+} from './memory.model'
+import {
+  clearConnectionMemories,
+  listConnectionMemories,
+  upsertConnectionMemory
+} from './memory.store'
+import {
+  classifyApprovalRisk,
+  decidePermission,
+  pickPermissionOption,
+  type PermissionOptionInfo
+} from './policy'
 import { DSH_MODEL, buildLaunchConfig, ensureOpsProfile, resolveDshVersion } from './profile'
+import { composeRolePrompt } from './roles'
 import { normalizeScope } from './scope'
 import { readPersistedSessions, writePersistedSessions } from './session-store'
+import { AiUsageTracker } from './usage.model'
 
 const API_KEY_SECRET = 'ai:deepseek'
 const PROTOCOL_VERSION = 1
@@ -44,6 +72,19 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause)
 }
 
+/** 工具名称、描述或参数变化时指纹变化，用于避免恢复带旧工具集的 Agent 会话。 */
+function toolsFingerprint(tools: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[]): string {
+  return createHash('sha1')
+    .update(
+      tools
+        .map((tool) => `${tool.name}:${tool.description}:${JSON.stringify(tool.inputSchema)}`)
+        .sort()
+        .join('|')
+    )
+    .digest('hex')
+    .slice(0, 16)
+}
+
 class AiEngine {
   private current: AiStatus = {
     state: 'stopped',
@@ -63,11 +104,23 @@ class AiEngine {
   private inflight = new Set<string>()
   private approvals = new Map<
     string,
-    { resolve: (optionId: string | null) => void; timer: NodeJS.Timeout; optionIds: Set<string> }
+    {
+      resolve: (optionId: string | null) => void
+      timer: NodeJS.Timeout
+      optionIds: Set<string>
+      request: AiApprovalRequest
+    }
   >()
   private startPromise: Promise<AiStartResult> | null = null
   private stopping = false
   private version: string | null | undefined
+  private usage = new AiUsageTracker()
+  private policy: AiGovernancePolicy = {
+    deniedWriteTools: [],
+    requireProdConfirm: true,
+    subagentEnabled: false
+  }
+  private policyLoaded = false
 
   async getStatus(): Promise<AiStatus> {
     const key = await getSecret(API_KEY_SECRET)
@@ -115,8 +168,14 @@ class AiEngine {
     }
 
     // 每次 prompt 覆盖作用域，prompt 期间保持不变
-    this.scope = normalizeScope(input.scopeConnectionIds)
-    this.dispatchPrompt('agent', sessionId, text)
+    const scope = normalizeScope(input.scopeConnectionIds)
+    const prompt = await this.buildAgentPrompt(composeRolePrompt(input.role, text), scope)
+    // 等待记忆读取期间可能有新请求，重新检查避免覆盖作用域
+    if (this.inflight.has(sessionId)) {
+      throw new Error('上一条消息仍在处理，请稍候或先停止')
+    }
+    this.scope = scope
+    this.dispatchPrompt('agent', sessionId, prompt)
     return { accepted: true }
   }
 
@@ -128,9 +187,62 @@ class AiEngine {
     const text = input.text.trim()
     if (!text) throw new Error('消息不能为空')
 
-    const prompt = await buildCopilotPrompt({ ...input, text })
+    const memoryBlock = await this.buildCopilotMemoryBlock(input.context?.connectionId)
+    const prompt = await buildCopilotPrompt({ ...input, text }, memoryBlock)
     this.dispatchPrompt('copilot', sessionId, prompt)
     return { accepted: true }
+  }
+
+  /** 记忆读取或注入失败时退回原始文本，记忆不阻断对话。 */
+  private async buildAgentPrompt(
+    text: string,
+    scope: ReadonlySet<string> | null
+  ): Promise<string> {
+    try {
+      const [entries, connections] = await Promise.all([
+        listConnectionMemories(),
+        readConnections()
+      ])
+      const map = new Map(
+        connections.map((item) => [
+          item.id,
+          { name: item.name, type: item.type, env: item.env }
+        ])
+      )
+      const block = buildAgentMemoryBlock(entries, map, scope)
+      return block ? `${text}\n\n${block}` : text
+    } catch {
+      return text
+    }
+  }
+
+  /** Copilot 只带当前连接记忆与最近一次任务运行摘要。 */
+  private async buildCopilotMemoryBlock(
+    connectionId: string | undefined
+  ): Promise<string | undefined> {
+    if (!connectionId) return undefined
+    try {
+      const [items, memories, runs] = await Promise.all([
+        readConnections(),
+        listConnectionMemories(),
+        listScheduledRuns({ limit: 50 })
+      ])
+      const connection = items.find((item) => item.id === connectionId)
+      if (!connection) return undefined
+      const block = buildCopilotMemoryBlock({
+        connection: {
+          id: connection.id,
+          name: connection.name,
+          type: connection.type,
+          env: connection.env
+        },
+        entry: memories.find((item) => item.connectionId === connectionId) ?? null,
+        recentRun: summarizeRecentRunForConnection(runs, connectionId, null)
+      })
+      return block || undefined
+    } catch {
+      return undefined
+    }
   }
 
   async cancel(input: AiSessionInput): Promise<void> {
@@ -145,6 +257,17 @@ class AiEngine {
     if (input.optionId !== null && !pending.optionIds.has(input.optionId)) {
       throw new Error('无效的审批选项')
     }
+
+    // 生产确认在主进程校验；未确认时保持请求挂起，由用户重新确认或超时拒绝
+    if (input.optionId !== null && pending.request.requiresProdConfirm === true) {
+      const option = pending.request.options.find((item) => item.optionId === input.optionId)
+      const allowed =
+        option?.kind === 'allow_once' || option?.kind === 'allow_always' || false
+      if (allowed && input.confirmedProd !== true) {
+        throw new Error('该操作作用于生产连接，请勾选生产确认后再允许')
+      }
+    }
+
     clearTimeout(pending.timer)
     this.approvals.delete(input.id)
     pending.resolve(input.optionId)
@@ -181,15 +304,31 @@ class AiEngine {
     await this.publishStatus()
 
     try {
-      await ensureOpsProfile()
+      await this.loadPolicy()
+      await ensureOpsProfile(this.policy.subagentEnabled)
 
-      const mcp = await startMcpServer(
-        createOpsTools({
-          scope: () => this.scope,
-          audit: (entry) => appendAiAudit(entry),
-          requestApproval: (request) => this.requestAgentApproval(request)
-        })
-      )
+      const tools = createOpsTools({
+        scope: () => this.scope,
+        audit: (entry) =>
+          appendAiAudit({ ...entry, sessionId: this.agentSessionId ?? undefined }),
+        requestApproval: (request) => this.requestAgentApproval(request),
+        publishWorkspace: (action) =>
+          this.emit({
+            type: 'workspace',
+            mode: 'agent',
+            sessionId: this.agentSessionId ?? '',
+            action
+          }),
+        getPolicy: () => this.policy,
+        remember: (input) => {
+          void upsertConnectionMemory(input)
+        }
+      })
+      // 子代理开关会改变 dsh 内置工具集，需参与指纹以触发新会话
+      const agentToolsHash = `${toolsFingerprint(tools)}-sa${
+        this.policy.subagentEnabled ? '1' : '0'
+      }`
+      const mcp = await startMcpServer(tools)
       this.mcp = mcp
 
       const launch = buildLaunchConfig(apiKey)
@@ -226,9 +365,14 @@ class AiEngine {
 
       const saved = await readPersistedSessions()
       const canResume = saved?.cwd === cwd
+      // 工具集变化后旧会话可能缓存了旧工具列表，直接新建 Agent 会话
+      const canResumeAgent = canResume && saved?.agentToolsHash === agentToolsHash
+      if (canResume && saved?.agentSessionId && !canResumeAgent) {
+        console.info('AI Agent 工具集已变化，创建新的 Agent 会话以加载最新工具')
+      }
 
       let agentSessionId =
-        canResume && saved?.agentSessionId
+        canResumeAgent && saved?.agentSessionId
           ? await this.resumeSession(client, saved.agentSessionId, cwd, agentMcp)
           : null
       if (!agentSessionId) {
@@ -249,12 +393,18 @@ class AiEngine {
       this.sessions.set(agentSessionId, 'agent')
       this.sessions.set(copilotSessionId, 'copilot')
       try {
-        await writePersistedSessions({ cwd, agentSessionId, copilotSessionId })
+        await writePersistedSessions({
+          cwd,
+          agentSessionId,
+          copilotSessionId,
+          agentToolsHash
+        })
       } catch (error) {
         console.error('AI 会话 ID 持久化失败', error instanceof Error ? error.message : error)
       }
       this.updateCurrent({ state: 'ready', error: null, model: DSH_MODEL })
       await this.publishStatus()
+      this.emit({ type: 'usage', usage: this.usage.snapshot() })
       return { sessionId: agentSessionId, copilotSessionId }
     } catch (cause) {
       const stderr = this.client?.stderrTail(20) ?? ''
@@ -316,7 +466,9 @@ class AiEngine {
         PROMPT_TIMEOUT_MS
       )
       .then((result) => {
+        this.usage.noteRequest(mode)
         this.emit({ type: 'done', mode, sessionId, stopReason: result?.stopReason ?? 'end_turn' })
+        this.emit({ type: 'usage', usage: this.usage.snapshot() })
       })
       .catch((cause) => {
         this.emit({ type: 'error', mode, sessionId, message: errorMessage(cause) })
@@ -336,6 +488,12 @@ class AiEngine {
 
     const update = payload.update as Record<string, unknown>
     const kind = update.sessionUpdate
+
+    if (kind === 'usage_update') {
+      this.usage.sample(mode, update.used, update.size)
+      this.emit({ type: 'usage', usage: this.usage.snapshot() })
+      return
+    }
 
     if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
       const text = contentText(update.content)
@@ -358,6 +516,7 @@ class AiEngine {
             ? update.kind
             : '工具调用'
       const status = typeof update.status === 'string' ? update.status : ''
+      this.usage.noteToolCall(mode, toolCallId)
       this.emit({
         type: 'tool',
         mode,
@@ -407,7 +566,12 @@ class AiEngine {
     let optionId: string | null
 
     if (decision === 'ask') {
-      optionId = await this.askApproval(mode, sessionId, { title, kind, options })
+      optionId = await this.askApproval(mode, sessionId, {
+        title,
+        kind,
+        options,
+        risk: classifyApprovalRisk({ kind, name, title })
+      })
     } else {
       optionId = pickPermissionOption(options, decision)
     }
@@ -416,6 +580,7 @@ class AiEngine {
       at: new Date().toISOString(),
       source: 'agent',
       tool: 'approval',
+      sessionId,
       status: optionId ? 'ok' : 'error',
       durationMs: 0,
       args: summarizeAuditArgs({ title, kind, decision, optionId })
@@ -432,10 +597,25 @@ class AiEngine {
   private async requestAgentApproval(input: AgentApprovalInput): Promise<boolean> {
     if (!this.client || !this.owner || this.owner.isDestroyed() || !this.agentSessionId) return false
 
+    const policy = await this.getPolicy()
+    let env: Environment | undefined
+    if (input.connectionId) {
+      try {
+        const items = await readConnections()
+        env = items.find((item) => item.id === input.connectionId)?.env
+      } catch {
+        env = undefined
+      }
+    }
+
+    const kind = input.kind ?? 'edit'
     const optionId = await this.askApproval('agent', this.agentSessionId, {
       title: input.title,
-      kind: input.kind ?? 'edit',
+      kind,
       detail: input.detail,
+      risk: classifyApprovalRisk({ kind, name: input.title }, env),
+      env,
+      requiresProdConfirm: env === 'prod' && policy.requireProdConfirm,
       options: [
         { optionId: 'allow_once', name: '允许执行', kind: 'allow_once' },
         { optionId: 'reject_once', name: '拒绝', kind: 'reject_once' }
@@ -447,7 +627,15 @@ class AiEngine {
   private askApproval(
     mode: AiMode,
     sessionId: string,
-    input: { title: string; kind: string; options: AiApprovalOption[]; detail?: string }
+    input: {
+      title: string
+      kind: string
+      options: AiApprovalOption[]
+      detail?: string
+      risk: AiApprovalRisk
+      env?: Environment
+      requiresProdConfirm?: boolean
+    }
   ): Promise<string | null> {
     const id = randomUUID()
     const request: AiApprovalRequest = {
@@ -455,7 +643,10 @@ class AiEngine {
       title: input.title,
       kind: input.kind,
       options: input.options,
-      ...(input.detail ? { detail: input.detail } : {})
+      risk: input.risk,
+      ...(input.detail ? { detail: input.detail } : {}),
+      ...(input.env ? { env: input.env } : {}),
+      ...(input.requiresProdConfirm ? { requiresProdConfirm: true } : {})
     }
 
     return new Promise((resolve) => {
@@ -473,10 +664,94 @@ class AiEngine {
       this.approvals.set(id, {
         resolve,
         timer,
-        optionIds: new Set(input.options.map((option) => option.optionId))
+        optionIds: new Set(input.options.map((option) => option.optionId)),
+        request
       })
       this.emit({ type: 'approval', mode, sessionId, request })
     })
+  }
+
+  /** 本次引擎启动以来的上下文与调用统计；不落盘。 */
+  async getUsage(): Promise<AiUsageSummary> {
+    return this.usage.snapshot()
+  }
+
+  /** 连接记忆摘要；连接已删除时名称回退为 ID 片段。 */
+  async getMemory(): Promise<AiMemorySummary> {
+    const entries = await listConnectionMemories()
+    let connections: Awaited<ReturnType<typeof readConnections>> = []
+    try {
+      connections = await readConnections()
+    } catch {
+      connections = []
+    }
+    const map = new Map(
+      connections.map((item) => [
+        item.id,
+        { name: item.name, type: item.type, env: item.env }
+      ])
+    )
+    const items = entries.map((entry) => toMemoryEntry(entry, map.get(entry.connectionId)))
+    const updatedAt = entries.reduce<string | null>(
+      (latest, entry) =>
+        latest === null || entry.lastUsedAt > latest ? entry.lastUsedAt : latest,
+      null
+    )
+    return { entries: items, total: items.length, updatedAt }
+  }
+
+  async clearMemory(): Promise<{ cleared: number }> {
+    const cleared = await clearConnectionMemories()
+    if (cleared > 0) {
+      void appendAiAudit({
+        at: new Date().toISOString(),
+        source: 'user',
+        tool: 'memory:clear',
+        status: 'ok',
+        durationMs: 0,
+        args: summarizeAuditArgs({ cleared })
+      })
+    }
+    return { cleared }
+  }
+
+  async getPolicy(): Promise<AiGovernancePolicy> {
+    await this.loadPolicy()
+    return {
+      deniedWriteTools: [...this.policy.deniedWriteTools],
+      requireProdConfirm: this.policy.requireProdConfirm,
+      subagentEnabled: this.policy.subagentEnabled
+    }
+  }
+
+  async setPolicy(input: AiPolicyInput): Promise<AiGovernancePolicy> {
+    const next = normalizePolicy(input)
+    await writeGovernancePolicy(next)
+    this.policy = next
+    this.policyLoaded = true
+    void appendAiAudit({
+      at: new Date().toISOString(),
+      source: 'user',
+      tool: 'policy:update',
+      status: 'ok',
+      durationMs: 0,
+      args: summarizeAuditArgs({
+        deniedWriteTools: next.deniedWriteTools,
+        requireProdConfirm: next.requireProdConfirm,
+        subagentEnabled: next.subagentEnabled
+      })
+    })
+    return {
+      deniedWriteTools: [...next.deniedWriteTools],
+      requireProdConfirm: next.requireProdConfirm,
+      subagentEnabled: next.subagentEnabled
+    }
+  }
+
+  private async loadPolicy(): Promise<void> {
+    if (this.policyLoaded) return
+    this.policy = await readGovernancePolicy()
+    this.policyLoaded = true
   }
 
   private async handleExit(info: AcpExitInfo): Promise<void> {
@@ -497,6 +772,7 @@ class AiEngine {
     }
     this.approvals.clear()
     this.scope = null
+    this.usage.reset()
 
     const client = this.client
     this.client = null

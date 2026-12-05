@@ -1,36 +1,88 @@
 import { sql } from '@codemirror/lang-sql'
-import { oneDark } from '@codemirror/theme-one-dark'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { Compartment } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
+import { tags } from '@lezer/highlight'
 import { basicSetup } from 'codemirror'
 import { useEffect, useRef } from 'react'
+import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
 
 interface SqlEditorProps {
+  active?: boolean
   value: string
   onChange: (value: string) => void
   onRun: () => void
   onSelectionChange: (selection: string) => void
 }
 
-const theme = EditorView.theme({
-  '&': { height: '100%', fontSize: '12px', backgroundColor: 'transparent' },
-  '.cm-scroller': { fontFamily: 'var(--font-mono)', overflow: 'auto' },
-  '.cm-gutters': { backgroundColor: 'transparent', borderRight: '1px solid var(--color-line)' },
-  '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.03)' },
-  '.cm-activeLineGutter': { backgroundColor: 'transparent' },
+const baseTheme = EditorView.theme({
+  '&': {
+    height: '100%',
+    backgroundColor: 'transparent',
+    color: 'var(--app-ink)'
+  },
+  '.cm-scroller': {
+    fontFamily: 'var(--app-font-mono)',
+    overflow: 'auto',
+    lineHeight: '1.72'
+  },
+  '.cm-content': { padding: '14px 0 24px' },
+  '.cm-line': { padding: '0 16px' },
+  '.cm-gutters': {
+    backgroundColor: 'transparent',
+    border: 'none',
+    color: 'var(--app-muted)',
+    opacity: '0.55',
+    paddingLeft: '6px'
+  },
+  '.cm-activeLineGutter': {
+    backgroundColor: 'transparent',
+    color: 'var(--app-brand)',
+    opacity: '1'
+  },
   '&.cm-focused': { outline: 'none' }
 })
 
+const highlightStyle = HighlightStyle.define([
+  { tag: tags.keyword, color: 'var(--cm-keyword)' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--cm-string)' },
+  { tag: [tags.number, tags.bool, tags.null], color: 'var(--cm-number)' },
+  { tag: tags.comment, color: 'var(--cm-comment)', fontStyle: 'italic' },
+  { tag: [tags.operator, tags.punctuation, tags.paren, tags.brace], color: 'var(--cm-operator)' },
+  { tag: [tags.name, tags.variableName, tags.propertyName], color: 'var(--app-ink)' },
+  { tag: [tags.typeName, tags.className], color: 'var(--cm-type)' },
+  { tag: tags.invalid, color: 'var(--app-danger)' }
+])
+
+function fontTheme(size: number): ReturnType<typeof EditorView.theme> {
+  return EditorView.theme({
+    '&': { fontSize: `${size}px` }
+  })
+}
+
 export function SqlEditor({
+  active = true,
   value,
   onChange,
   onRun,
   onSelectionChange
 }: SqlEditorProps) {
+  const fontSize = useSettingsStore((s) => s.editorFontSize)
+  const wrap = useSettingsStore((s) => s.editorWrap)
+  const resolved = useResolvedTheme()
+
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
   const onRunRef = useRef(onRun)
   const onSelectionChangeRef = useRef(onSelectionChange)
+
+  const themeCompartment = useRef(new Compartment()).current
+  const fontCompartment = useRef(new Compartment()).current
+  const wrapCompartment = useRef(new Compartment()).current
+
+  const initialRef = useRef({ fontSize, wrap, resolved })
+  initialRef.current = { fontSize, wrap, resolved }
 
   onChangeRef.current = onChange
   onRunRef.current = onRun
@@ -38,6 +90,7 @@ export function SqlEditor({
 
   useEffect(() => {
     if (!hostRef.current) return
+    const initial = initialRef.current
 
     const view = new EditorView({
       doc: value,
@@ -45,9 +98,11 @@ export function SqlEditor({
       extensions: [
         basicSetup,
         sql(),
-        oneDark,
-        theme,
-        EditorView.lineWrapping,
+        baseTheme,
+        syntaxHighlighting(highlightStyle),
+        themeCompartment.of(EditorView.darkTheme.of(initial.resolved === 'dark')),
+        fontCompartment.of(fontTheme(initial.fontSize)),
+        wrapCompartment.of(initial.wrap ? EditorView.lineWrapping : []),
         keymap.of([
           {
             key: 'Mod-Enter',
@@ -77,12 +132,32 @@ export function SqlEditor({
   }, [])
 
   useEffect(() => {
+    if (active) viewRef.current?.requestMeasure()
+  }, [active])
+
+  useEffect(() => {
     const view = viewRef.current
     if (!view) return
     if (value !== view.state.doc.toString()) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
     }
   }, [value])
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: themeCompartment.reconfigure(EditorView.darkTheme.of(resolved === 'dark'))
+    })
+  }, [resolved, themeCompartment])
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: fontCompartment.reconfigure(fontTheme(fontSize)) })
+  }, [fontSize, fontCompartment])
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: wrapCompartment.reconfigure(wrap ? EditorView.lineWrapping : [])
+    })
+  }, [wrap, wrapCompartment])
 
   return <div ref={hostRef} className="h-full w-full overflow-hidden" />
 }

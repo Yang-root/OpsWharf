@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { BrowserWindow, dialog } from 'electron'
 import type {
   ConnectionExportResult,
@@ -11,36 +12,102 @@ import type {
   TestConnectionResult
 } from '../../shared/api'
 import { testMysqlConnection, toFriendlyMessage } from '../connectors/mysql.connector'
+import {
+  testPostgresConnection,
+  toFriendlyMessage as toPostgresFriendlyMessage
+} from '../connectors/postgres.connector'
 import { testRedisConnection } from '../connectors/redis.connector'
 import { testSshConnection } from '../connectors/ssh.connector'
+import { testSqliteConnection } from '../connectors/sqlite.connector'
+import { testMongoConnection } from '../connectors/mongodb.connector'
+import { parseMongoUri } from '../connectors/mongodb-uri'
 import { readConnections, writeConnections, type StoredConnection } from '../models/connection.repository'
 import { getSecret, listSecretIds, removeSecret, setSecret } from '../models/secret.store'
 import { parsePortableFile, toPortable, type PortableFile } from './connection-io'
 
 type ConnectionBase = Omit<StoredConnection, 'id' | 'createdAt' | 'updatedAt'>
 
-function validate(input: ConnectionInput): ConnectionBase {
+/** SQLite 只接受系统文件选择器风格的绝对路径，保存前再次确认文件存在。 */
+async function resolveSqliteFile(filePath: string | undefined): Promise<string> {
+  const path = (filePath ?? '').trim()
+  if (!path) throw new Error('请选择 SQLite 数据库文件')
+  if (!isAbsolute(path)) throw new Error('SQLite 数据库路径必须是绝对路径')
+
+  let info
+  try {
+    info = await stat(path)
+  } catch {
+    throw new Error('数据库文件不存在或无法访问')
+  }
+  if (!info.isFile()) throw new Error('所选路径不是文件')
+  return path
+}
+
+async function validate(input: ConnectionInput): Promise<ConnectionBase> {
   const name = input.name.trim()
-  const host = input.host.trim()
-  const username = input.username.trim()
 
   if (!name) throw new Error('连接名称不能为空')
-  if (!host) throw new Error('主机不能为空')
-  if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) {
-    throw new Error('端口需在 1-65535 之间')
-  }
 
   const type: ConnectionType = input.type
-  if (type !== 'mysql' && type !== 'redis' && type !== 'ssh') {
+  if (
+    type !== 'mysql' &&
+    type !== 'postgres' &&
+    type !== 'redis' &&
+    type !== 'ssh' &&
+    type !== 'sqlite' &&
+    type !== 'mongodb'
+  ) {
     throw new Error('不支持的连接类型')
   }
-  // Redis 支持无用户名（默认用户）与无密码，MySQL / SSH 必须填写用户名
-  if (!username && type !== 'redis') throw new Error('用户名不能为空')
 
   const env: Environment = input.env
   if (env !== 'prod' && env !== 'test' && env !== 'local') {
     throw new Error('不支持的环境')
   }
+
+  // MongoDB 以连接串为准，主机 / 端口 / 用户名仅用于展示，强制只读
+  if (type === 'mongodb') {
+    const parsed = parseMongoUri(input.mongoUri)
+    return {
+      name,
+      type,
+      host: parsed.host,
+      port: parsed.port,
+      username: parsed.username,
+      database: parsed.database,
+      mongoUri: parsed.uri,
+      filePath: '',
+      env,
+      group: (input.group ?? '').trim().slice(0, 50),
+      readonly: true
+    }
+  }
+
+  // SQLite 忽略主机 / 端口 / 用户名 / 密码，只保留文件路径且强制只读
+  if (type === 'sqlite') {
+    return {
+      name,
+      type,
+      host: '',
+      port: 0,
+      username: '',
+      database: '',
+      filePath: await resolveSqliteFile(input.filePath),
+      env,
+      group: (input.group ?? '').trim().slice(0, 50),
+      readonly: true
+    }
+  }
+
+  const host = input.host.trim()
+  const username = input.username.trim()
+
+  if (!host) throw new Error('主机不能为空')
+  if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) {
+    throw new Error('端口需在 1-65535 之间')
+  }
+  // Redis 支持无用户名（默认用户）与无密码，MySQL / SSH 必须填写用户名
+  if (!username && type !== 'redis') throw new Error('用户名不能为空')
 
   return {
     name,
@@ -49,9 +116,11 @@ function validate(input: ConnectionInput): ConnectionBase {
     port: input.port,
     username,
     database: input.database.trim(),
+    filePath: '',
     env,
     group: (input.group ?? '').trim().slice(0, 50),
-    readonly: input.readonly
+    // Redis / SSH 仅提供只读能力；MySQL / PostgreSQL 由用户显式选择
+    readonly: type === 'redis' || type === 'ssh' ? true : input.readonly
   }
 }
 
@@ -61,13 +130,15 @@ export async function listConnections(): Promise<ConnectionSummary[]> {
   return items.map((item) => ({
     ...item,
     group: item.group ?? '',
+    filePath: item.filePath ?? '',
+    mongoUri: item.mongoUri ?? '',
     hasSecret: secretIds.has(item.id),
     hasPrivateKey: secretIds.has(`${item.id}:privateKey`)
   }))
 }
 
 export async function saveConnection(input: ConnectionInput): Promise<ConnectionSummary> {
-  const base = validate(input)
+  const base = await validate(input)
   const items = await readConnections()
   const now = new Date().toISOString()
 
@@ -84,20 +155,25 @@ export async function saveConnection(input: ConnectionInput): Promise<Connection
 
   await writeConnections(items)
 
-  if (input.password) {
-    await setSecret(saved.id, input.password)
-  }
-  if (input.privateKey) {
-    await setSecret(`${saved.id}:privateKey`, input.privateKey)
-  }
-  if (input.passphrase) {
-    await setSecret(`${saved.id}:passphrase`, input.passphrase)
+  // SQLite 无凭据，不写入密钥库
+  if (saved.type !== 'sqlite') {
+    if (input.password) {
+      await setSecret(saved.id, input.password)
+    }
+    if (input.privateKey) {
+      await setSecret(`${saved.id}:privateKey`, input.privateKey)
+    }
+    if (input.passphrase) {
+      await setSecret(`${saved.id}:passphrase`, input.passphrase)
+    }
   }
 
   const secretIds = await listSecretIds()
   return {
     ...saved,
     group: saved.group ?? '',
+    filePath: saved.filePath ?? '',
+    mongoUri: saved.mongoUri ?? '',
     hasSecret: secretIds.has(saved.id),
     hasPrivateKey: secretIds.has(`${saved.id}:privateKey`)
   }
@@ -117,6 +193,34 @@ export async function testConnection(input: ConnectionInput): Promise<TestConnec
   const started = Date.now()
 
   const storedPassword = input.password ? input.password : input.id ? await getSecret(input.id) : null
+
+  if (input.type === 'mongodb') {
+    try {
+      const parsed = parseMongoUri(input.mongoUri)
+      await testMongoConnection({ uri: parsed.uri, password: storedPassword ?? null })
+      return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : '连接失败',
+        latencyMs: Date.now() - started
+      }
+    }
+  }
+
+  if (input.type === 'sqlite') {
+    try {
+      const filePath = await resolveSqliteFile(input.filePath)
+      await testSqliteConnection({ filePath })
+      return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : '连接失败',
+        latencyMs: Date.now() - started
+      }
+    }
+  }
 
   if (input.type === 'redis') {
     try {
@@ -156,6 +260,30 @@ export async function testConnection(input: ConnectionInput): Promise<TestConnec
     }
   }
 
+  if (input.type === 'postgres') {
+    const password = storedPassword
+    if (!password) {
+      return { ok: false, message: '请先填写密码' }
+    }
+
+    try {
+      await testPostgresConnection({
+        host: input.host.trim(),
+        port: input.port,
+        username: input.username.trim(),
+        password,
+        database: input.database.trim()
+      })
+      return { ok: true, message: '连接成功', latencyMs: Date.now() - started }
+    } catch (error) {
+      return {
+        ok: false,
+        message: toPostgresFriendlyMessage(error),
+        latencyMs: Date.now() - started
+      }
+    }
+  }
+
   const password = storedPassword
   if (!password) {
     return { ok: false, message: '请先填写密码' }
@@ -173,6 +301,24 @@ export async function testConnection(input: ConnectionInput): Promise<TestConnec
   } catch (error) {
     return { ok: false, message: toFriendlyMessage(error), latencyMs: Date.now() - started }
   }
+}
+
+/** 选择 SQLite 数据库文件：只返回绝对路径，不读取文件内容。 */
+export async function pickSqliteFile(): Promise<string | null> {
+  const options = {
+    title: '选择 SQLite 数据库文件',
+    properties: ['openFile' as const],
+    filters: [
+      { name: 'SQLite 数据库', extensions: ['db', 'sqlite', 'sqlite3'] },
+      { name: '所有文件', extensions: ['*'] }
+    ]
+  }
+  const focused = BrowserWindow.getFocusedWindow()
+  const picked = focused
+    ? await dialog.showOpenDialog(focused, options)
+    : await dialog.showOpenDialog(options)
+  if (picked.canceled || picked.filePaths.length === 0) return null
+  return picked.filePaths[0]
 }
 
 /** 导出连接配置：仅名称、地址、环境与分组，不含任何凭据。 */
@@ -197,6 +343,20 @@ export async function exportConnections(): Promise<ConnectionExportResult> {
 
   await writeFile(picked.filePath, JSON.stringify(payload, null, 2), 'utf8')
   return { saved: true, path: picked.filePath, count: items.length }
+}
+
+/** 去重键：SQLite 没有主机端口，按文件路径区分同名的不同数据库。 */
+function dedupeKey(item: {
+  type: ConnectionType
+  name: string
+  host: string
+  port: number
+  filePath?: string
+  mongoUri?: string
+}): string {
+  if (item.type === 'sqlite') return `sqlite|${item.name}|${item.filePath ?? ''}`
+  if (item.type === 'mongodb') return `mongodb|${item.name}|${item.mongoUri ?? ''}`
+  return `${item.type}|${item.name}|${item.host}|${item.port}`
 }
 
 /** 导入连接配置：逐条校验，按 type+name+host+port 去重；不导入任何凭据。 */
@@ -224,14 +384,14 @@ export async function importConnections(): Promise<ConnectionImportResult> {
   if (items.length === 0) return { imported: 0, skipped }
 
   const existing = await readConnections()
-  const keys = new Set(existing.map((item) => `${item.type}|${item.name}|${item.host}|${item.port}`))
+  const keys = new Set(existing.map(dedupeKey))
   const now = new Date().toISOString()
   const next = [...existing]
   let imported = 0
   let duplicated = 0
 
   for (const item of items) {
-    const key = `${item.type}|${item.name}|${item.host}|${item.port}`
+    const key = dedupeKey(item)
     if (keys.has(key)) {
       duplicated += 1
       continue

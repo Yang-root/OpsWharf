@@ -2,11 +2,24 @@ import { create } from 'zustand'
 import type {
   AiApprovalRequest,
   AiEvent,
+  AiExpertRole,
+  AiGovernancePolicy,
+  AiMemorySummary,
   AiMode,
   AiStatus,
+  AiUsageSummary,
   AiWorkspaceContext
 } from '@shared/api'
-import { extractSqlSuggestion } from '../lib/sql-suggestion'
+import { applyAiWorkspaceAction, type AiWorkspaceRef } from '../lib/ai-workspace'
+import { defaultChartSpec, isChartIntent } from '../lib/chart-data'
+import {
+  extractSqlSuggestion,
+  isExplainIntent,
+  isReadOnlySuggestion
+} from '../lib/sql-suggestion'
+import { useConnectionStore } from './connection.store'
+import { useUiStore } from './ui.store'
+import { useWorkspaceStore } from './workspace.store'
 
 export interface AiToolNote {
   id: string
@@ -14,15 +27,41 @@ export interface AiToolNote {
   status: string
 }
 
+/** Copilot 只读建议自动执行后的结果摘要。 */
+export interface AiAutoRun {
+  tabTitle: string
+  rowCount: number | null
+  durationMs: number | null
+  error: string | null
+  /** 已自动切换为图表视图 */
+  chart?: boolean
+  /** 正在写入工作区并执行 */
+  running?: boolean
+}
+
 export interface AiMessage {
+  interrupted?: boolean
   id: string
   role: 'user' | 'assistant'
   text: string
   thought: string
+  /** 消息创建时间；旧持久化数据可能为空 */
+  at?: string
   tools: AiToolNote[]
   /** Copilot 发起时的目标连接，用于校验应用目标 */
   connectionId?: string
   suggestion: { sql: string } | null
+  /** 只读建议已自动写入并执行 */
+  autoRan?: AiAutoRun
+  /** Agent 工具结果落到的工区 Tab */
+  workspaces?: AiWorkspaceRef[]
+}
+
+interface AutoRunDraft {
+  messageId: string
+  connectionId: string
+  sql: string
+  chart: boolean
 }
 
 export interface AiSendOptions {
@@ -44,6 +83,16 @@ function emptyStreaming(): Record<AiMode, boolean> {
 }
 
 const HISTORY_KEY = 'ops.ai.history.v1'
+const ROLE_KEY = 'ops-ai-role'
+
+function readStoredRole(): AiExpertRole {
+  try {
+    const value = window.localStorage.getItem(ROLE_KEY)
+    return value === 'dba' || value === 'host' || value === 'inspection' ? value : 'general'
+  } catch {
+    return 'general'
+  }
+}
 const MAX_HISTORY_MESSAGES = 60
 const MAX_MESSAGE_CHARS = 20000
 
@@ -90,6 +139,7 @@ function normalizeList(value: unknown): AiMessage[] | null {
       role: item.role,
       text: typeof item.text === 'string' ? item.text : '',
       thought: typeof item.thought === 'string' ? item.thought : '',
+      at: typeof item.at === 'string' ? item.at : undefined,
       tools: Array.isArray(item.tools)
         ? item.tools.filter(
             (tool): tool is AiToolNote =>
@@ -100,6 +150,7 @@ function normalizeList(value: unknown): AiMessage[] | null {
           )
         : [],
       connectionId: typeof item.connectionId === 'string' ? item.connectionId : undefined,
+      interrupted: item.interrupted === true,
       suggestion: null
     })
   }
@@ -135,6 +186,7 @@ function assistantMessage(connectionId?: string): AiMessage {
     role: 'assistant',
     text: '',
     thought: '',
+    at: new Date().toISOString(),
     tools: [],
     connectionId,
     suggestion: null
@@ -145,6 +197,9 @@ let subscribed = false
 
 interface AiState {
   status: AiStatus | null
+  /** 仅在内存中保留草稿，收起面板后仍可继续编辑，不写入会话历史。 */
+  drafts: Record<AiMode, string>
+  setDraft: (mode: AiMode, text: string) => void
   sessions: Record<AiMode, string | null>
   messages: Record<AiMode, AiMessage[]>
   streaming: Record<AiMode, boolean>
@@ -153,19 +208,32 @@ interface AiState {
   approval: AiApprovalRequest | null
   starting: boolean
   error: string | null
+  usage: AiUsageSummary | null
+  policy: AiGovernancePolicy | null
+  memory: AiMemorySummary | null
+  governanceLoading: boolean
+  governanceError: string | null
+  /** Agent 专家角色；仅追加提示词 */
+  role: AiExpertRole
+  setRole: (role: AiExpertRole) => void
   init: () => Promise<void>
   refresh: () => Promise<void>
   setApiKey: (apiKey: string) => Promise<void>
   start: () => Promise<void>
   send: (mode: AiMode, text: string, options?: AiSendOptions) => Promise<void>
-  respondApproval: (optionId: string | null) => Promise<void>
+  respondApproval: (optionId: string | null, confirmedProd?: boolean) => Promise<void>
   cancel: (mode: AiMode) => Promise<void>
   dismissSuggestion: (mode: AiMode, messageId: string) => void
+  loadGovernance: () => Promise<void>
+  setPolicy: (input: AiGovernancePolicy) => Promise<void>
+  clearMemory: () => Promise<void>
   handleEvent: (event: AiEvent) => void
 }
 
 export const useAiStore = create<AiState>((set, get) => ({
   status: null,
+  drafts: { copilot: '', agent: '' },
+  setDraft: (mode, text) => set((state) => ({ drafts: { ...state.drafts, [mode]: text } })),
   sessions: { copilot: null, agent: null },
   messages: emptyMessages(),
   streaming: emptyStreaming(),
@@ -173,6 +241,21 @@ export const useAiStore = create<AiState>((set, get) => ({
   approval: null,
   starting: false,
   error: null,
+  usage: null,
+  policy: null,
+  memory: null,
+  governanceLoading: false,
+  governanceError: null,
+  role: readStoredRole(),
+
+  setRole: (role) => {
+    set({ role })
+    try {
+      window.localStorage.setItem(ROLE_KEY, role)
+    } catch {
+      // 本地存储不可用时仅本次会话生效
+    }
+  },
 
   init: async () => {
     if (!subscribed) {
@@ -185,6 +268,11 @@ export const useAiStore = create<AiState>((set, get) => ({
       if (saved) set({ messages: saved })
     }
     await get().refresh()
+    try {
+      set({ usage: await window.api.ai.usage() })
+    } catch {
+      // 用量读取失败不影响对话
+    }
     const status = get().status
     if (status?.configured && status.state !== 'ready') {
       await get().start()
@@ -200,20 +288,20 @@ export const useAiStore = create<AiState>((set, get) => ({
   },
 
   setApiKey: async (apiKey) => {
-    clearHistory()
     set({
       error: null,
       starting: true,
-      messages: emptyMessages(),
       streaming: emptyStreaming(),
       cancelled: { copilot: false, agent: false },
       approval: null
     })
     try {
       const status = await window.api.ai.setApiKey({ apiKey })
+      clearHistory()
       // setApiKey 内部会停止旧引擎；先复位 starting，否则 start() 会被防重入拦截
       set({
         status,
+        messages: emptyMessages(),
         sessions: { copilot: null, agent: null },
         starting: false
       })
@@ -260,6 +348,7 @@ export const useAiStore = create<AiState>((set, get) => ({
         role: 'user',
         text: content,
         thought: '',
+        at: new Date().toISOString(),
         tools: [],
         suggestion: null
       })
@@ -281,7 +370,8 @@ export const useAiStore = create<AiState>((set, get) => ({
         await window.api.ai.prompt({
           sessionId,
           text: content,
-          scopeConnectionIds: options?.scopeConnectionIds
+          scopeConnectionIds: options?.scopeConnectionIds,
+          role: get().role
         })
       }
     } catch (error) {
@@ -292,26 +382,37 @@ export const useAiStore = create<AiState>((set, get) => ({
     }
   },
 
-  respondApproval: async (optionId) => {
+  respondApproval: async (optionId, confirmedProd) => {
     const approval = get().approval
     if (!approval) return
+    try {
+      await window.api.ai.approval({
+        id: approval.id,
+        optionId,
+        ...(confirmedProd ? { confirmedProd: true } : {})
+      })
+    } catch (error) {
+      const message = toMessage(error)
+      // 超时后引擎已清理请求：清空卡片且不误报；生产确认失败时保留卡片供重新确认
+      if (message.includes('不存在或已过期')) {
+        if (approvalTimer) clearTimeout(approvalTimer)
+        approvalTimer = null
+        set({ approval: null })
+        return
+      }
+      set({ error: message })
+      return
+    }
     if (approvalTimer) clearTimeout(approvalTimer)
     approvalTimer = null
     set({ approval: null })
-    try {
-      await window.api.ai.approval({ id: approval.id, optionId })
-    } catch (error) {
-      const message = toMessage(error)
-      // 超时后引擎已清理请求，避免误报
-      if (!message.includes('不存在或已过期')) set({ error: message })
-    }
   },
 
   cancel: async (mode) => {
     const sessionId = get().sessions[mode]
     if (!sessionId) return
     if (get().approval) await get().respondApproval(null)
-    set((state) => ({ cancelled: { ...state.cancelled, [mode]: true } }))
+    set((state) => ({ cancelled: { ...state.cancelled, [mode]: true }, messages: { ...state.messages, [mode]: state.messages[mode].map((message, index, items) => index === items.length - 1 && message.role === 'assistant' ? { ...message, interrupted: true } : message) } }))
     try {
       await window.api.ai.cancel({ sessionId })
     } finally {
@@ -331,12 +432,53 @@ export const useAiStore = create<AiState>((set, get) => ({
     schedulePersist(get().messages)
   },
 
+  loadGovernance: async () => {
+    set({ governanceLoading: true, governanceError: null })
+    try {
+      const [policy, memory] = await Promise.all([
+        window.api.ai.policy(),
+        window.api.ai.memory()
+      ])
+      set({ policy, memory, governanceLoading: false })
+    } catch (error) {
+      set({ governanceError: toMessage(error), governanceLoading: false })
+    }
+  },
+
+  setPolicy: async (input) => {
+    set({ governanceLoading: true, governanceError: null })
+    try {
+      const policy = await window.api.ai.setPolicy(input)
+      set({ policy, governanceLoading: false })
+    } catch (error) {
+      set({ governanceError: toMessage(error), governanceLoading: false })
+      // 失败时重新读取，避免界面停留在未生效的状态
+      await get().loadGovernance()
+    }
+  },
+
+  clearMemory: async () => {
+    set({ governanceLoading: true, governanceError: null })
+    try {
+      await window.api.ai.clearMemory()
+      const memory = await window.api.ai.memory()
+      set({ memory, governanceLoading: false })
+    } catch (error) {
+      set({ governanceError: toMessage(error), governanceLoading: false })
+    }
+  },
+
   handleEvent: (event) => {
     if (event.type === 'status') {
       set({ status: event.status })
       if (event.status.state === 'error') {
         set({ error: event.status.error, approval: null })
       }
+      return
+    }
+
+    if (event.type === 'usage') {
+      set({ usage: event.usage })
       return
     }
 
@@ -356,6 +498,8 @@ export const useAiStore = create<AiState>((set, get) => ({
     if (event.type === 'done') {
       if (approvalTimer) clearTimeout(approvalTimer)
       approvalTimer = null
+      const pending: { draft: AutoRunDraft | null } = { draft: null }
+
       set((state) => {
         const streaming = { ...state.streaming, [event.mode]: false }
         const cancelled = { ...state.cancelled, [event.mode]: false }
@@ -366,7 +510,33 @@ export const useAiStore = create<AiState>((set, get) => ({
           if (last && last.role === 'assistant' && !last.suggestion) {
             const suggestion = extractSqlSuggestion(last.text)
             if (suggestion) {
-              messages[messages.length - 1] = { ...last, suggestion }
+              const userText =
+                [...messages].reverse().find((message) => message.role === 'user')?.text ?? ''
+              const canAutoRun =
+                Boolean(last.connectionId) &&
+                isReadOnlySuggestion(suggestion.sql) &&
+                !isExplainIntent(userText)
+              if (canAutoRun && last.connectionId) {
+                pending.draft = {
+                  messageId: last.id,
+                  connectionId: last.connectionId,
+                  sql: suggestion.sql,
+                  chart: isChartIntent(userText)
+                }
+                messages[messages.length - 1] = {
+                  ...last,
+                  suggestion: null,
+                  autoRan: {
+                    tabTitle: '',
+                    rowCount: null,
+                    durationMs: null,
+                    error: null,
+                    running: true
+                  }
+                }
+              } else {
+                messages[messages.length - 1] = { ...last, suggestion }
+              }
             }
           }
         }
@@ -379,6 +549,104 @@ export const useAiStore = create<AiState>((set, get) => ({
         }
       })
       schedulePersist(get().messages)
+
+      const draft = pending.draft
+      if (draft) {
+        void (async () => {
+          const fallbackSuggestion = (): void => {
+            set((state) => ({
+              messages: {
+                ...state.messages,
+                copilot: state.messages.copilot.map((message) =>
+                  message.id === draft.messageId
+                    ? { ...message, autoRan: undefined, suggestion: { sql: draft.sql } }
+                    : message
+                )
+              }
+            }))
+            schedulePersist(get().messages)
+          }
+
+          try {
+            const connections = useConnectionStore.getState()
+            if (!connections.loaded) await connections.load()
+            const connection = useConnectionStore
+              .getState()
+              .items.find((item) => item.id === draft.connectionId)
+            if (!connection || (connection.type !== 'mysql' && connection.type !== 'postgres')) {
+              fallbackSuggestion()
+              return
+            }
+
+            useUiStore.getState().setView('workbench')
+            const workspace = useWorkspaceStore.getState()
+            workspace.openSqlTab(connection)
+            const tab = useWorkspaceStore
+              .getState()
+              .tabs.find((item) => item.kind === 'sql' && item.connectionId === connection.id)
+            if (!tab) {
+              fallbackSuggestion()
+              return
+            }
+
+            workspace.updateSql(tab.id, draft.sql)
+            await useWorkspaceStore.getState().run(tab.id)
+            const updated = useWorkspaceStore.getState().tabs.find((item) => item.id === tab.id)
+            if (!updated || updated.kind !== 'sql') {
+              fallbackSuggestion()
+              return
+            }
+
+            const autoRan: AiAutoRun = {
+              tabTitle: updated.title,
+              rowCount: updated.result?.rows.length ?? null,
+              durationMs: updated.result?.durationMs ?? null,
+              error:
+                updated.error ??
+                (updated.pendingWrite ? '该语句需要写操作确认，请在 SQL 工作区处理' : null),
+              chart: false
+            }
+            if (draft.chart && updated.result) {
+              useWorkspaceStore.getState().setChartSpec(tab.id, defaultChartSpec(updated.result))
+              autoRan.chart = true
+            }
+            set((state) => ({
+              messages: {
+                ...state.messages,
+                copilot: state.messages.copilot.map((message) =>
+                  message.id === draft.messageId
+                    ? { ...message, autoRan, suggestion: null }
+                    : message
+                )
+              }
+            }))
+            schedulePersist(get().messages)
+          } catch {
+            fallbackSuggestion()
+          }
+        })()
+      }
+      return
+    }
+
+    if (event.type === 'workspace') {
+      void applyAiWorkspaceAction(event.action).then((ref) => {
+        if (!ref) return
+        set((state) => {
+          const messages = [...state.messages[event.mode]]
+          let last = messages[messages.length - 1]
+          if (!last || last.role !== 'assistant') {
+            last = assistantMessage()
+            messages.push(last)
+          }
+          messages[messages.length - 1] = {
+            ...last,
+            workspaces: [...(last.workspaces ?? []), ref]
+          }
+          return { messages: { ...state.messages, [event.mode]: messages } }
+        })
+        schedulePersist(get().messages)
+      })
       return
     }
 

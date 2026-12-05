@@ -11,17 +11,61 @@ export interface DiffLine {
   text: string
 }
 
-const SQL_BLOCK = /```sql\s*\r?\n([\s\S]*?)```/gi
+const SQL_BLOCK_SOURCE = '```sql\\s*\\r?\\n([\\s\\S]*?)```'
+
+/** 取最后一个 ```sql 代码块（每次新建正则，避免全局 lastIndex 串扰）。 */
+function findLastSqlBlock(text: string): RegExpExecArray | null {
+  const regex = new RegExp(SQL_BLOCK_SOURCE, 'gi')
+  let match: RegExpExecArray | null
+  let last: RegExpExecArray | null = null
+  while ((match = regex.exec(text)) !== null) {
+    if (match[1].trim()) last = match
+  }
+  return last
+}
 
 /** 取最后一个 ```sql 代码块；没有则返回 null。 */
 export function extractSqlSuggestion(text: string): SqlSuggestion | null {
-  let match: RegExpExecArray | null
-  let last: string | null = null
-  while ((match = SQL_BLOCK.exec(text)) !== null) {
-    const code = match[1].trim()
-    if (code) last = code
+  const match = findLastSqlBlock(text)
+  return match ? { sql: match[1].trim() } : null
+}
+
+/** 从展示文本中移除最后一个 SQL 代码块，避免聊天里重复展示已执行 SQL。 */
+export function stripSqlSuggestion(text: string): string {
+  const match = findLastSqlBlock(text)
+  if (!match || match.index === undefined) return text.trim()
+  const before = text.slice(0, match.index)
+  const after = text.slice(match.index + match[0].length)
+  return `${before}${after}`.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+function stripLeadingComments(sql: string): string {
+  let result = sql.trim()
+  for (;;) {
+    if (result.startsWith('--') || result.startsWith('#')) {
+      const lineEnd = result.indexOf('\n')
+      result = lineEnd === -1 ? '' : result.slice(lineEnd + 1).trim()
+    } else if (result.startsWith('/*')) {
+      const blockEnd = result.indexOf('*/')
+      result = blockEnd === -1 ? '' : result.slice(blockEnd + 2).trim()
+    } else {
+      return result
+    }
   }
-  return last ? { sql: last } : null
+}
+
+/** 仅允许单条只读查询；写语句、多语句与导出/加锁语句一律返回 false。 */
+export function isReadOnlySuggestion(sql: string): boolean {
+  const statement = stripLeadingComments(sql).replace(/;+\s*$/, '').trim()
+  if (!statement || statement.includes(';')) return false
+  if (/\binto\s+(outfile|dumpfile)\b/i.test(statement)) return false
+  if (/\bfor\s+update\b/i.test(statement)) return false
+  return /^(select|show|explain|desc|describe|with)\b/i.test(statement)
+}
+
+/** 用户明确要求解释/优化 SQL 时，不自动执行模型给出的改写。 */
+export function isExplainIntent(text: string): boolean {
+  return /(解释|讲解|优化|改写|重写|评审|explain|optimize|rewrite|review)/i.test(text)
 }
 
 /** 行级 LCS diff；超过 300 行时退化为整体删除/新增，避免计算与渲染失控。 */

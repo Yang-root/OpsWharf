@@ -17,6 +17,10 @@ export interface RedisTarget {
   password: string
 }
 
+export type RedisInfoSection = 'memory' | 'keyspace' | 'replication'
+
+const INFO_SECTIONS = new Set<RedisInfoSection>(['memory', 'keyspace', 'replication'])
+
 const CONNECT_TIMEOUT = 8_000
 const COMMAND_TIMEOUT = 10_000
 export const SCAN_PAGE_SIZE = 200
@@ -74,8 +78,7 @@ function parseKeyspace(info: string): { index: number; keys: number }[] {
   return result
 }
 
-export async function getRedisOverview(target: RedisTarget): Promise<RedisOverview> {
-  return withClient(target, 0, async (client) => {
+export async function getRedisOverview(target: RedisTarget): Promise<RedisOverview> {  return withClient(target, 0, async (client) => {
     const serverInfo = await client.info('server')
     const version = /redis_version:([^\r\n]+)/.exec(serverInfo)?.[1]?.trim() ?? 'unknown'
 
@@ -97,6 +100,19 @@ export async function getRedisOverview(target: RedisTarget): Promise<RedisOvervi
     }
 
     return { version, totalDatabases, databases }
+  })
+}
+
+/** 巡检专用：只允许固定 INFO 分区，不开放给命令控制台。 */
+export async function readRedisInfoSection(
+  target: RedisTarget,
+  section: RedisInfoSection
+): Promise<string> {
+  if (!INFO_SECTIONS.has(section)) throw new Error('不支持的 Redis INFO 分区')
+
+  return withClient(target, 0, async (client) => {
+    const info = await client.info(section)
+    return typeof info === 'string' ? info : ''
   })
 }
 

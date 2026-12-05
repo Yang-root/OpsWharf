@@ -3,9 +3,11 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { profilePatchFile } from './profile-patch'
 
-/** Profile 中需要随应用版本同步的文件。 */
-const PROFILE_FILES = ['package.json', 'cordis.patch.yml'] as const
+/** Profile 中需要随应用版本同步的文件；patch 按子代理开关选择。 */
+const PROFILE_PACKAGE = 'package.json'
+const PROFILE_PATCH_TARGET = 'cordis.patch.yml'
 const PROFILE_MARKER = '.profile.sha256'
 
 /** ACP bundle 默认模型；变更需同步 spec 与界面文案。 */
@@ -34,20 +36,21 @@ function bundledProfileDir(): string {
   return join(app.getAppPath(), 'resources', 'dsh', 'profiles', 'ops')
 }
 
-async function profileHash(dir: string): Promise<string> {
+async function profileHash(dir: string, subagentEnabled: boolean): Promise<string> {
   const hash = createHash('sha256')
-  for (const file of PROFILE_FILES) {
-    hash.update(file)
-    hash.update(await readFile(join(dir, file)))
-  }
+  hash.update(PROFILE_PACKAGE)
+  hash.update(await readFile(join(dir, PROFILE_PACKAGE)))
+  hash.update(PROFILE_PATCH_TARGET)
+  hash.update(await readFile(join(dir, profilePatchFile(subagentEnabled))))
   return hash.digest('hex')
 }
 
 /**
  * 将随包 profile 同步到 userData。
  * 只覆盖 profile 清单与补丁文件，绝不动 sessions/credentials 等其他内容。
+ * subagentEnabled 为实验开关：切换后目标 patch 与哈希变化，需要重启引擎生效。
  */
-export async function ensureOpsProfile(): Promise<string> {
+export async function ensureOpsProfile(subagentEnabled = false): Promise<string> {
   const source = bundledProfileDir()
   if (!existsSync(join(source, 'package.json'))) {
     throw new Error(`DSH profile 资源缺失：${source}`)
@@ -56,14 +59,16 @@ export async function ensureOpsProfile(): Promise<string> {
   const target = opsProfileDir()
   await mkdir(target, { recursive: true })
 
-  const sourceHash = await profileHash(source)
+  const sourceHash = await profileHash(source, subagentEnabled)
   const markerPath = join(target, PROFILE_MARKER)
   const currentHash = existsSync(markerPath) ? (await readFile(markerPath, 'utf8')).trim() : ''
 
   if (currentHash !== sourceHash) {
-    for (const file of PROFILE_FILES) {
-      await writeFile(join(target, file), await readFile(join(source, file)))
-    }
+    await writeFile(join(target, PROFILE_PACKAGE), await readFile(join(source, PROFILE_PACKAGE)))
+    await writeFile(
+      join(target, PROFILE_PATCH_TARGET),
+      await readFile(join(source, profilePatchFile(subagentEnabled)))
+    )
     await writeFile(markerPath, sourceHash, 'utf8')
   }
 

@@ -11,6 +11,10 @@ export interface StoredConnection {
   port: number
   username: string
   database: string
+  /** SQLite 数据库文件绝对路径；其他类型为空 */
+  filePath?: string
+  /** MongoDB 连接串（不含密码）；其他类型为空 */
+  mongoUri?: string
   env: Environment
   /** 自定义分组；为空时按 env 归组 */
   group?: string

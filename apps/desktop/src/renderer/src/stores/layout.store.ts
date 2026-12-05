@@ -1,11 +1,12 @@
 import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
 
 export type AiMode = 'copilot' | 'agent'
 
-const SIDEBAR_MIN = 220
-const SIDEBAR_MAX = 420
-const AI_MIN = 300
-const AI_MAX = 520
+const SIDEBAR_MIN = 240
+const SIDEBAR_MAX = 360
+const AI_MIN = 320
+const AI_MAX = 560
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
@@ -19,16 +20,27 @@ interface LayoutState {
   setSidebarWidth: (width: number) => void
   setAiWidth: (width: number) => void
   toggleAi: () => void
+  setAiCollapsed: (collapsed: boolean) => void
   setAiMode: (mode: AiMode) => void
+  resetLayout: () => void
 }
 
-export const useLayoutStore = create<LayoutState>((set) => ({
-  sidebarWidth: 260,
-  aiWidth: 340,
-  aiCollapsed: false,
+export const useLayoutStore = create<LayoutState>()(persist((set) => ({
+  sidebarWidth: 268,
+  aiWidth: 420,
+  aiCollapsed: true,
   aiMode: 'copilot',
   setSidebarWidth: (width) => set({ sidebarWidth: clamp(width, SIDEBAR_MIN, SIDEBAR_MAX) }),
   setAiWidth: (width) => set({ aiWidth: clamp(width, AI_MIN, AI_MAX) }),
   toggleAi: () => set((state) => ({ aiCollapsed: !state.aiCollapsed })),
-  setAiMode: (mode) => set({ aiMode: mode })
+  setAiCollapsed: (collapsed) => set({ aiCollapsed: collapsed }),
+  setAiMode: (mode) => set({ aiMode: mode }),
+  resetLayout: () => set({ sidebarWidth: 268, aiWidth: 420, aiCollapsed: true })
+}), {
+  name: 'ops.layout.v1',
+  partialize: (state) => ({ sidebarWidth: state.sidebarWidth, aiWidth: state.aiWidth, aiCollapsed: state.aiCollapsed }),
+  merge: (persisted, current) => {
+    const saved = persisted && typeof persisted === 'object' ? persisted as Partial<LayoutState> : {}
+    return { ...current, sidebarWidth: Number.isFinite(saved.sidebarWidth) ? clamp(saved.sidebarWidth!, SIDEBAR_MIN, SIDEBAR_MAX) : 268, aiWidth: Number.isFinite(saved.aiWidth) ? clamp(saved.aiWidth!, AI_MIN, AI_MAX) : 420, aiCollapsed: typeof saved.aiCollapsed === 'boolean' ? saved.aiCollapsed : true }
+  }
 }))

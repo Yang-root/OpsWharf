@@ -63,10 +63,10 @@ function MetricCard({
   color: string
 }) {
   return (
-    <div className="rounded border border-line bg-canvas px-2 py-1.5">
-      <div className="flex items-baseline justify-between">
-        <span className="text-[10px] text-muted">{label}</span>
-        <span className="font-mono text-[11px] text-ink">{value}</span>
+    <div className="rounded-lg border border-line bg-panel-soft/50 px-2.5 py-1.5">
+      <div className="flex items-baseline justify-between gap-1">
+        <span className="text-[12px] text-muted">{label}</span>
+        <span className="truncate font-mono text-[12px] text-ink">{value}</span>
       </div>
       <Sparkline values={values} color={color} />
     </div>
@@ -120,26 +120,23 @@ export function SshMonitor({ sessionId, active }: { sessionId: string; active: b
   return (
     <div className="h-[150px] shrink-0 border-t border-line bg-panel px-3 py-2">
       <div className="mb-1.5 flex items-center justify-between">
-        <span className="text-[10px] font-medium tracking-wide text-muted">主机监控</span>
-        <span className="text-[10px] text-muted">
+        <span className="text-[12px] font-medium tracking-wide text-muted">主机监控</span>
+        <span className="text-[12px] text-muted">
           {samples.length > 0 ? `${samples.length} 个采样点 · 每 5 秒` : '暂无采样'}
         </span>
       </div>
       <div className="grid grid-cols-4 gap-2">
         <MetricCard
           label="负载"
-          value={latest?.load1 === null || latest?.load1 === undefined ? '—' : latest.load1.toFixed(2)}
+          value={
+            latest?.load1 === null || latest?.load1 === undefined ? '—' : latest.load1.toFixed(2)
+          }
           values={samples.map((sample) => sample.load1)}
-          color="text-brand"
+          color="spark-brand"
         />
-        <MetricCard
-          label="内存"
-          value={formatPercent(latestMemory)}
-          values={memory}
-          color="text-warn"
-        />
-        <MetricCard label="磁盘" value={formatPercent(latestDisk)} values={disk} color="text-danger" />
-        <MetricCard label="网络" value={formatRate(latestNet)} values={net} color="text-[#6aa9ff]" />
+        <MetricCard label="内存" value={formatPercent(latestMemory)} values={memory} color="spark-warn" />
+        <MetricCard label="磁盘" value={formatPercent(latestDisk)} values={disk} color="spark-danger" />
+        <MetricCard label="网络" value={formatRate(latestNet)} values={net} color="spark-info" />
       </div>
     </div>
   )
