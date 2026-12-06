@@ -56,6 +56,7 @@ import {
 import { DSH_MODEL, buildLaunchConfig, ensureOpsProfile, resolveDshVersion } from './profile'
 import { composeRolePrompt } from './roles'
 import { normalizeScope } from './scope'
+import { planModelAlignment } from './session-model'
 import { readPersistedSessions, writePersistedSessions } from './session-store'
 import { AiUsageTracker } from './usage.model'
 
@@ -460,7 +461,7 @@ class AiEngine {
     return session.sessionId
   }
 
-  /** 恢复失败时返回 null，由调用方新建会话。 */
+  /** 恢复失败或无法对齐模型时返回 null，由调用方新建会话。 */
   private async resumeSession(
     client: AcpClient,
     sessionId: string,
@@ -468,9 +469,29 @@ class AiEngine {
     mcpServers: Array<Record<string, unknown>>
   ): Promise<string | null> {
     try {
-      await client.request('session/resume', { sessionId, cwd, mcpServers }, 60_000)
+      const resumed = await client.request<{ configOptions?: unknown }>(
+        'session/resume',
+        { sessionId, cwd, mcpServers },
+        60_000
+      )
+      // 会话会记住创建时的模型；resume 不会应用 profile 的新模型。
+      // 不对齐会导致 initialize 声明支持图像，而会话内请求仍走旧模型。
+      const alignment = planModelAlignment(resumed?.configOptions)
+      if (!alignment) {
+        console.warn('AI 会话缺少模型配置选项，改为新建会话')
+        return null
+      }
+      if (alignment.current !== alignment.desired) {
+        await client.request(
+          'session/set_config_option',
+          { sessionId, configId: 'model', value: alignment.desired },
+          30_000
+        )
+        console.info(`AI 会话模型已切换：${alignment.current} → ${alignment.desired}`)
+      }
       return sessionId
-    } catch {
+    } catch (error) {
+      console.warn('AI 会话恢复失败，改为新建会话', error instanceof Error ? error.message : error)
       return null
     }
   }

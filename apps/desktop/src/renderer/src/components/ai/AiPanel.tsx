@@ -6,6 +6,8 @@ import {
   Download,
   History,
   KeyRound,
+  Loader2,
+  Paperclip,
   Send,
   ShieldCheck,
   Sparkles,
@@ -20,7 +22,7 @@ import { AiAuditDialog } from './AiAuditDialog'
 import { AiGovernancePopover } from './AiGovernancePopover'
 import { AiMessageItem } from './AiMessage'
 import { ExpertRoleSelect } from './ExpertRoleSelect'
-import { AttachmentBar } from './AttachmentBar'
+import { useAttachmentDraft } from './AttachmentDraft'
 import type { AttachmentMeta } from '@shared/api'
 
 const MODES: { id: AiMode; label: string }[] = [
@@ -54,6 +56,45 @@ const ENV_LABEL: Record<Environment, string> = {
   prod: '生产',
   test: '测试',
   local: '本地'
+}
+
+const RING_RADIUS = 6
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
+
+/** 上下文占用圆环；percent 为 null 时只画底环。 */
+function ContextRing({ percent }: { percent: number | null }) {
+  const filled = percent === null ? 0 : Math.min(100, Math.max(0, percent))
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      className="shrink-0 -rotate-90"
+      aria-hidden="true"
+    >
+      <circle
+        cx="8"
+        cy="8"
+        r={RING_RADIUS}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        className="opacity-20"
+      />
+      {filled > 0 ? (
+        <circle
+          cx="8"
+          cy="8"
+          r={RING_RADIUS}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeDasharray={`${(filled / 100) * RING_CIRCUMFERENCE} ${RING_CIRCUMFERENCE}`}
+        />
+      ) : null}
+    </svg>
+  )
 }
 
 interface AiPanelProps {
@@ -111,8 +152,20 @@ export function AiPanel({ onClose }: AiPanelProps) {
 
   const modeUsage = usage?.[aiMode] ?? null
   const contextPercent = modeUsage?.percent ?? null
+  const usageDetail =
+    modeUsage?.used != null && modeUsage?.size != null
+      ? `已用 ${modeUsage.used} / ${modeUsage.size} tokens`
+      : null
   const configured = status?.configured === true
   const ready = status?.state === 'ready'
+
+  // 输入框内的附件草稿：回形针按钮、拖拽、粘贴共用同一套导入逻辑
+  const attachmentDraft = useAttachmentDraft({
+    items: attachments,
+    onChange: setAttachments,
+    disabled: !ready || streaming,
+    imageInput: status?.imageInput === true
+  })
 
   function scrollToLatest(): void {
     followingRef.current = true
@@ -353,7 +406,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     <span className="chip">
                       {aiMode === 'copilot'
                         ? activeSqlTab
-                          ? `上下文：${activeSqlTab.title}`
+                          ? `工作区：${activeSqlTab.title}`
                           : '未关联 SQL 工作区'
                         : activeTab
                           ? `作用域：${activeTab.title}`
@@ -490,13 +543,17 @@ export function AiPanel({ onClose }: AiPanelProps) {
           ) : null}
 
           <div className="shrink-0 border-t border-line p-2.5">
-            <AttachmentBar
-              items={attachments}
-              onChange={setAttachments}
-              disabled={!ready || streaming}
-              imageInput={status?.imageInput === true}
-            />
-            <div className="rounded-xl border border-line bg-panel-soft/50 p-2 transition-colors focus-within:border-brand/50 focus-within:bg-panel">
+            <div
+              {...attachmentDraft.zoneProps}
+              className={`rounded-xl border bg-panel-soft/50 p-2 transition-colors focus-within:border-brand/50 focus-within:bg-panel ${
+                attachmentDraft.dragging ? 'border-brand bg-brand-soft/40' : 'border-line'
+              }`}
+            >
+              {attachmentDraft.hiddenInput}
+              {attachmentDraft.dragging ? (
+                <p className="mb-1 px-1 text-[12px] font-medium text-brand">松开以添加附件</p>
+              ) : null}
+              {attachmentDraft.chips}
               <textarea
                 ref={inputRef}
                 aria-label={aiMode === 'agent' ? '排查目标' : '查询需求'}
@@ -516,6 +573,20 @@ export function AiPanel({ onClose }: AiPanelProps) {
               />
               <div className="ai-composer-footer mt-1 flex flex-wrap items-end justify-between gap-2 px-1">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!ready || streaming || attachmentDraft.busy}
+                    onClick={attachmentDraft.openPicker}
+                    title="添加附件（也可以把文件拖进来或直接粘贴图片）"
+                    aria-label="添加附件"
+                    className={`icon-btn h-7 w-7 shrink-0 ${attachmentDraft.busy ? 'text-brand' : ''}`}
+                  >
+                    {attachmentDraft.busy ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Paperclip size={13} />
+                    )}
+                  </button>
                   {aiMode === 'agent' ? (
                     <ExpertRoleSelect value={role} onChange={setRole} />
                   ) : null}
@@ -525,22 +596,23 @@ export function AiPanel({ onClose }: AiPanelProps) {
                         ? `作用域：${activeTab.title}`
                         : '作用域：全部连接'
                       : activeSqlTab
-                        ? `上下文：${activeSqlTab.title}`
+                        ? `工作区：${activeSqlTab.title}`
                         : '未关联 SQL'}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <span
-                    className="chip px-1.5 py-0 text-[12px]"
+                    className="flex items-center gap-1 text-[12px] text-muted"
                     title={
-                      modeUsage?.used !== null &&
-                      modeUsage?.used !== undefined &&
-                      modeUsage.size !== null
-                        ? `已用 ${modeUsage.used} / ${modeUsage.size} tokens`
-                        : '暂无上下文用量'
+                      contextPercent === null
+                        ? '暂无上下文用量'
+                        : `上下文使用 ${contextPercent}%${usageDetail ? `（${usageDetail}）` : ''}`
                     }
                   >
-                    上下文 {contextPercent === null ? '—' : `${contextPercent}%`}
+                    <ContextRing percent={contextPercent} />
+                    {contextPercent === null ? null : (
+                      <span className="tabular-nums">{contextPercent}%</span>
+                    )}
                   </span>
                   <span className="flex items-center gap-1 text-[12px] text-muted">
                     {status?.state === 'ready'
@@ -589,7 +661,20 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 </div>
               </div>
             </div>
-            <p className="mt-1 px-1 text-[12px] text-muted">Enter 发送 · Shift + Enter 换行</p>
+            {attachments.some((item) => item.status === 'failed') ? (
+              <p role="alert" className="mt-1 px-1 text-[12px] leading-4 text-danger">
+                {attachments.find((item) => item.status === 'failed')?.error ??
+                  '有附件导入失败，请移除后再发送'}
+              </p>
+            ) : null}
+            {attachmentDraft.error ? (
+              <p role="alert" className="mt-1 px-1 text-[12px] leading-4 text-danger">
+                {attachmentDraft.error}
+              </p>
+            ) : null}
+            <p className="mt-1 px-1 text-[12px] text-muted">
+              Enter 发送 · Shift + Enter 换行 · 支持拖入或粘贴附件
+            </p>
           </div>
         </>
       )}

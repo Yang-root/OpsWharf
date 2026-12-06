@@ -10,6 +10,9 @@ const PROFILE_PACKAGE = 'package.json'
 const PROFILE_PATCH_TARGET = 'cordis.patch.yml'
 const PROFILE_MARKER = '.profile.sha256'
 
+/** Profile patch（- id: acp）里固定的 provider id，需与两份 patch 保持一致。 */
+export const DSH_PROVIDER = 'deepseek-official'
+
 /**
  * 实际使用的模型 id，必须存在于 dsh provider 的模型目录中。
  * 目录内：`deepseek-flash`（DeepSeek-V4.1-Flash，text+image）、`deepseek-v4-pro`（text）。

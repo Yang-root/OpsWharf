@@ -62,6 +62,16 @@
 - 自动退回只重发一次，重发失败按普通错误上报。
 - 能力缓存与真实模型可能不一致（运行期换模型）；已在首次失败时降级并提示。
 
+## 补充（2026-12-06）：旧会话模型未对齐导致图像被跳过的修复
+
+人工验收时发现：界面仍提示「当前模型未声明图像输入，已跳过 1 张图片」，而探针 `ok:true`。
+
+- 根因：ACP 会话记住**创建时**的模型选择（`deepseek-v4-flash`，目录外纯文本）；`session/resume` 不应用 profile 的新模型，而 `initialize` 的图像能力按当前 profile（`deepseek-flash`）计算。两者不一致 → 会话内图片被拒。会话记录请求头 `"model":"deepseek-v4-flash"` 可证。
+- 修复：`ai/session-model.ts` + `engine.resumeSession` —— resume 后从 `configOptions` 读 `id:'model'` 的 `currentValue`，与 `["deepseek-official","deepseek-flash"]` 不一致时调用 `session/set_config_option` 对齐；缺选项或失败则新建会话。
+- 实测（临时用例 + dsh 真子进程 + DSH_HOME 副本）：旧会话 `before = ["deepseek-official","deepseek-v4-flash"]` → `after = ["deepseek-official","deepseek-flash"]`。
+- 顺带修复 `cordis.subagent.patch.yml` 缺 `- id: acp` 模型覆盖与附件 persona 的漂移，`profile-patch.test.ts` 增加双 patch 回归断言。
+- 验证：typecheck / build 通过；60 文件 513 passed / 25 skipped。P1/P3/P4 待重启应用后重新人工验收。
+
 ## 结论
 
-自动验证与协议级实测均通过，无 P0/P1 缺陷。界面贴图与"真实触发自动退回"两项需人工验收。
+自动验证与协议级实测均通过，无 P0/P1 缺陷。界面贴图与"真实触发自动退回"两项需人工验收（重启应用后复验）。

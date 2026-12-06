@@ -138,6 +138,13 @@ export interface AttachmentMeta {
   createdAt: string
 }
 
+/** 图片附件的内嵌预览：data URL 供界面直接展示，不依赖系统图片关联 */
+export interface AttachmentPreview {
+  name: string
+  mime: string
+  dataUrl: string
+}
+
 /** 拖入 / 粘贴：渲染层把文件内容转 base64 交给主进程 */
 export interface AttachmentFileInput {
   name: string
@@ -1338,6 +1345,10 @@ export interface DesktopApi {
     pick: (input?: AttachmentPickInput) => Promise<AttachmentMeta[]>
     add: (input: { files: AttachmentFileInput[] }) => Promise<AttachmentMeta[]>
     remove: (id: string) => Promise<void>
+    /** 用系统默认程序打开附件原文件 */
+    open: (id: string) => Promise<void>
+    /** 读取图片附件为 data URL，用于界内预览 */
+    readImage: (id: string) => Promise<AttachmentPreview>
   }
   connections: {
     list: () => Promise<ConnectionSummary[]>

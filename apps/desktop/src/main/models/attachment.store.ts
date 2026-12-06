@@ -93,10 +93,15 @@ export async function readAttachment(id: string): Promise<StoredAttachment | nul
   }
 }
 
+/** 原始文件的绝对路径；调用方应先用 readAttachment 校验记录。 */
+export function originalFilePath(record: StoredAttachment): string {
+  return join(attachmentDir(record.id), record.fileName)
+}
+
 export async function readAttachmentBytes(record: StoredAttachment): Promise<Buffer | null> {
   if (!isValidAttachmentId(record.id)) return null
   try {
-    return await readFile(join(attachmentDir(record.id), record.fileName))
+    return await readFile(originalFilePath(record))
   } catch {
     return null
   }
