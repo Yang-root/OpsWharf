@@ -1,7 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
-import { BrowserWindow, dialog } from 'electron'
-import type { AttachmentFileInput, AttachmentMeta, AttachmentPickInput } from '../../shared/api'
+import { BrowserWindow, dialog, shell } from 'electron'
+import type {
+  AttachmentFileInput,
+  AttachmentMeta,
+  AttachmentPickInput,
+  AttachmentPreview
+} from '../../shared/api'
 import {
   MAX_FILE_BYTES,
   MAX_FILES_PER_PROMPT,
@@ -14,6 +19,7 @@ import { parseDocument } from '../connectors/document-parse'
 import { toPromptImage, type PromptImage } from '../ai/prompt-blocks'
 import {
   isValidAttachmentId,
+  originalFilePath,
   pruneOrphans,
   readAttachment,
   readAttachmentBytes,
@@ -185,6 +191,32 @@ export async function pickFiles(input?: AttachmentPickInput): Promise<Attachment
 export async function removeAttachment(id: string): Promise<void> {
   if (!isValidAttachmentId(id)) return
   await removeStoredAttachment(id)
+}
+
+/** 用系统默认程序打开附件原文件；记录缺失或打开失败时报错。 */
+export async function openAttachment(id: string): Promise<void> {
+  const record = await readAttachment(id)
+  if (!record) throw new Error('附件不存在或已被清理')
+  const error = await shell.openPath(originalFilePath(record))
+  if (error) throw new Error(`无法打开附件：${error}`)
+}
+
+/**
+ * 图片附件读出为 data URL 供界内预览。
+ * 不走系统默认程序：部分机器图片关联被第三方软件占用后点击无反应。
+ */
+export async function readAttachmentImage(id: string): Promise<AttachmentPreview> {
+  const record = await readAttachment(id)
+  if (!record) throw new Error('附件不存在或已被清理')
+  if (record.kind !== 'image') throw new Error('该附件不是图片，无法预览')
+  const bytes = await readAttachmentBytes(record)
+  if (!bytes) throw new Error('图片读取失败，请重新添加')
+  const image = toPromptImage(record.name, bytes)
+  return {
+    name: record.name,
+    mime: image.mimeType,
+    dataUrl: `data:${image.mimeType};base64,${image.data}`
+  }
 }
 
 export interface AttachmentBlock {
