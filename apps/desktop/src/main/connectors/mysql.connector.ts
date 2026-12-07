@@ -1,4 +1,6 @@
 import { createConnection } from 'mysql2/promise'
+import { isIP } from 'node:net'
+import { checkServerIdentity, type PeerCertificate } from 'node:tls'
 import type { SslOptions } from './tls-options'
 import type { QueryCell, QueryResult, SqlObjectColumn, SqlObjectTable } from '../../shared/api'
 
@@ -16,8 +18,25 @@ const CONNECT_TIMEOUT = 10_000
 const QUERY_TIMEOUT = 15_000
 export const ROW_LIMIT = 500
 
-function createClient(target: MysqlTarget) {
-  return createConnection({
+/**
+ * mysql2 仅对域名做主机名校验（IP 会被当成无 servername 直接跳过）。
+ * verify-full 连 IP 时用 Node 的 checkServerIdentity 补一次，确保证书包含该 IP。
+ */
+function assertIpIdentity(connection: unknown, host: string, ssl?: SslOptions): void {
+  if (!ssl?.verifyIdentity || isIP(host) === 0) return
+  const core = connection as {
+    connection?: { stream?: { getPeerCertificate?: (detailed?: boolean) => PeerCertificate } }
+  }
+  const cert = core.connection?.stream?.getPeerCertificate?.(true)
+  if (!cert || Object.keys(cert).length === 0) {
+    throw new Error('无法读取服务端证书，verify-full 已拒绝连接')
+  }
+  const error = checkServerIdentity(host, cert)
+  if (error) throw error
+}
+
+async function createClient(target: MysqlTarget) {
+  const connection = await createConnection({
     host: target.host,
     port: target.port,
     user: target.username,
@@ -27,6 +46,15 @@ function createClient(target: MysqlTarget) {
     multipleStatements: false,
     ...(target.ssl ? { ssl: target.ssl } : {})
   })
+
+  try {
+    assertIpIdentity(connection, target.host, target.ssl)
+  } catch (error) {
+    await connection.end().catch(() => {})
+    throw error
+  }
+
+  return connection
 }
 
 export async function testMysqlConnection(target: MysqlTarget): Promise<void> {

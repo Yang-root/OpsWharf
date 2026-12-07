@@ -8,7 +8,7 @@
 | T4 | 存储扩展 | `extractedText` 写 `extracted.txt`；meta 增 `textFileName` / `unitCount`；读取优先 extracted | 完成 |
 | T5 | 导入接入 | `classifyAttachment` 接受 pdf/docx；`importFiles` 调解析、20 秒超时、detail 文案 | 完成 |
 | T6 | 装配与界面文案 | `buildAttachmentBlocks` 文档块头部标页数；卡片状态文案 | 完成 |
-| T7 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，标注真实大文件与加密 PDF 待人工 | 进行中 |
+| T7 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，标注真实大文件与加密 PDF 待人工 | 完成 |
 
 ## 依赖顺序
 

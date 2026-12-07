@@ -12,7 +12,7 @@
 | T8 | IPC 与 preload | `attachments:add` / `remove` / `pick` 三通道 + preload 暴露 + 控制器来源校验生效 | 完成 |
 | T9 | persona 声明 | profile 补"附件是参考资料"一段，且不影响现有工具边界 | 完成 |
 | T10 | 附件条 UI | `AttachmentBar.tsx` + `AiPanel` 接入：选择/拖入/粘贴、卡片状态、移除、发送禁用规则 | 完成 |
-| T11 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，拖拽与弹窗列人工验收 | 进行中 |
+| T11 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，拖拽与弹窗列人工验收 | 完成 |
 
 ## 依赖顺序
 

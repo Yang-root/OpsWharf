@@ -81,5 +81,7 @@ describe('buildSslOptions', () => {
     expect(options?.rejectUnauthorized).toBe(true)
     expect(options?.ca).toBe('PEM')
     expect(options?.checkServerIdentity).toBeUndefined()
+    // mysql2 只有 verifyIdentity=true 才会启用主机名校验
+    expect(options?.verifyIdentity).toBe(true)
   })
 })

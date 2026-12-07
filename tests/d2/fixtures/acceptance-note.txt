@@ -1,0 +1,3 @@
+OpsWharf 038 验收文本附件
+标记：OPSWHARF-038-ALPHA
+事实：shop.orders 表共 100000 行，其中 paid 状态约四分之一。

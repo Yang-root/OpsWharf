@@ -1,7 +1,7 @@
 # 043 阶段测试报告
 
-> 执行日期：2026-12-05　　方式：自动验证 + 一次短时启动
-> 结论：**自动验证通过；界面渲染与链接行为待人工确认**
+> 执行日期：2026-12-05　　方式：自动验证 + 短时启动 + 2026-12-07 运行期验收
+> 结论：**自动验证与运行期验收通过；R4 非应用源 IPC 由代码与单测覆盖**
 
 ## 环境
 
@@ -52,6 +52,24 @@
 - 开发态没有 CSP：这是刻意的，代价是"开发时无法发现 CSP 违规"，需在打包版验收。
 - 启动验证使用受限文件系统，Electron 缓存目录报权限错误；不影响应用逻辑，但真实安装环境需再确认一次。
 
+## 运行期验收（2026-12-07，dev + 生产构建，CDP 驱动）
+
+方式：独立 Electron 实例 + `--remote-debugging-port`，通过 CDP 在页面内构造 spec 用例；生产包使用 `npm run build` 产物。
+
+| 编号 | 场景 | 结果 |
+|---|---|---|
+| P1 | dev / 生产启动与渲染 | 通过：连接树/工作区/AI 面板正常；`window.api` 可用，`app.getInfo()` 返回名称/版本/平台 |
+| P2 | https 链接 | 通过：`window.open('https://…')` 未创建应用内窗口，系统 Edge 打开新标签“Example Domain” |
+| P3 | 应用内路由 | 通过：无 URL 路由，导航守卫不影响应用；页面始终停留在应用源 |
+| P4 | dev / 生产无 CSP 与 preload 报错 | 通过：dev 无 CSP 报错；生产 CSP meta 生效，preload 正常 |
+| R1 | `location.href = https://example.com` | 通过：页面 URL 不变 |
+| R2 | `window.open` http / file / javascript | 通过：均返回 null，标题未被修改；应用内无新页面 |
+| R3 | `<webview>` | 通过：`window.WebView` 不存在，创建的是普通 HTMLElement，未附加 guest |
+| R4 | 非应用源 IPC | 代码与单测覆盖：`isTrustedSenderFrame` 要求主框架且 URL 属于应用源；沙箱下 renderer 无 require/process/module，子框架无 preload 通道。运行期未构造非应用源 frame |
+| R5 | 内联脚本 | 通过（生产）：CSP 拦截，`window.__cspProbe` 未赋值，控制台出现 “Executing inline script violates … script-src 'self'” |
+
+补充发现：AI 回答的 Markdown 链接当前渲染为不可点击的 `<span>`（`MarkdownText.tsx`），因此“点击 AI 回答中的链接”无法在界面复现；P2 通过等价的 `window.open` + `setWindowOpenHandler` 路径验证。若后续 036 将链接改为 `<a>`，该守卫已就位。
+
 ## 结论
 
-自动验证通过，无 P0/P1 缺陷。四项运行期行为（渲染、外链、导航、webview）需要人工在界面上点一次，列为验收待办。
+自动验证与运行期验收通过，无 P0/P1 缺陷。四项原待人工项（渲染、外链、导航、webview）均已在 dev 与生产构建上实际触发验证。

@@ -1,0 +1,5 @@
+# 二进制夹具禁止行尾转换（Windows autocrlf 会破坏 PDF/DOCX/PNG/SQLite）
+*.pdf binary
+*.docx binary
+*.png binary
+*.db binary

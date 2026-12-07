@@ -8,7 +8,7 @@
 | T4 | 导航与新窗口拦截 | `will-navigate` 拦截非应用源；`window.open` 仅 https 交给系统浏览器；`will-attach-webview` 拒绝 | 完成 |
 | T5 | IPC 统一来源校验 | `guardIpc` 包装后所有控制器注册的通道都经过校验；非应用源调用抛错 | 完成 |
 | T6 | CSP | 打包形态注入响应头；`index.html` 加等价 meta；dev 不注入 | 完成 |
-| T7 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，标注需人工启动验证的项 | 进行中 |
+| T7 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，标注需人工启动验证的项 | 完成 |
 
 ## 依赖顺序
 

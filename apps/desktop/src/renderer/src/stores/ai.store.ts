@@ -343,7 +343,9 @@ export const useAiStore = create<AiState>((set, get) => ({
 
   send: async (mode, text, options) => {
     const content = text.trim()
-    if (!content || get().streaming[mode]) return
+    // 纯图片/附件消息允许不带文字（040 P4）；无文本且无附件时仍拒绝空消息
+    const hasAttachments = (options?.attachmentIds?.length ?? 0) > 0
+    if ((!content && !hasAttachments) || get().streaming[mode]) return
 
     let sessionId = get().sessions[mode]
     if (!sessionId) {

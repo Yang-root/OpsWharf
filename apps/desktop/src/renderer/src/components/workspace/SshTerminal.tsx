@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -93,6 +93,7 @@ const TERMINAL_THEMES: Record<'black' | 'light' | 'dark', Record<string, string>
 export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; hasSelection: boolean } | null>(null)
   const resolved = useResolvedTheme()
   const terminalTheme = useSettingsStore((s) => s.terminalTheme)
   const paletteKey: 'black' | 'light' | 'dark' =
@@ -110,6 +111,35 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
     onInputRef.current = onInput
     onResizeRef.current = onResize
   })
+
+  useEffect(() => {
+    if (!menu) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setMenu(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [menu])
+
+  function copySelection(): void {
+    const selection = termRef.current?.getSelection()
+    if (!selection) return
+    void navigator.clipboard.writeText(selection).catch(() => {})
+  }
+
+  // 走 term.paste：经 onData 进入 SSH 输入链路，并自动处理 bracketed paste
+  async function pasteClipboard(): Promise<void> {
+    const term = termRef.current
+    if (!term) return
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text) return
+      term.paste(text)
+      term.focus()
+    } catch {
+      // 剪贴板不可读时不影响终端
+    }
+  }
 
   useEffect(() => {
     const container = containerRef.current
@@ -141,6 +171,31 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
     })
 
     const inputDisposable = term.onData((data) => onInputRef.current(data))
+
+    // 复制粘贴：有选区时 Ctrl+C 复制（无选区保持 SIGINT）；Ctrl/Shift+Insert 同理
+    // 必须 preventDefault：Chromium 原生 paste 会再触发 xterm 的粘贴，导致内容重复
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true
+      const key = event.key.toLowerCase()
+      if (event.ctrlKey && !event.altKey) {
+        if ((key === 'c' || key === 'insert') && term.hasSelection()) {
+          event.preventDefault()
+          copySelection()
+          return false
+        }
+        if (key === 'v') {
+          event.preventDefault()
+          void pasteClipboard()
+          return false
+        }
+      }
+      if (event.shiftKey && key === 'insert') {
+        event.preventDefault()
+        void pasteClipboard()
+        return false
+      }
+      return true
+    })
 
     const observer = new ResizeObserver(() => {
       try {
@@ -179,10 +234,78 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
   }, [paletteKey])
 
   return (
-    <div
-      ref={containerRef}
-      className="h-full w-full overflow-hidden px-3 py-2"
-      style={{ backgroundColor: palette.background }}
-    />
+    <div className="relative h-full w-full">
+      <div
+        ref={containerRef}
+        className="h-full w-full overflow-hidden px-3 py-2"
+        style={{ backgroundColor: palette.background }}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          const rect = event.currentTarget.getBoundingClientRect()
+          setMenu({
+            x: Math.max(0, Math.min(event.clientX - rect.left, rect.width - 128)),
+            y: Math.max(0, Math.min(event.clientY - rect.top, rect.height - 112)),
+            hasSelection: termRef.current?.hasSelection() ?? false
+          })
+        }}
+      />
+      {menu ? (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onMouseDown={() => setMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              setMenu(null)
+            }}
+          />
+          <div
+            role="menu"
+            aria-label="终端操作"
+            className="absolute z-50 w-[128px] rounded-lg border border-line bg-panel p-1 text-[12px] text-ink shadow-[var(--app-shadow-pop)]"
+            style={{ left: menu.x, top: menu.y }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!menu.hasSelection}
+              onClick={() => {
+                copySelection()
+                setMenu(null)
+                termRef.current?.focus()
+              }}
+              className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left hover:bg-panel-soft disabled:opacity-40 disabled:hover:bg-transparent"
+            >
+              复制
+              <span className="text-muted">Ctrl+C</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void pasteClipboard()
+                setMenu(null)
+              }}
+              className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left hover:bg-panel-soft"
+            >
+              粘贴
+              <span className="text-muted">Ctrl+V</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                termRef.current?.selectAll()
+                setMenu(null)
+                termRef.current?.focus()
+              }}
+              className="w-full rounded-md px-2 py-1.5 text-left hover:bg-panel-soft"
+            >
+              全选
+            </button>
+          </div>
+        </>
+      ) : null}
+    </div>
   )
 }
