@@ -13,7 +13,7 @@
 | T7 | `stripSqlComments` 词法化 | 保留字符串与标识符内容；`SELECT 'a#b'` 原样；`sql-optimize.model.ts:356` 回归通过 | 完成 |
 | T8 | 调用点传入方言 | `query.service.ts`（6 处）、`dashboard.service.ts`、`sql-optimize.model.ts` 按连接 `type` 映射；无遗漏（逐项核对清单）；补一条 PG `SELECT a # b FROM t` 不被截断的用例 | 完成 |
 | T9 | 测试矩阵补齐 | spec 中 P1–P9、R1–R15 全部落地；未闭合输入 3 例（字符串/块注释/dollar-quote）各有断言 | 完成 |
-| T10 | 回归与验收记录 | `typecheck` / `build` / `test` 全绿（415 例不退化）；逐条勾 spec 验收表；写 `test-report.md`，其中说明返回原文这一行为变更的影响面 | 进行中 |
+| T10 | 回归与验收记录 | `typecheck` / `build` / `test` 全绿（415 例不退化）；逐条勾 spec 验收表；写 `test-report.md`，其中说明返回原文这一行为变更的影响面 | 完成 |
 
 ## 依赖顺序
 

@@ -131,6 +131,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
   const activeSqlTab = activeTab?.kind === 'sql' ? activeTab : null
 
+  const userMessages = messages.filter((message) => message.role === 'user')
+
   const draft = useAiStore((s) => s.drafts[aiMode])
   const updateDraft = useAiStore((s) => s.setDraft)
   const [attachments, setAttachments] = useState<AttachmentMeta[]>([])
@@ -146,9 +148,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const governanceTrigger = useRef<HTMLButtonElement>(null)
   const auditTrigger = useRef<HTMLButtonElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const messageNodes = useRef(new Map<string, HTMLDivElement>())
   const followingRef = useRef(true)
   const previousModeRef = useRef(aiMode)
   const [showScrollToLatest, setShowScrollToLatest] = useState(false)
+  const [hoverTick, setHoverTick] = useState<number | null>(null)
 
   const modeUsage = usage?.[aiMode] ?? null
   const contextPercent = modeUsage?.percent ?? null
@@ -172,6 +176,16 @@ export function AiPanel({ onClose }: AiPanelProps) {
     setShowScrollToLatest(false)
     const node = listRef.current
     if (node) node.scrollTop = node.scrollHeight
+  }
+
+  /** 导航刻度：滚到指定消息顶部附近，跟随时长由现有滚动逻辑接管。 */
+  function scrollToMessage(id: string): void {
+    const list = listRef.current
+    const node = messageNodes.current.get(id)
+    if (!list || !node) return
+    const top =
+      node.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop - 12
+    list.scrollTo({ top, behavior: 'smooth' })
   }
 
   const exportAudit = async (): Promise<void> => {
@@ -425,21 +439,68 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   streaming && message.role === 'assistant' && index === messages.length - 1
 
                 return (
-                  <AiMessageItem
+                  <div
                     key={message.id}
-                    message={message}
-                    targetTab={targetTab}
-                    streaming={isStreaming}
-                    onApply={(tabId, sql, messageId) => {
-                      updateSql(tabId, sql)
-                      dismissSuggestion('copilot', messageId)
+                    ref={(node) => {
+                      if (node) messageNodes.current.set(message.id, node)
+                      else messageNodes.current.delete(message.id)
                     }}
-                    onDismiss={(messageId) => dismissSuggestion('copilot', messageId)}
-                  />
+                  >
+                    <AiMessageItem
+                      message={message}
+                      targetTab={targetTab}
+                      streaming={isStreaming}
+                      onApply={(tabId, sql, messageId) => {
+                        updateSql(tabId, sql)
+                        dismissSuggestion('copilot', messageId)
+                      }}
+                      onDismiss={(messageId) => dismissSuggestion('copilot', messageId)}
+                    />
+                  </div>
                 )
               })
             )}
           </div>
+          {userMessages.length >= 2 && (
+            <nav
+              aria-label="对话导航"
+              onMouseLeave={() => setHoverTick(null)}
+              className="pointer-events-none absolute right-3 top-1/2 z-10 flex max-h-[80%] -translate-y-1/2 flex-col items-center overflow-hidden py-1"
+            >
+              {userMessages.map((message, turnIndex) => {
+                // 悬停刻度呈镜头效果：选中最长，向两侧按距离递减
+                const distance = hoverTick === null ? null : Math.abs(turnIndex - hoverTick)
+                const width =
+                  distance === null ? 10 : distance === 0 ? 34 : distance === 1 ? 22 : distance === 2 ? 14 : 10
+                const opacity =
+                  distance === null
+                    ? 0.35
+                    : distance === 0
+                      ? 0.85
+                      : distance === 1
+                        ? 0.5
+                        : distance === 2
+                          ? 0.32
+                          : 0.2
+                return (
+                  <button
+                    key={message.id}
+                    type="button"
+                    onClick={() => scrollToMessage(message.id)}
+                    onMouseEnter={() => setHoverTick(turnIndex)}
+                    title={`第 ${turnIndex + 1} 条提问：${message.text.slice(0, 50)}`}
+                    aria-label={`跳转到第 ${turnIndex + 1} 条提问`}
+                    className="pointer-events-auto flex h-[7px] w-11 shrink-0 items-center justify-center"
+                  >
+                    <span
+                      className="h-[3px] rounded-full bg-muted transition-all duration-150 ease-out"
+                      style={{ width, opacity }}
+                    />
+                  </button>
+                )
+              })}
+            </nav>
+          )}
           {showScrollToLatest && (
             <button
               type="button"

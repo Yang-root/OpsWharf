@@ -1,7 +1,7 @@
 # 042 阶段测试报告
 
-> 执行日期：2026-12-05　　方式：自动验证（本机 Windows / Node 26）
-> 结论：**自动验证通过；真实握手与界面走查待做**（需 D2 测试环境）
+> 执行日期：2026-12-05　　方式：自动验证 + 2026-12-07 D2 真实握手与界面验收
+> 结论：**自动验证与真实环境验收通过；验收中发现并修复 MySQL verify-full 未校主机名**
 
 ## 环境
 
@@ -56,6 +56,39 @@
 - **`require` 不防中间人**：文案已写明，仍需在文档与培训中强调。
 - CA 存放在 `connections.json`（公共材料），导出文件中会包含。
 
+## 真实环境验收（2026-12-07，D2）
+
+服务层（临时 vitest，真实握手）：
+
+| 项 | 场景 | 结果 |
+|---|---|---|
+| P1 | D2 SSH 首连（空指纹） | 通过：自动记录 `SHA256:UPR/LzRJtD/…` |
+| P2 | 二次连接（已保存指纹） | 通过：匹配成功，无变更提示 |
+| R1 | 错误指纹连接 | 拒绝：“主机指纹与已保存的不一致…”，且未触发 onTrustHostKey |
+| P4 | MySQL `require` | 通过 |
+| P5 | MySQL `verify-ca` + 正确 CA | 通过 |
+| — | MySQL `verify-ca` + 错误 CA | 拒绝：`self signed certificate in certificate chain` |
+| R7 | PG（服务端 SSL=off）+ `require` | 拒绝：SSL 协商错误 |
+
+界面（真实连接副本 + CDP 驱动）：
+
+| 项 | 结果 |
+|---|---|
+| SSH 指纹字段与「读取指纹」 | 通过：显示已保存指纹；按钮存在 |
+| R1/R2 指纹变更 | 通过：改为错误指纹后“测试连接”返回不一致错误；`connections.json` 中指纹未被覆盖 |
+| TLS 下拉 | 通过：关闭 / 仅加密 / 校验 CA / 校验 CA 与主机名四项 |
+| CA 文本框 | 通过：切到 verify-ca 后出现；verify-* 缺 CA 就地报错“校验证书需要提供 CA 证书” |
+| R3 verify-full 主机名 | 修复后通过：证书无 IP SAN 时连接被拒；`verify-ca` 仍可连接 |
+| R5 非 PEM | 通过（自动与界面校验） |
+
+### 验收中发现并修复：MySQL verify-full 实际未校主机名
+
+- 现象：`verify-full` 使用 D2 自签证书（CN=MySQL_Server…，无 SAN）仍能连接。
+- 根因：mysql2 3.24.6 只有 `ssl.verifyIdentity === true` 才启用主机名校验，否则注入 no-op；仅设 `rejectUnauthorized` 会退化为 `verify-ca`。另外 mysql2 对 IP 主机不设 servername，直接跳过主机名校验。
+- 修复：`tls-options.ts` 在 verify-full 返回 `verifyIdentity: true`；`mysql.connector.ts` 的 `createClient` 在 IP 连接时用 Node `tls.checkServerIdentity` 补校验，失败即关闭连接。
+- 回归：verify-ca 正确 CA 通过、verify-full 无 IP SAN 拒绝、require 通过；typecheck 通过。pg 忽略 `verifyIdentity`，行为不变。
+- 残留限制：MySQL verify-full 的 IP 补校验要求证书包含对应 IP SAN；D2 自动生成证书没有 SAN，因此按预期被拒绝。
+
 ## 结论
 
-自动验证通过，无 P0 / P1 缺陷。真实握手与界面走查挂起，待 D2 测试环境确定后在阶段 0 集中验收时补。
+自动验证与 D2 真实环境验收通过。验收中发现并修复了 MySQL verify-full 退化为 verify-ca 的安全缺陷，回归通过；无剩余 P0/P1 缺陷。

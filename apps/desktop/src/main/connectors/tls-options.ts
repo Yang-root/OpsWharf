@@ -6,6 +6,11 @@ export interface SslOptions {
   rejectUnauthorized: boolean
   /** 返回 undefined 表示跳过主机名校验（仅 verify-ca 使用） */
   checkServerIdentity?: () => undefined
+  /**
+   * mysql2 专用：只有该字段为 true 时才执行主机名校验。
+   * 缺省时 mysql2 会注入 no-op 的 checkServerIdentity，verify-full 会退化成 verify-ca。
+   */
+  verifyIdentity?: boolean
 }
 
 /**
@@ -18,7 +23,8 @@ export function buildSslOptions(mode: TlsMode, ca: string): SslOptions | undefin
   if (mode === 'verify-ca') {
     return { ca, rejectUnauthorized: true, checkServerIdentity: () => undefined }
   }
-  return { ca, rejectUnauthorized: true }
+  // pg 忽略 verifyIdentity；mysql2 依赖它开启主机名校验
+  return { ca, rejectUnauthorized: true, verifyIdentity: true }
 }
 
 /** 直接从连接记录取 TLS 选项，避免每个调用点重复拼 mode/ca。 */

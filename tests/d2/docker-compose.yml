@@ -1,0 +1,86 @@
+name: opswharf-d2
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: d2-mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: root_pwd
+      MYSQL_ROOT_HOST: "%"
+      MYSQL_DATABASE: shop
+    ports:
+      - "13306:3306"
+    volumes:
+      - ../fixtures/seed-shop.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
+      - ./mysql/seed-extra.sql:/docker-entrypoint-initdb.d/02-seed-extra.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-proot_pwd"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: postgres:16
+    container_name: d2-postgres
+    environment:
+      POSTGRES_PASSWORD: postgres_pwd
+      POSTGRES_DB: shop
+    ports:
+      - "15432:5432"
+    volumes:
+      - ./postgres/seed.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shop"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7
+    container_name: d2-redis
+    ports:
+      - "16379:6379"
+    volumes:
+      - ../fixtures/seed-redis.lua:/seed-redis.lua:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  ssh:
+    image: lscr.io/linuxserver/openssh-server:latest
+    container_name: d2-ssh
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Asia/Shanghai
+      USER_NAME: ops
+      USER_PASSWORD: ops_test_pwd
+      PASSWORD_ACCESS: "true"
+      SUDO_ACCESS: "false"
+    ports:
+      - "22022:2222"
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -x sshd >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  mongo:
+    image: mongo:7
+    container_name: d2-mongo
+    profiles: ["mongo"]
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27019:27017"
+    volumes:
+      - ./mongo/seed.js:/seed.js:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' | grep 1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30

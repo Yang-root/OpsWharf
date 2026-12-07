@@ -13,7 +13,7 @@
 | T7 | 导入导出 | `connection-io` 导出含三字段（不含密钥），导入旧格式按默认；`connection-io.test.ts` 覆盖 | 完成 |
 | T8 | IPC 与 preload | `ssh:probeHostKey` 通道、controller 注册、preload 暴露；无参数越权（只收 host/port） | 完成 |
 | T9 | 连接弹窗 | SSH 显示指纹 + 「读取指纹」按钮 + 失败提示；MySQL/PG 显示 TLS 模式与 CA；verify-* 空 CA 就地报错 | 完成 |
-| T10 | 回归与报告 | typecheck / build / test 全绿；逐条勾 spec 验收；写 `test-report.md`，说明真实证书链路用例待环境 | 进行中 |
+| T10 | 回归与报告 | typecheck / build / test 全绿；逐条勾 spec 验收；写 `test-report.md`，说明真实证书链路用例待环境 | 完成 |
 
 ## 依赖顺序
 

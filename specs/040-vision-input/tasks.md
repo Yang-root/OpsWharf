@@ -9,7 +9,7 @@
 | T5 | 引擎能力采集 | `initialize` 读 `promptCapabilities.image` 存入状态并推 status | 完成 |
 | T6 | 发送与自动退回 | 含图发送；图片类错误自动去图重发一次 + notice + 更新能力 | 完成 |
 | T7 | 界面 | 图片卡片文案按能力切换；notice 提示条 | 完成 |
-| T8 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，真实贴图列人工验收 | 进行中 |
+| T8 | 回归与报告 | typecheck / build / test 全绿；写 `test-report.md`，真实贴图列人工验收 | 完成 |
 
 ## 依赖顺序
 
