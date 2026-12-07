@@ -1,7 +1,7 @@
 # 043 阶段测试报告
 
 > 执行日期：2026-12-05　　方式：自动验证 + 短时启动 + 2026-12-07 运行期验收
-> 结论：**自动验证与运行期验收通过；R4 非应用源 IPC 由代码与单测覆盖**
+> 结论：**自动验证与运行期验收全部通过**
 
 ## 环境
 
@@ -65,11 +65,11 @@
 | R1 | `location.href = https://example.com` | 通过：页面 URL 不变 |
 | R2 | `window.open` http / file / javascript | 通过：均返回 null，标题未被修改；应用内无新页面 |
 | R3 | `<webview>` | 通过：`window.WebView` 不存在，创建的是普通 HTMLElement，未附加 guest |
-| R4 | 非应用源 IPC | 代码与单测覆盖：`isTrustedSenderFrame` 要求主框架且 URL 属于应用源；沙箱下 renderer 无 require/process/module，子框架无 preload 通道。运行期未构造非应用源 frame |
+| R4 | 非应用源 IPC | 通过：生产 CSP `frame-src 'none'`，外部 iframe 被拦截（控制台 “Framing … blocked”）；`srcdoc` 子框架存在但 `window.api` 不存在，无 preload/IPC 通道；`isTrustedSenderFrame` 另有单测覆盖 |
 | R5 | 内联脚本 | 通过（生产）：CSP 拦截，`window.__cspProbe` 未赋值，控制台出现 “Executing inline script violates … script-src 'self'” |
 
 补充发现：AI 回答的 Markdown 链接当前渲染为不可点击的 `<span>`（`MarkdownText.tsx`），因此“点击 AI 回答中的链接”无法在界面复现；P2 通过等价的 `window.open` + `setWindowOpenHandler` 路径验证。若后续 036 将链接改为 `<a>`，该守卫已就位。
 
 ## 结论
 
-自动验证与运行期验收通过，无 P0/P1 缺陷。四项原待人工项（渲染、外链、导航、webview）均已在 dev 与生产构建上实际触发验证。
+自动验证与运行期验收全部通过，无 P0/P1 缺陷。渲染、外链、导航、webview 与子框架 IPC 暴露面均已在 dev/生产构建上实际验证。
