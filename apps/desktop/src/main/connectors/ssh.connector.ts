@@ -1,5 +1,5 @@
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
-import type { DiagnosisLogSource, SshDirEntry, SshListDirResult, SshMetrics } from '../../shared/api'
+import type { DiagnosisLogSource, ScriptInterpreter, SshDirEntry, SshListDirResult, SshMetrics } from '../../shared/api'
 import { fingerprintHostKey, hostKeyAlgorithm, sameFingerprint } from './ssh-hostkey'
 
 export interface SshTarget {
@@ -581,4 +581,232 @@ export function toFriendlySshMessage(error: unknown): string {
   if (/handshake.*failed|no matching (host key|key exchange)/i.test(message)) return 'SSH 握手失败：算法不兼容'
 
   return message.replace(/^Error:\s*/i, '')
+}
+
+/* ------------------------------- 044 脚本执行 ------------------------------- */
+
+/** stdout + stderr 合计转发上限；超出后丢弃并标记截断。 */
+const SCRIPT_OUTPUT_LIMIT = 256 * 1024
+
+/** POSIX 单引号转义：参数永远按字面量传递，不进入 shell 解析。 */
+export function posixQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+export function scriptFileExtension(interpreter: ScriptInterpreter): string {
+  return interpreter === 'python3' ? 'py' : 'sh'
+}
+
+/**
+ * 固定命令骨架 + 逐项转义。分隔符与 `cd/exec/export` 都是常量，
+ * 用户输入只出现在被引号包裹的参数位置。
+ */
+export function buildSshScriptCommand(options: {
+  interpreter: ScriptInterpreter
+  scriptPath: string
+  cwd: string
+  args: string[]
+}): string {
+  const args = options.args.map((arg) => ` ${posixQuote(arg)}`).join('')
+  return `export LC_ALL=C; cd ${posixQuote(options.cwd)} && exec ${posixQuote(options.interpreter)} ${posixQuote(options.scriptPath)}${args}`
+}
+
+export interface SshScriptResult {
+  stdout: string
+  stderr: string
+  truncated: boolean
+  timedOut: boolean
+  cancelled: boolean
+  exitCode: number | null
+  signal: string | null
+}
+
+export interface SshScriptHandle {
+  done: Promise<SshScriptResult>
+  cancel: () => void
+}
+
+/** 在独立 exec 通道执行脚本；不使用 PTY，不读取 stdin。 */
+export function startSshScript(
+  client: Client,
+  options: {
+    command: string
+    timeoutMs: number
+    onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
+  }
+): SshScriptHandle {
+  let channel: ClientChannel | null = null
+  let cancelRequested = false
+  let timedOut = false
+  let forceFinish: (() => void) | null = null
+
+  const terminate = (): void => {
+    try {
+      channel?.signal('TERM')
+    } catch {
+      // 服务端可能不支持 signal 请求
+    }
+    try {
+      channel?.close()
+    } catch {
+      // 已关闭时忽略
+    }
+    // close 事件可能因连接异常迟迟不到，留一个兜底，避免 Promise 永久挂起
+    setTimeout(() => forceFinish?.(), 1500)
+  }
+
+  const done = new Promise<SshScriptResult>((resolve, reject) => {
+    let settled = false
+    let exitCode: number | null = null
+    let signal: string | null = null
+    let bytes = 0
+    let truncated = false
+    const stdout: Buffer[] = []
+    const stderr: Buffer[] = []
+    let timer: NodeJS.Timeout | null = null
+
+    const finish = (error?: Error): void => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (error) {
+        reject(error)
+        return
+      }
+      resolve({
+        stdout: Buffer.concat(stdout).toString('utf8'),
+        stderr: Buffer.concat(stderr).toString('utf8'),
+        truncated,
+        timedOut,
+        cancelled: cancelRequested,
+        exitCode,
+        signal
+      })
+    }
+    forceFinish = () => finish()
+
+    client.exec(options.command, (error, stream) => {
+      if (error) {
+        finish(toSshError(client, error))
+        return
+      }
+      channel = stream
+      if (cancelRequested) {
+        terminate()
+        return
+      }
+
+      timer = setTimeout(() => {
+        timedOut = true
+        terminate()
+      }, options.timeoutMs)
+
+      const copy = (target: Buffer[], kind: 'stdout' | 'stderr', chunk: Buffer): void => {
+        if (bytes >= SCRIPT_OUTPUT_LIMIT) {
+          truncated = true
+          return
+        }
+        const remaining = SCRIPT_OUTPUT_LIMIT - bytes
+        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk
+        target.push(Buffer.from(slice))
+        bytes += slice.length
+        if (slice.length < chunk.length) truncated = true
+        options.onOutput?.(kind, slice.toString('utf8'))
+      }
+
+      stream.on('data', (chunk: Buffer) => copy(stdout, 'stdout', chunk))
+      stream.stderr?.on('data', (chunk: Buffer) => copy(stderr, 'stderr', chunk))
+      stream.on('exit', (code: number | null, sig: string | null) => {
+        exitCode = code
+        signal = sig
+      })
+      stream.on('close', (code: number | null, sig: string | null) => {
+        if (exitCode === null) exitCode = code
+        if (!signal) signal = sig
+        finish()
+      })
+      stream.on('error', (streamError: Error) => finish(new Error(toFriendlySshMessage(streamError))))
+    })
+  })
+
+  return {
+    done,
+    cancel: () => {
+      cancelRequested = true
+      if (channel) terminate()
+    }
+  }
+}
+
+export interface PreparedSshScript {
+  client: Client
+  runDir: string
+  scriptPath: string
+  cwd: string
+  /** 删除远端运行目录；失败返回警告文案，成功返回 null */
+  cleanup: () => Promise<string | null>
+}
+
+function sftpWriteFile(sftp: SFTPWrapper, path: string, content: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    sftp.writeFile(path, Buffer.from(content, 'utf8'), { mode: 0o600 }, (error) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve()
+    })
+  })
+}
+
+/** 建立独立连接、创建受管目录并上传脚本；调用方负责 close 与 cleanup。 */
+export async function prepareSshScript(
+  target: SshTarget,
+  input: { runId: string; interpreter: ScriptInterpreter; content: string; workdir: string }
+): Promise<PreparedSshScript> {
+  if (!/^[a-zA-Z0-9-]+$/.test(input.runId)) throw new Error('运行标识非法')
+
+  const client = await connectSshClient(target)
+  try {
+    const sftp = await openSftp(client)
+    if (!sftp) throw new Error('SFTP 不可用，无法上传脚本')
+
+    const home = await sftpRealpath(sftp, '.')
+    const runDir = `${home}/.opswharf/runs/${input.runId}`
+    const scriptPath = `${runDir}/script.${scriptFileExtension(input.interpreter)}`
+    const requestedCwd = input.workdir ? `${home}/${input.workdir}` : home
+
+    // 解析真实路径后再校验，阻止 home 内符号链接指向外部目录
+    const resolvedCwd = (
+      await execCommand(client, `realpath -e ${posixQuote(requestedCwd)}`, 5_000, '校验远程工作目录超时')
+    ).trim()
+    const homePrefix = home.endsWith('/') ? home : `${home}/`
+    if (!resolvedCwd || (resolvedCwd !== home && !resolvedCwd.startsWith(homePrefix))) {
+      throw new Error('工作目录越出 home，已拒绝执行')
+    }
+
+    await execCommand(client, `mkdir -p ${posixQuote(runDir)}`, 5_000, '创建远程脚本目录超时')
+    await sftpWriteFile(sftp, scriptPath, input.content)
+    await execCommand(
+      client,
+      `chmod 700 ${posixQuote(runDir)} && chmod 600 ${posixQuote(scriptPath)}`,
+      5_000,
+      '设置远程脚本权限超时'
+    )
+
+    return {
+      client,
+      runDir,
+      scriptPath,
+      cwd: resolvedCwd,
+      cleanup: async () => {
+        try {
+          await execCommand(client, `rm -rf ${posixQuote(runDir)}`, 5_000, '清理远程脚本目录超时')
+          return null
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  } catch (error) {
+    client.end()
+    throw error
+  }
 }

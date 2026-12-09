@@ -45,6 +45,11 @@ import type {
   ScheduledRunQueryInput,
   ScheduledTaskInput,
   ScheduledTaskToggleInput,
+  ScriptExecuteInput,
+  ScriptInput,
+  ScriptPrepareInput,
+  ScriptRunEvent,
+  ScriptRunQueryInput,
   SshCloseEvent,
   SshConnectInput,
   SshDataEvent,
@@ -213,6 +218,23 @@ const api: DesktopApi = {
       ipcRenderer.on('ssh:close', handler)
       return () => {
         ipcRenderer.removeListener('ssh:close', handler)
+      }
+    }
+  },
+  scripts: {
+    list: () => invoke('scripts:list'),
+    save: (input: ScriptInput) => invoke('scripts:save', input),
+    remove: (id: string) => invoke('scripts:remove', id),
+    prepare: (input: ScriptPrepareInput) => invoke('scripts:prepare', input),
+    execute: (input: ScriptExecuteInput) => invoke('scripts:execute', input),
+    cancel: (runId: string) => invoke('scripts:cancel', runId),
+    runs: (input?: ScriptRunQueryInput) => invoke('scripts:runs', input),
+    runDetail: (runId: string) => invoke('scripts:runDetail', runId),
+    onEvent: (listener: (event: ScriptRunEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: ScriptRunEvent) => listener(payload)
+      ipcRenderer.on('scripts:event', handler)
+      return () => {
+        ipcRenderer.removeListener('scripts:event', handler)
       }
     }
   },
