@@ -62,6 +62,7 @@ const TAIL_LIMIT = 32 * 1024
 const previews = new Map<string, PendingPreview>()
 const runs = new Map<string, RunRuntime>()
 const activeRuns = new Map<string, { cancel: () => void }>()
+const runTasks = new Map<string, Promise<void>>()
 
 let eventSink: ((event: ScriptRunEvent) => void) | null = null
 
@@ -298,8 +299,19 @@ export async function executeScriptRun(input: ScriptExecuteInput): Promise<Scrip
   }
 
   const runId = randomUUID()
-  void runInBackground(runId, pending, target, connection, input.approvalId ?? null)
+  const task = runInBackground(runId, pending, target, connection, input.approvalId ?? null).catch(
+    (error) => {
+      console.error('脚本后台执行异常', errorMessage(error))
+    }
+  )
+  runTasks.set(runId, task)
+  void task.finally(() => runTasks.delete(runId))
   return { runId }
+}
+
+/** Agent 工具等待运行结束；后台任务已捕获异常，不会向调用方抛出。 */
+export async function waitForScriptRun(runId: string): Promise<void> {
+  await runTasks.get(runId)
 }
 
 async function runVerify(

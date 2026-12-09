@@ -11,8 +11,8 @@
 | T5 | 两阶段审批 | `scripts:prepare` 生成 60 秒 preview 与哈希；`scripts:execute` 复核有效期、哈希与生产连接名；拒绝/超时/无窗口不执行；单测覆盖过期、变更、生产确认 | 完成（审批弹层接入见 T8） |
 | T6 | 运行历史与审计 | `script-runs.jsonl` 保留 500 条与输出尾部各 32 KB；每次执行追加审计（目标、版本哈希、审批、退出码、验证结果）；远端目录 finally 清理并记录 `cleanupWarning` | 完成 |
 | T7 | IPC 与推送 | 新增 `controllers/script.controller.ts` 并注册到主进程；preload 暴露 `scripts:*`；运行事件经 `scripts:event` 推送；无非法参数旁路 | 完成 |
-| T8 | Agent 工具 | 新增 `ops_ssh_run_script`，`kind=execute`；校验连接在 scope 内；审批详情展示脚本全文、目标、参数、超时；返回结果必含 `verifyStatus`；单测覆盖 scope 外拒绝与审批拒绝 | 待办 |
-| T9 | SSH 脚本界面 | SSH 工作区新增「脚本」页签：脚本库、编辑器、预览确认弹层、生产环境连接名确认、输出面板、取消、历史；手工走查 P1–P12 | 待办 |
+| T8 | Agent 工具 | 新增 `ops_ssh_run_script`，`kind=execute`；校验连接在 scope 内；审批详情展示脚本全文、目标、参数、超时；返回结果必含 `verifyStatus`；单测覆盖 scope 外拒绝与审批拒绝 | 完成（真实审批链路见 T10） |
+| T9 | SSH 脚本界面 | SSH 工作区新增「脚本」页签：脚本库、编辑器、预览确认弹层、生产环境连接名确认、输出面板、取消、历史；手工走查 P1–P12 | 完成（手工走查并入 T10） |
 | T10 | D2 真实验收 | 用 D2 SSH（`127.0.0.1:22022`）验证 echo、参数注入、workdir、超时、取消、输出截断、验证脚本、临时目录清理；产出 `test-report.md` | 待办 |
 | T11 | 回归与收尾 | typecheck / build / test 全绿；SSH 终端/SFTP/指标、009 审批、042 指纹与 TLS 不退化；更新开发计划状态并提交 | 待办 |
 

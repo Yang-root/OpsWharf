@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom'
 import {
   ArrowUp,
+  Code2,
   Download,
   FileText,
   Folder,
@@ -18,6 +19,7 @@ import type { SshDirEntry, SshTunnelInfo } from '@shared/api'
 import { useSshStatusStore } from '../../stores/ssh-status.store'
 import type { SshTab } from '../../stores/workspace.store'
 import { SshMonitor } from './SshMonitor'
+import { SshScriptsPanel } from './SshScriptsPanel'
 import { SshTerminal, type SshTerminalHandle } from './SshTerminal'
 
 interface SshWorkspaceProps {
@@ -69,6 +71,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
   const [mkdirOpen, setMkdirOpen] = useState(false)
   const [mkdirName, setMkdirName] = useState('')
   const [monitorOpen, setMonitorOpen] = useState(false)
+  const [scriptsOpen, setScriptsOpen] = useState(false)
 
   const [tunnelOpen, setTunnelOpen] = useState(false)
   const [tunnels, setTunnels] = useState<SshTunnelInfo[]>([])
@@ -395,7 +398,24 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
 
           <button
             type="button"
-            onClick={() => setDirOpen((open) => !open)}
+            onClick={() => {
+              setScriptsOpen((open) => !open)
+              setDirOpen(false)
+            }}
+            className={`btn h-7 px-2 text-[12px] ${
+              scriptsOpen ? 'border border-brand/30 bg-brand-soft text-brand' : 'btn-ghost'
+            }`}
+          >
+            <Code2 size={12} />
+            脚本
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setDirOpen((open) => !open)
+              setScriptsOpen(false)
+            }}
             className={`btn h-7 px-2 text-[12px] ${
               dirOpen ? 'border border-brand/30 bg-brand-soft text-brand' : 'btn-ghost'
             }`}
@@ -441,7 +461,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
 
       <div className="flex min-h-0 flex-1 bg-panel">
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1">
+          <div className={`min-h-0 flex-1 ${scriptsOpen ? 'hidden' : ''}`}>
             <SshTerminal
               token={token}
               onReady={(handle) => {
@@ -451,10 +471,15 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
               onResize={handleResize}
             />
           </div>
-          {monitorOpen && sessionId && <SshMonitor sessionId={sessionId} active={active && connected} />}
+          <div className={`min-h-0 flex-1 ${scriptsOpen ? '' : 'hidden'}`}>
+            <SshScriptsPanel connectionId={tab.connectionId} active={active} />
+          </div>
+          {!scriptsOpen && monitorOpen && sessionId && (
+            <SshMonitor sessionId={sessionId} active={active && connected} />
+          )}
         </div>
 
-        {dirOpen && (
+        {dirOpen && !scriptsOpen && (
           <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel">
             <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-2">
               <button
