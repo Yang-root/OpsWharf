@@ -239,8 +239,8 @@ function requiredDb(input: Record<string, unknown>): number {
 }
 
 /**
- * 注册运维只读工具。
- * 所有写操作、任意命令执行、文件与网络能力都不在此暴露。
+ * 注册运维工具。
+ * 写操作与远程脚本统一标注 write，必须经审批；不暴露本地 shell、文件系统与网络工具。
  */
 export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
   /** 复用最近一次查询结果，供图表工具使用；按连接缓存。 */
