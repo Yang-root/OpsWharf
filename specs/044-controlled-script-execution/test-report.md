@@ -40,6 +40,12 @@
   - 脚本仓储 5、命令构造/转义 4、输入校验 6、审批服务 10、运行历史 3、Agent 工具 5
 - D2 集成测试：9 项通过（`src/main/services/script.service.integration.test.ts`）
 
+## T11 全量回归
+
+- 全量测试：**574 passed / 6 skipped**（69 个测试文件通过，1 个 Mongo 集成文件因未配置 URI 跳过）
+- 历史回归随全量通过：SSH 终端 / SFTP / 主机指标、009 写审批、042 指纹与 TLS、AI 治理与审计
+- `npm run build`：主进程、preload、renderer 均构建通过
+
 ## 复现命令
 
 ```powershell
