@@ -20,6 +20,7 @@ import {
   type PreparedSshScript,
   type SshTarget
 } from '../connectors/ssh.connector'
+import { appendAiAudit } from '../ai/audit'
 import { readConnections, type StoredConnection } from '../models/connection.repository'
 import {
   readScript,
@@ -28,6 +29,7 @@ import {
   saveScript,
   scriptContentHash
 } from '../models/script.repository'
+import { appendScriptRun, readScriptRun, readScriptRuns } from '../models/script-run.repository'
 import { resolveSshTarget } from './ssh.service'
 import {
   assertScriptInput,
@@ -79,6 +81,53 @@ function tail(current: string, chunk: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function statusLabel(status: ScriptRunSummary['status']): string {
+  if (status === 'timedout') return '执行超时'
+  if (status === 'cancelled') return '已取消'
+  if (status === 'failed') return '执行失败'
+  return '执行成功'
+}
+
+function buildAuditEntry(
+  detail: ScriptRunDetail,
+  definition: ScriptInput,
+  origin: 'ui' | 'agent'
+): Parameters<typeof appendAiAudit>[0] {
+  const ok = detail.status === 'succeeded' && detail.verifyStatus !== 'failed'
+  const error = ok
+    ? undefined
+    : detail.status !== 'succeeded'
+      ? `${statusLabel(detail.status)}${detail.exitCode !== null ? `（退出码 ${detail.exitCode}）` : ''}`
+      : '验证脚本未通过'
+
+  return {
+    at: detail.finishedAt ?? new Date().toISOString(),
+    source: origin === 'agent' ? 'agent' : 'user',
+    tool: 'ops_ssh_run_script',
+    connectionId: detail.connectionId,
+    status: ok ? 'ok' : 'error',
+    durationMs: detail.durationMs ?? 0,
+    // 只记元数据，不写脚本内容与参数值，避免凭据进入审计
+    args: JSON.stringify({
+      runId: detail.id,
+      scriptId: definition.id ?? null,
+      scriptName: definition.name,
+      connectionName: detail.connectionName,
+      env: detail.env,
+      contentHash: detail.contentHash.slice(0, 12),
+      interpreter: definition.interpreter,
+      argc: definition.args.length,
+      workdir: definition.workdir,
+      timeoutMs: definition.timeoutMs,
+      exitCode: detail.exitCode,
+      verifyStatus: detail.verifyStatus
+    }),
+    ...(error ? { error } : {}),
+    approval: origin === 'agent' ? 'allowed' : 'not_required',
+    confirmedBy: '用户'
+  }
 }
 
 function buildPreview(input: {
@@ -149,6 +198,7 @@ export async function deleteScriptDefinition(id: string): Promise<void> {
  * 预览 60 秒过期；执行成功后立即失效。
  */
 export async function prepareScriptRun(input: ScriptPrepareInput): Promise<PendingPreview['preview']> {
+  if (!input || typeof input !== 'object') throw new Error('执行参数无效')
   if (input.origin !== 'ui' && input.origin !== 'agent') throw new Error('执行来源无效')
   const sourceCount = (input.scriptId ? 1 : 0) + (input.definition ? 1 : 0)
   if (sourceCount !== 1) throw new Error('scriptId 与 definition 必须二选一')
@@ -214,6 +264,9 @@ export async function prepareScriptRun(input: ScriptPrepareInput): Promise<Pendi
  * 所有安全校验都在这里再做一次，不信任渲染层传来的确认标志。
  */
 export async function executeScriptRun(input: ScriptExecuteInput): Promise<ScriptExecuteResult> {
+  if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
+    throw new Error('执行参数无效')
+  }
   const pending = input.previewId ? previews.get(input.previewId) : null
   if (!pending) throw new Error('预览不存在或已执行，请重新确认')
   if (Date.now() > pending.expiresAtMs) {
@@ -376,6 +429,20 @@ async function runInBackground(
       0,
       new Date(runtime.summary.finishedAt).getTime() - new Date(startedAt).getTime()
     )
+
+    const detail: ScriptRunDetail = {
+      ...runtime.summary,
+      stdout: runtime.stdout,
+      stderr: runtime.stderr,
+      verifyOutput: runtime.verifyOutput,
+      cleanupWarning: runtime.cleanupWarning
+    }
+    try {
+      await appendScriptRun(detail)
+    } catch (error) {
+      console.error('脚本运行历史写入失败', errorMessage(error))
+    }
+    await appendAiAudit(buildAuditEntry(detail, pending.definition, pending.origin))
     emit({ runId, type: 'update', status: runtime.summary.status, exitCode: runtime.summary.exitCode })
   }
 }
@@ -387,10 +454,13 @@ export async function cancelScriptRun(runId: string): Promise<void> {
 }
 
 export function listScriptRunSummaries(input?: ScriptRunQueryInput): ScriptRunSummary[] {
-  const limit = Math.min(Math.max(input?.limit ?? 50, 1), 200)
+  const requested =
+    typeof input?.limit === 'number' && Number.isFinite(input.limit) ? Math.trunc(input.limit) : 50
+  const limit = Math.min(Math.max(requested, 1), 200)
+  const connectionId = typeof input?.connectionId === 'string' ? input.connectionId : ''
   return [...runs.values()]
     .map((item) => item.summary)
-    .filter((item) => !input?.connectionId || item.connectionId === input.connectionId)
+    .filter((item) => !connectionId || item.connectionId === connectionId)
     .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
     .slice(0, limit)
 }
@@ -405,4 +475,26 @@ export function getScriptRunDetail(runId: string): ScriptRunDetail | null {
     verifyOutput: runtime.verifyOutput,
     cleanupWarning: runtime.cleanupWarning
   }
+}
+
+/** 历史列表：优先当前进程内存，再合并持久化记录。 */
+export async function listScriptRuns(input?: ScriptRunQueryInput): Promise<ScriptRunSummary[]> {
+  const requested =
+    typeof input?.limit === 'number' && Number.isFinite(input.limit) ? Math.trunc(input.limit) : 50
+  const limit = Math.min(Math.max(requested, 1), 200)
+  const connectionId = typeof input?.connectionId === 'string' ? input.connectionId : ''
+  const persisted = await readScriptRuns(limit).catch(() => [] as ScriptRunSummary[])
+  const memory = listScriptRunSummaries({ ...input, limit })
+  const merged = new Map<string, ScriptRunSummary>()
+  for (const item of [...persisted, ...memory]) merged.set(item.id, item)
+
+  return [...merged.values()]
+    .filter((item) => !connectionId || item.connectionId === connectionId)
+    .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
+    .slice(0, limit)
+}
+
+/** 运行详情：内存中的活动/最近运行优先，否则读持久化记录。 */
+export async function getScriptRun(runId: string): Promise<ScriptRunDetail | null> {
+  return getScriptRunDetail(runId) ?? (await readScriptRun(runId))
 }

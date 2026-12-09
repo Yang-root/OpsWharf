@@ -14,7 +14,31 @@ const state = vi.hoisted(() => ({
     cancelled: false,
     exitCode: 0 as number | null,
     signal: null as string | null
+  },
+  captured: {
+    runs: [] as Array<{ id: string; stdout: string; status: string; cleanupWarning: string | null }>,
+    audits: [] as Array<{
+      tool: string
+      status: string
+      approval: string
+      connectionId: string
+      args: string
+    }>
   }
+}))
+
+vi.mock('../models/script-run.repository', () => ({
+  appendScriptRun: vi.fn(async (detail: (typeof state.captured.runs)[number]) => {
+    state.captured.runs.push(detail)
+  }),
+  readScriptRuns: vi.fn(async () => []),
+  readScriptRun: vi.fn(async () => null)
+}))
+
+vi.mock('../ai/audit', () => ({
+  appendAiAudit: vi.fn(async (entry: (typeof state.captured.audits)[number]) => {
+    state.captured.audits.push(entry)
+  })
 }))
 
 vi.mock('../models/connection.repository', () => ({
@@ -140,6 +164,8 @@ describe('脚本两阶段审批', () => {
       exitCode: 0,
       signal: null
     }
+    state.captured.runs.length = 0
+    state.captured.audits.length = 0
     vi.mocked(prepareSshScript).mockClear()
   })
 
@@ -228,5 +254,28 @@ describe('脚本两阶段审批', () => {
     expect(detail.exitCode).toBe(0)
     expect(detail.verifyStatus).toBe('passed')
     expect(detail.origin).toBe('ui')
+
+    await vi.waitFor(() => {
+      expect(state.captured.runs).toHaveLength(1)
+      expect(state.captured.audits).toHaveLength(1)
+    })
+    expect(state.captured.runs[0]).toMatchObject({ id: runId, cleanupWarning: null })
+    expect(state.captured.audits[0]).toMatchObject({
+      tool: 'ops_ssh_run_script',
+      status: 'ok',
+      approval: 'not_required',
+      connectionId: 'conn-ssh'
+    })
+    expect(state.captured.audits[0].args).not.toContain(baseInput.content)
+  })
+
+  it('Agent 审批通过后审计记录 allowed 与审批 id', async () => {
+    const preview = await prepareScriptRun({ origin: 'agent', definition: baseInput })
+    const { runId } = await executeScriptRun({ previewId: preview.previewId, approvalId: 'approval-1' })
+    await waitForDetail(runId)
+    await vi.waitFor(() => expect(state.captured.audits).toHaveLength(1))
+
+    expect(state.captured.audits[0]).toMatchObject({ approval: 'allowed', status: 'ok' })
+    expect(state.captured.audits[0].args).toContain('检查脚本')
   })
 })
