@@ -4,7 +4,7 @@
 
 | 编号 | 任务 | 完成标准 | 状态 |
 |---|---|---|---|
-| T1 | 定义接口契约 | `shared/api.ts` 增加脚本定义、预览、运行摘要/详情、`ScriptRunEvent` 与 `scripts:*` 通道类型；`DesktopApi` 与 preload 类型同步；typecheck 通过 | 待办 |
+| T1 | 定义接口契约 | `shared/api.ts` 增加脚本定义、预览、运行摘要/详情、`ScriptRunEvent` 与 `scripts:*` 通道类型；`DesktopApi` 与 preload 类型同步；typecheck 通过 | 完成 |
 | T2 | 脚本仓储与版本 | 新增 `models/script.repository.ts`：`scripts.json` 读写、保存时版本 +1、保留最近 5 版、计算 `contentHash`；单测覆盖新建/更新/删除/哈希变化 | 待办 |
 | T3 | SSH 脚本执行器 | `ssh.connector.ts` 新增独立连接 + SFTP 上传 + `client.exec` 执行；参数逐项 POSIX 转义、`LC_ALL=C`、无 PTY；返回实时输出、退出码与截断标记；单测覆盖转义与路径 | 待办 |
 | T4 | 输入与路径校验 | service 层校验：SSH 类型、解释器白名单、workdir 在 home 内、`..`/绝对路径/符号链接逃逸拒绝、脚本 ≤64 KB、超时 1s–10min；单测覆盖全部拒绝用例 | 待办 |

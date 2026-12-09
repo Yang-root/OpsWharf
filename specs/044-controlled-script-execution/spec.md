@@ -176,7 +176,7 @@ export interface ScriptRunEvent {
 ```ts
 'scripts:list'    : () => Promise<ScriptDefinition[]>
 'scripts:save'    : (input: ScriptInput) => Promise<ScriptDefinition>
-'scripts:delete'  : (id: string) => Promise<void>
+'scripts:remove'  : (id: string) => Promise<void>
 'scripts:prepare' : (input: { scriptId?: string; definition?: ScriptInput; verify?: ScriptVerifyInput; origin: 'ui' | 'agent' }) => Promise<ScriptRunPreview>
 'scripts:execute' : (input: { previewId: string; approvalId?: string; confirmedProd?: boolean }) => Promise<{ runId: string }>
 'scripts:cancel'  : (runId: string) => Promise<void>
