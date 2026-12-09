@@ -464,10 +464,10 @@ export function AiPanel({ onClose }: AiPanelProps) {
                               scrollToMessage(message.id)
                             }}
                             title={message.text}
-                            className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-[12px] transition-all ${
+                            className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-[12px] transition-colors ${
                               active
-                                ? 'bg-panel-soft font-medium text-ink shadow-[0_2px_8px_rgba(0,0,0,0.42)]'
-                                : 'text-muted hover:bg-panel-soft/60 hover:text-ink hover:shadow-[0_1px_3px_rgba(0,0,0,0.28)]'
+                                ? 'bg-panel-soft font-medium text-ink shadow-[0_1px_3px_rgba(0,0,0,0.35)]'
+                                : 'text-muted hover:bg-panel-soft/60 hover:text-ink'
                             }`}
                           >
                             {message.text || '（附件消息）'}
