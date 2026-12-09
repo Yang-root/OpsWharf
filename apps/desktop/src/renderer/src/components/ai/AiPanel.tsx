@@ -459,18 +459,23 @@ export function AiPanel({ onClose }: AiPanelProps) {
                           <button
                             key={message.id}
                             type="button"
+                            onMouseEnter={() => setHoverTick(index)}
                             onClick={() => {
                               setHoverTick(index)
                               scrollToMessage(message.id)
                             }}
                             title={message.text}
-                            className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-[12px] transition-colors ${
-                              active
-                                ? 'bg-panel-soft font-medium text-ink shadow-[0_1px_3px_rgba(0,0,0,0.35)]'
-                                : 'text-muted hover:bg-panel-soft/60 hover:text-ink'
-                            }`}
+                            className="group block w-full py-0.5 text-left"
                           >
-                            {message.text || '（附件消息）'}
+                            <span
+                              className={`inline-block max-w-full truncate rounded-full px-3 py-1 align-middle text-[12px] transition-colors ${
+                                active
+                                  ? 'bg-ink font-medium text-panel'
+                                  : 'text-muted group-hover:bg-panel-soft/60 group-hover:text-ink'
+                              }`}
+                            >
+                              {message.text || '（附件消息）'}
+                            </span>
                           </button>
                         )
                       })}
