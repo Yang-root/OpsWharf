@@ -13,7 +13,7 @@
 | T7 | IPC 与推送 | 新增 `controllers/script.controller.ts` 并注册到主进程；preload 暴露 `scripts:*`；运行事件经 `scripts:event` 推送；无非法参数旁路 | 完成 |
 | T8 | Agent 工具 | 新增 `ops_ssh_run_script`，`kind=execute`；校验连接在 scope 内；审批详情展示脚本全文、目标、参数、超时；返回结果必含 `verifyStatus`；单测覆盖 scope 外拒绝与审批拒绝 | 完成（真实审批链路见 T10） |
 | T9 | SSH 脚本界面 | SSH 工作区新增「脚本」页签：脚本库、编辑器、预览确认弹层、生产环境连接名确认、输出面板、取消、历史；手工走查 P1–P12 | 完成（手工走查并入 T10） |
-| T10 | D2 真实验收 | 用 D2 SSH（`127.0.0.1:22022`）验证 echo、参数注入、workdir、超时、取消、输出截断、验证脚本、临时目录清理；产出 `test-report.md` | 待办 |
+| T10 | D2 真实验收 | 用 D2 SSH（`127.0.0.1:22022`）验证 echo、参数注入、workdir、超时、取消、输出截断、验证脚本、临时目录清理；产出 `test-report.md` | 完成（真机 P1–P9 通过；UI 人工走查与 Agent 真实会话未执行，见验收报告） |
 | T11 | 回归与收尾 | typecheck / build / test 全绿；SSH 终端/SFTP/指标、009 审批、042 指纹与 TLS 不退化；更新开发计划状态并提交 | 待办 |
 
 ## 依赖顺序
