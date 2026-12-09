@@ -153,6 +153,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const previousModeRef = useRef(aiMode)
   const [showScrollToLatest, setShowScrollToLatest] = useState(false)
   const [hoverTick, setHoverTick] = useState<number | null>(null)
+  const [navHovered, setNavHovered] = useState(false)
 
   const modeUsage = usage?.[aiMode] ?? null
   const contextPercent = modeUsage?.percent ?? null
@@ -395,7 +396,90 @@ export function AiPanel({ onClose }: AiPanelProps) {
         </div>
       ) : (
         <>
-          <div className="relative min-h-0 flex-1">
+          <div className="relative flex min-h-0 flex-1">
+          {userMessages.length >= 2 && (
+            <div className="relative w-11 shrink-0">
+              <div
+                className="absolute left-0 top-1/2 z-10 -translate-y-1/2 py-2"
+                onMouseEnter={() => setNavHovered(true)}
+                onMouseLeave={() => {
+                  setNavHovered(false)
+                  setHoverTick(null)
+                }}
+              >
+                <nav
+                  aria-label="对话历史"
+                  className={`flex max-h-[70vh] flex-col items-center ${
+                    navHovered ? 'overflow-y-auto' : 'overflow-hidden'
+                  }`}
+                >
+                  {userMessages.map((message, turnIndex) => {
+                    if (!navHovered && turnIndex < userMessages.length - 5) return null
+                    // 悬停刻度呈镜头效果：选中最长，向两侧按距离递减
+                    const distance = hoverTick === null ? null : Math.abs(turnIndex - hoverTick)
+                    const width =
+                      distance === null ? 10 : distance === 0 ? 34 : distance === 1 ? 22 : distance === 2 ? 14 : 10
+                    const opacity =
+                      distance === null
+                        ? 0.35
+                        : distance === 0
+                          ? 0.85
+                          : distance === 1
+                            ? 0.5
+                            : distance === 2
+                              ? 0.32
+                              : 0.2
+                    return (
+                      <button
+                        key={message.id}
+                        type="button"
+                        onClick={() => scrollToMessage(message.id)}
+                        onMouseEnter={() => setHoverTick(turnIndex)}
+                        title={`第 ${turnIndex + 1} 条提问：${message.text.slice(0, 50)}`}
+                        aria-label={`跳转到第 ${turnIndex + 1} 条提问`}
+                        className="flex h-[7px] w-11 shrink-0 items-center justify-center"
+                      >
+                        <span
+                          className="h-[3px] rounded-full bg-muted transition-all duration-150 ease-out"
+                          style={{ width, opacity }}
+                        />
+                      </button>
+                    )
+                  })}
+                </nav>
+                {navHovered ? (
+                  <div className="absolute left-full top-1/2 z-20 ml-2 w-[260px] -translate-y-1/2 rounded-xl border border-line bg-panel p-2 shadow-xl">
+                    <p className="px-2 pb-1 text-[12px] font-medium text-muted">
+                      对话记录 · {userMessages.length}
+                    </p>
+                    <div className="max-h-[60vh] overflow-y-auto">
+                      {userMessages.map((message, index) => {
+                        const active = index === (hoverTick ?? userMessages.length - 1)
+                        return (
+                          <button
+                            key={message.id}
+                            type="button"
+                            onClick={() => {
+                              setHoverTick(index)
+                              scrollToMessage(message.id)
+                            }}
+                            title={message.text}
+                            className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-[12px] transition-colors ${
+                              active
+                                ? 'border-b-2 border-brand bg-panel-soft font-medium text-ink'
+                                : 'text-muted hover:bg-panel-soft/60 hover:text-ink'
+                            }`}
+                          >
+                            {message.text || '（附件消息）'}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
           <div
             ref={listRef}
             role="region"
@@ -406,7 +490,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
               followingRef.current = nearBottom
               setShowScrollToLatest(!nearBottom)
             }}
-            className="h-full space-y-4 overflow-y-auto overscroll-contain px-3 py-4"
+            className="h-full min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3 py-4"
           >
             {messages.length === 0 ? (
               <div className="flex h-full items-center justify-center">
@@ -461,46 +545,6 @@ export function AiPanel({ onClose }: AiPanelProps) {
               })
             )}
           </div>
-          {userMessages.length >= 2 && (
-            <nav
-              aria-label="对话导航"
-              onMouseLeave={() => setHoverTick(null)}
-              className="pointer-events-none absolute right-3 top-1/2 z-10 flex max-h-[80%] -translate-y-1/2 flex-col items-center overflow-hidden py-1"
-            >
-              {userMessages.map((message, turnIndex) => {
-                // 悬停刻度呈镜头效果：选中最长，向两侧按距离递减
-                const distance = hoverTick === null ? null : Math.abs(turnIndex - hoverTick)
-                const width =
-                  distance === null ? 10 : distance === 0 ? 34 : distance === 1 ? 22 : distance === 2 ? 14 : 10
-                const opacity =
-                  distance === null
-                    ? 0.35
-                    : distance === 0
-                      ? 0.85
-                      : distance === 1
-                        ? 0.5
-                        : distance === 2
-                          ? 0.32
-                          : 0.2
-                return (
-                  <button
-                    key={message.id}
-                    type="button"
-                    onClick={() => scrollToMessage(message.id)}
-                    onMouseEnter={() => setHoverTick(turnIndex)}
-                    title={`第 ${turnIndex + 1} 条提问：${message.text.slice(0, 50)}`}
-                    aria-label={`跳转到第 ${turnIndex + 1} 条提问`}
-                    className="pointer-events-auto flex h-[7px] w-11 shrink-0 items-center justify-center"
-                  >
-                    <span
-                      className="h-[3px] rounded-full bg-muted transition-all duration-150 ease-out"
-                      style={{ width, opacity }}
-                    />
-                  </button>
-                )
-              })}
-            </nav>
-          )}
           {showScrollToLatest && (
             <button
               type="button"
