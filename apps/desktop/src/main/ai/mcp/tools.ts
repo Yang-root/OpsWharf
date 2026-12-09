@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readConnections } from '../../models/connection.repository'
 import type {
   AiGovernancePolicy,
@@ -8,6 +9,10 @@ import type {
   ChartType,
   MongoQueryResult,
   QueryResult,
+  ScriptInterpreter,
+  ScriptRunDetail,
+  ScriptRunPreview,
+  ScriptVerifyInput,
   SqlOptimizationReport
 } from '../../../shared/api'
 import {
@@ -27,6 +32,12 @@ import {
   runQuery
 } from '../../services/query.service'
 import { listDiagnosisPlaybooks, runDiagnosis } from '../../services/diagnosis.service'
+import {
+  executeScriptRun,
+  getScriptRun,
+  prepareScriptRun,
+  waitForScriptRun
+} from '../../services/script.service'
 import { aggregateDocuments, findDocuments } from '../../services/mongodb.service'
 import { listScheduledRuns } from '../../services/scheduler.service'
 import { compareSqlPlans, explainSql } from '../../services/sql-optimize.service'
@@ -98,6 +109,58 @@ function summarizeOptimization(report: SqlOptimizationReport): Record<string, un
     warnings: report.warnings,
     nodes: report.nodes.slice(0, 10),
     suggestions: report.suggestions.slice(0, 8)
+  }
+}
+
+/** 脚本审批弹层：全文展示，绑定目标、解释器、参数、目录、超时与哈希。 */
+function scriptApprovalDetail(preview: ScriptRunPreview): string {
+  const lines = [
+    `目标：${preview.connectionName}（${preview.env}）`,
+    `脚本：${preview.scriptName}`,
+    `解释器：${preview.interpreter}`,
+    `工作目录：${preview.workdir || 'home'}`,
+    `超时：${Math.round(preview.timeoutMs / 1000)} 秒`,
+    `内容哈希：${preview.contentHash.slice(0, 12)}`,
+    `参数：${preview.args.length === 0 ? '无' : preview.args.map((arg, index) => `${index + 1}. ${arg}`).join('\n')}`,
+    `验证脚本：${preview.verify ? `${preview.verify.interpreter}，${Math.round(preview.verify.timeoutMs / 1000)} 秒` : '无'}`,
+    '',
+    '----- 脚本全文 -----',
+    preview.content,
+    ...(preview.verify ? ['', '----- 验证脚本全文 -----', preview.verify.content] : [])
+  ]
+  return lines.join('\n')
+}
+
+function normalizeScriptVerify(value: unknown): ScriptVerifyInput | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const content = typeof record.content === 'string' ? record.content : ''
+  if (!content.trim()) return undefined
+  return {
+    interpreter: (typeof record.interpreter === 'string'
+      ? record.interpreter
+      : 'bash') as ScriptVerifyInput['interpreter'],
+    content,
+    timeoutMs: typeof record.timeoutMs === 'number' ? record.timeoutMs : 30_000
+  }
+}
+
+/** 只向模型返回状态与输出尾部；完整输出留在工作区。 */
+function summarizeScriptRun(run: ScriptRunDetail): Record<string, unknown> {
+  const tail = 4_000
+  return {
+    displayedIn: 'workspace',
+    runId: run.id,
+    status: run.status,
+    exitCode: run.exitCode,
+    verifyStatus: run.verifyStatus,
+    durationMs: run.durationMs,
+    outputTruncated: run.outputTruncated,
+    stdoutTail: run.stdout.slice(-tail),
+    stderrTail: run.stderr.slice(-tail),
+    verifyOutputTail: run.verifyOutput.slice(-tail),
+    cleanupWarning: run.cleanupWarning,
+    note: '完整输出已显示在 SSH 脚本面板。退出码 0 不等于目标达成；必须结合 verifyStatus、stderr 与输出给出结论，验证未通过时不要声称已修复。'
   }
 }
 
@@ -1117,6 +1180,167 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
 
         return writeConnectionFile(connectionId, remotePath, content)
       })
+    },
+    {
+      name: 'ops_ssh_run_script',
+      description:
+        '在指定 SSH 主机执行受控脚本（写/执行类，必须用户审批）。可选择已保存脚本或提供临时脚本；审批弹层会展示目标环境、脚本全文、参数、工作目录、超时与哈希。首期仅 Linux/POSIX，解释器限 bash/sh/python3，每次执行单独审批。返回运行状态、退出码、验证结果与输出尾部；退出码 0 不代表目标达成。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          scriptId: {
+            type: 'string',
+            description: '已保存脚本 ID；与 content 二选一'
+          },
+          content: {
+            type: 'string',
+            description: '临时脚本内容；与 scriptId 二选一，最多 64 KB'
+          },
+          name: {
+            type: 'string',
+            description: '临时脚本名称，默认「临时脚本」'
+          },
+          interpreter: {
+            type: 'string',
+            enum: ['bash', 'sh', 'python3'],
+            description: '临时脚本解释器，默认 bash'
+          },
+          args: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '逐个传入的参数，不做 shell 字符串拼接'
+          },
+          workdir: {
+            type: 'string',
+            description: '相对远程 home 的子目录，默认 home'
+          },
+          timeoutMs: {
+            type: 'number',
+            description: '执行超时，1000-600000 毫秒，默认 60000'
+          },
+          verify: {
+            type: 'object',
+            description: '可选验证脚本；主脚本成功后执行，结果单独返回',
+            properties: {
+              interpreter: { type: 'string', enum: ['bash', 'sh', 'python3'] },
+              content: { type: 'string' },
+              timeoutMs: { type: 'number' }
+            },
+            required: ['content'],
+            additionalProperties: false
+          }
+        },
+        required: ['connectionId'],
+        additionalProperties: false
+      },
+      handler: async (input) => {
+        const started = Date.now()
+        const connectionId = requiredString(input, 'connectionId')
+        const scriptId = optionalString(input, 'scriptId')
+        const content = optionalString(input, 'content')
+        if ((scriptId ? 1 : 0) + (content ? 1 : 0) !== 1) {
+          throw new Error('scriptId 与 content 必须二选一')
+        }
+
+        const rawArgs = input.args
+        if (
+          rawArgs !== undefined &&
+          (!Array.isArray(rawArgs) || rawArgs.some((arg) => typeof arg !== 'string'))
+        ) {
+          throw new Error('参数 args 必须是字符串数组')
+        }
+        const args = (rawArgs as string[] | undefined) ?? []
+        if (input.timeoutMs !== undefined && typeof input.timeoutMs !== 'number') {
+          throw new Error('参数 timeoutMs 必须是数字')
+        }
+
+        const definition = content
+          ? {
+              name: optionalString(input, 'name') ?? '临时脚本',
+              connectionId,
+              interpreter: (optionalString(input, 'interpreter') ?? 'bash') as ScriptInterpreter,
+              content,
+              args,
+              workdir: optionalString(input, 'workdir') ?? '',
+              timeoutMs: (input.timeoutMs as number | undefined) ?? 60_000
+            }
+          : undefined
+
+        if (definition) assertInScope(options.scope(), connectionId)
+
+        const auditArgs = JSON.stringify({
+          scriptId: scriptId ?? null,
+          scriptName: definition?.name ?? null,
+          interpreter: definition?.interpreter ?? null,
+          argc: definition?.args.length ?? null,
+          workdir: definition?.workdir ?? null,
+          timeoutMs: definition?.timeoutMs ?? null
+        })
+        const auditFailure = (message: string, approval?: 'denied'): void => {
+          void options.audit({
+            at: new Date().toISOString(),
+            source: 'agent',
+            tool: 'ops_ssh_run_script',
+            connectionId,
+            status: 'error',
+            durationMs: Date.now() - started,
+            args: auditArgs,
+            error: message,
+            ...(approval ? { approval, confirmedBy: 'local-user' } : {})
+          })
+        }
+
+        const verify = normalizeScriptVerify(input.verify)
+        let preview: ScriptRunPreview
+        try {
+          preview = await prepareScriptRun({
+            origin: 'agent',
+            ...(scriptId ? { scriptId } : { definition: definition as NonNullable<typeof definition> }),
+            ...(verify ? { verify } : {})
+          })
+          if (scriptId && preview.connectionId !== connectionId) {
+            throw new Error('该脚本不属于指定连接')
+          }
+          assertInScope(options.scope(), preview.connectionId)
+        } catch (cause) {
+          auditFailure(cause instanceof Error ? cause.message : String(cause))
+          throw cause
+        }
+
+        const approved = await options.requestApproval({
+          title: `执行脚本「${preview.scriptName}」`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: scriptApprovalDetail(preview)
+        })
+        if (!approved) {
+          const message = '用户拒绝执行脚本，已取消'
+          auditFailure(message, 'denied')
+          throw new Error(message)
+        }
+
+        let runId: string
+        try {
+          const result = await executeScriptRun({
+            previewId: preview.previewId,
+            approvalId: randomUUID()
+          })
+          runId = result.runId
+        } catch (cause) {
+          auditFailure(cause instanceof Error ? cause.message : String(cause))
+          throw cause
+        }
+
+        await waitForScriptRun(runId)
+        const run = await getScriptRun(runId)
+        if (!run) {
+          return { runId, status: 'unknown', note: '运行已提交，但详情暂时不可用' }
+        }
+        options.publishWorkspace?.({ kind: 'open', connectionId: preview.connectionId, workspace: 'ssh' })
+        return summarizeScriptRun(run)
+      }
     },
     {
       name: 'ops_task_history',
