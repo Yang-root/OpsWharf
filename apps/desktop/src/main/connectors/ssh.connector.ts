@@ -771,7 +771,16 @@ export async function prepareSshScript(
     const home = await sftpRealpath(sftp, '.')
     const runDir = `${home}/.opswharf/runs/${input.runId}`
     const scriptPath = `${runDir}/script.${scriptFileExtension(input.interpreter)}`
-    const cwd = input.workdir ? `${home}/${input.workdir}` : home
+    const requestedCwd = input.workdir ? `${home}/${input.workdir}` : home
+
+    // 解析真实路径后再校验，阻止 home 内符号链接指向外部目录
+    const resolvedCwd = (
+      await execCommand(client, `realpath -e ${posixQuote(requestedCwd)}`, 5_000, '校验远程工作目录超时')
+    ).trim()
+    const homePrefix = home.endsWith('/') ? home : `${home}/`
+    if (!resolvedCwd || (resolvedCwd !== home && !resolvedCwd.startsWith(homePrefix))) {
+      throw new Error('工作目录越出 home，已拒绝执行')
+    }
 
     await execCommand(client, `mkdir -p ${posixQuote(runDir)}`, 5_000, '创建远程脚本目录超时')
     await sftpWriteFile(sftp, scriptPath, input.content)
@@ -786,7 +795,7 @@ export async function prepareSshScript(
       client,
       runDir,
       scriptPath,
-      cwd,
+      cwd: resolvedCwd,
       cleanup: async () => {
         try {
           await execCommand(client, `rm -rf ${posixQuote(runDir)}`, 5_000, '清理远程脚本目录超时')

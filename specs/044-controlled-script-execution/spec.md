@@ -178,7 +178,7 @@ export interface ScriptRunEvent {
 'scripts:save'    : (input: ScriptInput) => Promise<ScriptDefinition>
 'scripts:remove'  : (id: string) => Promise<void>
 'scripts:prepare' : (input: { scriptId?: string; definition?: ScriptInput; verify?: ScriptVerifyInput; origin: 'ui' | 'agent' }) => Promise<ScriptRunPreview>
-'scripts:execute' : (input: { previewId: string; approvalId?: string; confirmedProd?: boolean }) => Promise<{ runId: string }>
+'scripts:execute' : (input: { previewId: string; approvalId?: string; confirmedName?: string }) => Promise<{ runId: string }>
 'scripts:cancel'  : (runId: string) => Promise<void>
 'scripts:runs'    : (input?: { connectionId?: string; limit?: number }) => Promise<ScriptRunSummary[]>
 'scripts:runDetail': (runId: string) => Promise<ScriptRunDetail>

@@ -1251,8 +1251,8 @@ export interface ScriptExecuteInput {
   previewId: string
   /** Agent 审批请求 id；界面本地执行为空 */
   approvalId?: string
-  /** 生产连接必须由界面确认；服务端会再次校验 */
-  confirmedProd?: boolean
+  /** 生产连接必须由界面让用户输入连接名，服务端逐字比对 */
+  confirmedName?: string
 }
 
 export interface ScriptExecuteResult {
