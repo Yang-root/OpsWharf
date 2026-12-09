@@ -448,11 +448,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   })}
                 </nav>
                 {navHovered ? (
-                  <div className="absolute left-full top-1/2 z-20 ml-2 w-[260px] -translate-y-1/2 rounded-xl border border-line bg-panel p-2 shadow-xl">
+                  <div className="absolute left-full top-1/2 z-20 w-[260px] -translate-y-1/2 rounded-xl border border-line bg-panel p-2 shadow-xl">
                     <p className="px-2 pb-1 text-[12px] font-medium text-muted">
                       对话记录 · {userMessages.length}
                     </p>
-                    <div className="max-h-[60vh] overflow-y-auto">
+                    <div className="max-h-[60vh] overflow-y-auto overscroll-contain pr-1">
                       {userMessages.map((message, index) => {
                         const active = index === (hoverTick ?? userMessages.length - 1)
                         return (
@@ -466,7 +466,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                             title={message.text}
                             className={`block w-full truncate rounded-md px-2 py-1.5 text-left text-[12px] transition-colors ${
                               active
-                                ? 'border-b-2 border-brand bg-panel-soft font-medium text-ink'
+                                ? 'bg-panel-soft font-medium text-ink shadow-[0_1px_3px_rgba(0,0,0,0.35)]'
                                 : 'text-muted hover:bg-panel-soft/60 hover:text-ink'
                             }`}
                           >
