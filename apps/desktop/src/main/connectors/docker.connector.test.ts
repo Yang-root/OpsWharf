@@ -9,14 +9,17 @@ import {
   buildComposeConfigCommand,
   buildComposeUpCommand,
   buildDockerActionCommand,
+  buildDockerInspectCommand,
   buildDockerLogsCommand,
   buildDockerPsCommand,
   buildDockerVersionCommand,
   deriveComposeProjects,
   healthFromStatus,
+  inspectDockerContainer,
   parseComposeProjects,
   parseComposeServices,
   parseDockerContainers,
+  parseDockerInspect,
   parseDockerVersion,
   readDockerContainerLogs,
   runDockerContainerAction,
@@ -108,6 +111,13 @@ describe('Docker 固定命令构造', () => {
     for (const value of ['', 'abc;rm -rf /', '../etc', 'a b', 'a/b', '-abc', 'a'.repeat(129)]) {
       expect(() => buildDockerLogsCommand(value)).toThrow()
     }
+    expect(() => buildDockerInspectCommand('$(id)')).toThrow()
+  })
+
+  it('容器详情命令固定且转义 ID', () => {
+    expect(buildDockerInspectCommand('abc-123')).toBe(
+      `docker inspect --format '{{json .}}' 'abc-123' 2>&1`
+    )
   })
 
   it('日志行数超范围或非整数时拒绝', () => {
@@ -262,6 +272,37 @@ describe('Docker 输出解析', () => {
     expect(healthFromStatus('Up 1 second (health: starting)')).toBe('starting')
     expect(healthFromStatus('Exited (0) 1 minute ago')).toBe('none')
   })
+
+  it('解析 container inspect 的重启次数、退出码与挂载', () => {
+    const parsed = parseDockerInspect(
+      JSON.stringify({
+        RestartCount: 3,
+        State: { ExitCode: 0 },
+        Mounts: [
+          { Type: 'volume', Name: 'data', Source: '/v/data', Destination: '/data' },
+          { Type: 'bind', Source: '/srv/app', Destination: '/app' }
+        ]
+      })
+    )
+    expect(parsed.restartCount).toBe(3)
+    expect(parsed.exitCode).toBe(0)
+    expect(parsed.mounts).toHaveLength(2)
+    expect(parsed.mounts[0]).toContain('volume:data')
+  })
+
+  it('inspect 输出损坏或缺失字段时不猜测', () => {
+    expect(() => parseDockerInspect('not-json')).toThrow('合法 JSON')
+    expect(parseDockerInspect('{}')).toEqual({
+      restartCount: null,
+      exitCode: null,
+      mounts: [],
+      hasHealthcheck: false
+    })
+    expect(
+      parseDockerInspect(JSON.stringify({ State: { ExitCode: 0, Health: { Status: 'healthy' } } }))
+        .hasHealthcheck
+    ).toBe(true)
+  })
 })
 
 describe('Docker 错误文案', () => {
@@ -307,5 +348,17 @@ describe('Docker 只读执行', () => {
       exitCode: 1
     })
     await expect(runDockerContainerAction(client, 'abc', 'restart')).rejects.toThrow('Docker 权限')
+  })
+
+  it('容器详情读取返回结构化字段', async () => {
+    const client = createFakeClient({
+      stdout: JSON.stringify({ RestartCount: 1, State: { ExitCode: 137 }, Mounts: [] })
+    })
+    await expect(inspectDockerContainer(client, 'abc')).resolves.toEqual({
+      restartCount: 1,
+      exitCode: 137,
+      mounts: [],
+      hasHealthcheck: false
+    })
   })
 })

@@ -9,6 +9,7 @@ import { AlertsView } from './components/alerts/AlertsView'
 import { DashboardView } from './components/dashboard/DashboardView'
 import { TrendsView } from './components/trends/TrendsView'
 import { DiagnosisView } from './components/diagnosis/DiagnosisView'
+import { FaultView } from './components/fault/FaultView'
 import { InspectionView } from './components/inspection/InspectionView'
 import { ScheduledView } from './components/scheduled/ScheduledView'
 import { SettingsView } from './components/settings/SettingsView'
@@ -131,6 +132,8 @@ export default function App() {
                 <AlertsView />
               ) : view === 'diagnosis' ? (
                 <DiagnosisView />
+              ) : view === 'fault' ? (
+                <FaultView />
               ) : (
                 <InspectionView />
               )}

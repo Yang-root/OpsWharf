@@ -85,6 +85,56 @@ export function buildDockerLogsCommand(containerId: string, tail?: number): stri
   return `docker logs --tail ${lines} --timestamps ${posixQuote(id)} 2>&1`
 }
 
+/** 只取恢复判定需要的字段：重启次数、退出码与挂载（用于有状态启发式）。 */
+export function buildDockerInspectCommand(containerId: string): string {
+  return `docker inspect --format '{{json .}}' ${posixQuote(assertContainerId(containerId))} 2>&1`
+}
+
+export interface DockerContainerInspect {
+  restartCount: number | null
+  exitCode: number | null
+  mounts: string[]
+  /** 配置层是否存在 healthcheck；容器退出后 Status 文本不再包含健康信息 */
+  hasHealthcheck: boolean
+}
+
+/** 解析 docker inspect；字段缺失按 null 处理，不猜测。 */
+export function parseDockerInspect(raw: string): DockerContainerInspect {
+  let value: unknown
+  try {
+    value = JSON.parse(raw.trim())
+  } catch {
+    throw new Error('Docker inspect 输出不是合法 JSON')
+  }
+  if (!value || typeof value !== 'object') throw new Error('Docker inspect 输出格式无效')
+  const record = value as {
+    RestartCount?: unknown
+    State?: { ExitCode?: unknown; Health?: unknown }
+    Mounts?: Array<{ Type?: unknown; Name?: unknown; Source?: unknown; Destination?: unknown }>
+  }
+
+  const restartCount = Number.isInteger(record.RestartCount) ? (record.RestartCount as number) : null
+  const exitCode = Number.isInteger(record.State?.ExitCode)
+    ? (record.State?.ExitCode as number)
+    : null
+  const mounts = Array.isArray(record.Mounts)
+    ? record.Mounts.map((mount) => {
+        const type = typeof mount.Type === 'string' ? mount.Type : 'mount'
+        const name = typeof mount.Name === 'string' && mount.Name ? `:${mount.Name}` : ''
+        const source = typeof mount.Source === 'string' ? mount.Source : ''
+        const destination = typeof mount.Destination === 'string' ? mount.Destination : ''
+        return `${type}${name}:${source} -> ${destination}`
+      })
+    : []
+
+  return {
+    restartCount,
+    exitCode,
+    mounts,
+    hasHealthcheck: record.State?.Health !== undefined && record.State?.Health !== null
+  }
+}
+
 export function buildComposeLsCommand(): string {
   return 'docker compose ls --all --format json'
 }
@@ -637,6 +687,22 @@ export async function readDockerContainerLogs(
   }
 
   return { text: output, truncated: result.truncated }
+}
+
+/** 读取容器重启次数、退出码与挂载；失败时由调用方记录证据缺口。 */
+export async function inspectDockerContainer(
+  client: Client,
+  containerId: string
+): Promise<DockerContainerInspect> {
+  const result = await execDockerCommand(client, buildDockerInspectCommand(containerId))
+  if (result.timedOut) {
+    throw new Error(`读取容器详情超时（${DOCKER_READ_TIMEOUT_MS / 1000} 秒）`)
+  }
+  const output = result.stdout.trim() || result.stderr.trim()
+  if (result.exitCode !== 0) {
+    throw new Error(toFriendlyDockerMessage(output || '读取容器详情失败'))
+  }
+  return parseDockerInspect(result.stdout)
 }
 
 /** 执行受控容器动作；超时不宣称成功，提示可能仍在目标机执行。 */

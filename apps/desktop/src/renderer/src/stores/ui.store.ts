@@ -24,6 +24,7 @@ export type AppView =
   | 'scheduled'
   | 'alerts'
   | 'diagnosis'
+  | 'fault'
 
 interface UiState {
   confirmation: Confirmation | null

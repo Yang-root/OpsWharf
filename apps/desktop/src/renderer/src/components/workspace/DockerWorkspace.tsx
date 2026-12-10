@@ -13,12 +13,16 @@ import {
   RotateCcw,
   Rocket,
   Server,
+  ShieldAlert,
   Square,
   Terminal,
   X,
   XCircle
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { notify } from '../../lib/feedback'
+import { useFaultStore } from '../../stores/fault.store'
+import { useUiStore } from '../../stores/ui.store'
 import type {
   DeployDetail,
   DeployEvent,
@@ -505,6 +509,21 @@ export function DockerWorkspace({
     }
   }
 
+  async function handleStartFault(container: DockerContainerInfo): Promise<void> {
+    const store = useFaultStore.getState()
+    const event = await store.create({
+      connectionId,
+      containerId: container.id,
+      source: 'manual',
+      note: `从 Docker 容器 ${container.name} 发起`
+    })
+    if (!event) {
+      notify(store.error ?? '发起故障处理失败', 'error')
+      return
+    }
+    useUiStore.getState().setView('fault')
+  }
+
   const overviewReady = overview !== null
   const actionProdReady =
     actionPreview?.env !== 'prod' || actionProdName === actionPreview?.connectionName
@@ -701,6 +720,19 @@ export function DockerWorkspace({
                               </span>
                             </td>
                             <td className="whitespace-nowrap px-2 py-1.5 text-right">
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  void handleStartFault(container)
+                                }}
+                                disabled={actionBusy}
+                                className="btn btn-ghost h-6 px-1.5 text-[11px]"
+                                title="发起故障处理"
+                              >
+                                <ShieldAlert size={11} />
+                                故障
+                              </button>
                               <button
                                 type="button"
                                 onClick={(event) => {
@@ -1189,6 +1221,22 @@ export function DockerWorkspace({
                         )}
                         按此版本重新部署
                       </button>
+                      {historyDetail.healthStatus === 'failed' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            useFaultStore.getState().requestCreate({
+                              connectionId: historyDetail.connectionId,
+                              project: historyDetail.project
+                            })
+                            useUiStore.getState().setView('fault')
+                          }}
+                          className="btn btn-secondary h-7 px-2 text-[12px]"
+                        >
+                          <ShieldAlert size={12} />
+                          发起故障处理
+                        </button>
+                      )}
                     </div>
                     <div className="grid gap-0 lg:grid-cols-[300px_minmax(0,1fr)]">
                       <div className="border-b border-line p-2 lg:border-b-0 lg:border-r">
