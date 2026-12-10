@@ -61,8 +61,24 @@ const ENV_LABEL: Record<Environment, string> = {
 const RING_RADIUS = 6
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 
+/** 上下文占用提醒阈值；默认 80%，可关闭。 */
+const WARN_KEY = 'ops.ai.context-warn.v1'
+const WARN_OPTIONS = [70, 80, 90] as const
+type WarnThreshold = (typeof WARN_OPTIONS)[number]
+
+function readWarnThreshold(): WarnThreshold | null {
+  try {
+    const raw = window.localStorage.getItem(WARN_KEY)
+    if (raw === 'off') return null
+    const value = Number(raw)
+    return value === 70 || value === 80 || value === 90 ? value : 80
+  } catch {
+    return 80
+  }
+}
+
 /** 上下文占用圆环；percent 为 null 时只画底环。 */
-function ContextRing({ percent }: { percent: number | null }) {
+function ContextRing({ percent, warn }: { percent: number | null; warn?: boolean }) {
   const filled = percent === null ? 0 : Math.min(100, Math.max(0, percent))
   return (
     <svg
@@ -91,6 +107,7 @@ function ContextRing({ percent }: { percent: number | null }) {
           strokeWidth="2"
           strokeLinecap="round"
           strokeDasharray={`${(filled / 100) * RING_CIRCUMFERENCE} ${RING_CIRCUMFERENCE}`}
+          className={warn ? 'text-amber-400' : undefined}
         />
       ) : null}
     </svg>
@@ -155,9 +172,12 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const [hoverTick, setHoverTick] = useState<number | null>(null)
   const [hoverTip, setHoverTip] = useState<{ top: number; left: number; text: string } | null>(null)
   const [navHovered, setNavHovered] = useState(false)
+  const [warnAt, setWarnAt] = useState<WarnThreshold | null>(readWarnThreshold)
+  const [warnOpen, setWarnOpen] = useState(false)
 
   const modeUsage = usage?.[aiMode] ?? null
   const contextPercent = modeUsage?.percent ?? null
+  const contextWarn = warnAt !== null && contextPercent !== null && contextPercent >= warnAt
   const usageDetail =
     modeUsage?.used != null && modeUsage?.size != null
       ? `已用 ${modeUsage.used} / ${modeUsage.size} tokens`
@@ -178,6 +198,16 @@ export function AiPanel({ onClose }: AiPanelProps) {
     setShowScrollToLatest(false)
     const node = listRef.current
     if (node) node.scrollTop = node.scrollHeight
+  }
+
+  function updateWarnThreshold(value: WarnThreshold | null): void {
+    setWarnOpen(false)
+    setWarnAt(value)
+    try {
+      window.localStorage.setItem(WARN_KEY, value === null ? 'off' : String(value))
+    } catch {
+      // 本地存储不可用时仅本次生效
+    }
   }
 
   /** 导航刻度：滚到指定消息顶部附近，跟随时长由现有滚动逻辑接管。 */
@@ -711,19 +741,64 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <span
-                    className="flex items-center gap-1 text-[12px] text-muted"
-                    title={
-                      contextPercent === null
-                        ? '暂无上下文用量'
-                        : `上下文使用 ${contextPercent}%${usageDetail ? `（${usageDetail}）` : ''}`
-                    }
-                  >
-                    <ContextRing percent={contextPercent} />
-                    {contextPercent === null ? null : (
-                      <span className="tabular-nums">{contextPercent}%</span>
-                    )}
-                  </span>
+                  <div className="relative flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => setWarnOpen((open) => !open)}
+                      aria-expanded={warnOpen}
+                      aria-label="上下文占用与提醒阈值"
+                      className={`flex items-center gap-1 rounded px-1 py-0.5 text-[12px] transition-colors hover:bg-panel-soft ${
+                        contextWarn ? 'text-amber-500' : 'text-muted'
+                      }`}
+                      title={
+                        contextPercent === null
+                          ? '暂无上下文用量'
+                          : `上下文使用 ${contextPercent}%${usageDetail ? `（${usageDetail}）` : ''}${
+                              contextWarn ? ` · 已超过提醒阈值 ${warnAt}%` : ''
+                            }`
+                      }
+                    >
+                      <ContextRing percent={contextPercent} warn={contextWarn} />
+                      {contextPercent === null ? null : (
+                        <span className="tabular-nums">{contextPercent}%</span>
+                      )}
+                    </button>
+                    {warnOpen ? (
+                      <div className="absolute bottom-full right-0 z-40 mb-1.5 w-48 rounded-lg border border-line bg-panel p-2 shadow-lg">
+                        <p className="px-1 pb-1.5 text-[11px] text-muted">占用提醒阈值</p>
+                        <div className="flex items-center gap-1">
+                          {WARN_OPTIONS.map((value) => (
+                            <button
+                              key={value}
+                              type="button"
+                              onClick={() => updateWarnThreshold(value)}
+                              className={`flex-1 rounded-md px-1 py-1 text-[12px] transition-colors ${
+                                warnAt === value
+                                  ? 'bg-brand-soft text-brand'
+                                  : 'text-muted hover:bg-panel-soft hover:text-ink'
+                              }`}
+                            >
+                              {value}%
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => updateWarnThreshold(null)}
+                            className={`flex-1 rounded-md px-1 py-1 text-[12px] transition-colors ${
+                              warnAt === null
+                                ? 'bg-brand-soft text-brand'
+                                : 'text-muted hover:bg-panel-soft hover:text-ink'
+                            }`}
+                          >
+                            关闭
+                          </button>
+                        </div>
+                        <p className="px-1 pt-1.5 text-[11px] leading-4 text-muted">
+                          达到阈值时圆环变为琥珀色；窗口大小由模型决定。
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
                   <span className="flex items-center gap-1 text-[12px] text-muted">
                     {status?.state === 'ready'
                       ? '就绪'
