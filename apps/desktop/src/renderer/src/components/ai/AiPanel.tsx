@@ -465,9 +465,9 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   style={{ top: hoverTip.top, left: hoverTip.left }}
                   role="tooltip"
                 >
-                  <div className="relative w-max max-w-[280px] rounded-full bg-ink px-3 py-1 shadow-lg">
-                    <span className="absolute -left-1 top-1/2 h-2 w-2 -translate-y-1/2 rotate-45 rounded-[2px] bg-ink" />
-                    <p className="truncate text-[12px] font-medium leading-5 text-panel">{hoverTip.text}</p>
+                  <div className="relative w-max max-w-[280px] rounded-full border border-black/10 bg-white px-3 py-1 shadow-lg">
+                    <span className="absolute -left-1 top-1/2 h-2 w-2 -translate-y-1/2 rotate-45 rounded-[2px] bg-white" />
+                    <p className="truncate text-[12px] font-medium leading-5 text-slate-900">{hoverTip.text}</p>
                   </div>
                 </div>
               ) : null}
