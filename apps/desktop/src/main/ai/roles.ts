@@ -23,9 +23,10 @@ const ROLE_GUIDES: Record<Exclude<AiExpertRole, 'general'>, string[]> = {
     '需要并行取证时可使用 ops_collaborate。'
   ],
   host: [
-    '优先使用 SSH 指标、目录查看与 SSH 诊断剧本。',
+    '优先使用 SSH 指标、目录查看、日志与 SSH 诊断剧本。',
     '关注负载、CPU、内存、磁盘、网络与进程；先给异常证据，再给处理建议。',
-    '不执行任意命令或写操作；只使用固定的只读模板。',
+    '可使用受控脚本执行（ops_ssh_run_script），但必须由用户明确要求并通过审批；仅限 home 内非特权执行，不写系统目录、不使用 sudo。',
+    '不执行未经审批的任意命令或写操作。',
     '结果只概述关键指标，不罗列日志原文。',
     '需要并行取证时可使用 ops_collaborate。'
   ],

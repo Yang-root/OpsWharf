@@ -1026,7 +1026,7 @@ export interface SshMetricsHistory {
   samples: SshMetricsSample[]
 }
 
-/** AI 双模式：Copilot 只给建议，Agent 可调只读工具。 */
+/** AI 双模式：Copilot 只给建议，Agent 可调工具；写操作与脚本执行必须审批。 */
 export type AiMode = 'copilot' | 'agent'
 
 export type AiAuditSource = 'agent' | 'user' | 'diagnosis'

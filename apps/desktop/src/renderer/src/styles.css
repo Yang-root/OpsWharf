@@ -58,9 +58,9 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --app-canvas: #0c0e12;
-  --app-panel: #14171d;
-  --app-panel-soft: #1b1f27;
+  --app-canvas: #171717;
+  --app-panel: #171717;
+  --app-panel-soft: #1f1f1f;
   --app-line: #272c36;
   --app-line-strong: #333947;
   --app-ink: #e9ebf1;

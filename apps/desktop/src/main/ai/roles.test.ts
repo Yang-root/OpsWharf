@@ -34,7 +34,8 @@ describe('composeRolePrompt', () => {
   it('主机与巡检角色包含各自关注点', () => {
     const host = composeRolePrompt('host', '看下负载')
     expect(host).toContain('SSH 指标')
-    expect(host).toContain('不执行任意命令')
+    expect(host).toContain('ops_ssh_run_script')
+    expect(host).toContain('不执行未经审批')
 
     const inspection = composeRolePrompt('inspection', '昨天哪些任务失败')
     expect(inspection).toContain('任务历史')

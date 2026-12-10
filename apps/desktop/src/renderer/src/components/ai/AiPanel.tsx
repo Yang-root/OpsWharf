@@ -37,7 +37,7 @@ const HINT: Record<AiMode, { title: string; body: string }> = {
   },
   agent: {
     title: '自主排障',
-    body: '描述目标，Agent 会用只读工具排查并给出证据链；查询结果自动落到工作区，支持生成柱状图/折线图/饼图；变更操作需审批。'
+    body: '描述目标，Agent 会用只读工具排查并给出证据链；写操作与受控脚本需逐次审批；查询结果自动落到工作区，支持生成柱状图/折线图/饼图。'
   }
 }
 
@@ -153,6 +153,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const previousModeRef = useRef(aiMode)
   const [showScrollToLatest, setShowScrollToLatest] = useState(false)
   const [hoverTick, setHoverTick] = useState<number | null>(null)
+  const [hoverTip, setHoverTip] = useState<{ top: number; left: number; text: string } | null>(null)
+  const [navHovered, setNavHovered] = useState(false)
 
   const modeUsage = usage?.[aiMode] ?? null
   const contextPercent = modeUsage?.percent ?? null
@@ -395,7 +397,92 @@ export function AiPanel({ onClose }: AiPanelProps) {
         </div>
       ) : (
         <>
-          <div className="relative min-h-0 flex-1">
+          <div className="relative flex min-h-0 flex-1">
+          {userMessages.length >= 2 && (
+            <div className="relative w-11 shrink-0">
+              <div
+                className="absolute left-0 top-1/2 z-10 -translate-y-1/2 py-2"
+                onMouseEnter={() => setNavHovered(true)}
+                onMouseLeave={() => {
+                  setNavHovered(false)
+                  setHoverTick(null)
+                  setHoverTip(null)
+                }}
+              >
+                <nav
+                  aria-label="对话历史"
+                  onScroll={() => setHoverTip(null)}
+                  className={`flex max-h-[70vh] flex-col items-center ${
+                    navHovered ? 'overflow-y-auto' : 'overflow-hidden'
+                  }`}
+                >
+                  {userMessages.map((message, turnIndex) => {
+                    if (!navHovered && turnIndex < userMessages.length - 5) return null
+                    // 悬停刻度呈镜头效果：选中最长，向两侧按距离递减
+                    const distance = hoverTick === null ? null : Math.abs(turnIndex - hoverTick)
+                    const width =
+                      distance === null ? 10 : distance === 0 ? 34 : distance === 1 ? 22 : distance === 2 ? 14 : 10
+                    const opacity =
+                      distance === null
+                        ? 0.35
+                        : distance === 0
+                          ? 0.85
+                          : distance === 1
+                            ? 0.5
+                            : distance === 2
+                              ? 0.32
+                              : 0.2
+                    return (
+                      <button
+                        key={message.id}
+                        type="button"
+                        onClick={() => scrollToMessage(message.id)}
+                        onMouseEnter={(event) => {
+                          setHoverTick(turnIndex)
+                          const rect = event.currentTarget.getBoundingClientRect()
+                          setHoverTip({
+                            top: rect.top + rect.height / 2,
+                            left: rect.right + 8,
+                            text: message.text || '（附件消息）'
+                          })
+                        }}
+                        title={`第 ${turnIndex + 1} 条提问：${message.text.slice(0, 50)}`}
+                        aria-label={`跳转到第 ${turnIndex + 1} 条提问`}
+                        className="flex h-[7px] w-11 shrink-0 items-center justify-center"
+                      >
+                        <span
+                          className="h-[3px] rounded-full bg-muted transition-all duration-150 ease-out"
+                          style={{ width, opacity }}
+                        />
+                      </button>
+                    )
+                  })}
+                </nav>
+              </div>
+              {hoverTip ? (
+                <div
+                  className="pointer-events-none fixed z-50 -translate-y-1/2"
+                  style={{ top: hoverTip.top, left: hoverTip.left }}
+                  role="tooltip"
+                >
+                  <div
+                    className="relative w-max max-w-[280px]"
+                    style={{
+                      filter:
+                        'drop-shadow(0 0 0.5px rgba(0,0,0,0.3)) drop-shadow(0 2px 4px rgba(0,0,0,0.16))'
+                    }}
+                  >
+                    <span className="absolute left-0 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] bg-white" />
+                    <div className="rounded-full bg-white px-3 py-1">
+                      <p className="truncate text-[12px] font-medium leading-5 text-slate-900">
+                        {hoverTip.text}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )}
           <div
             ref={listRef}
             role="region"
@@ -406,7 +493,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
               followingRef.current = nearBottom
               setShowScrollToLatest(!nearBottom)
             }}
-            className="h-full space-y-4 overflow-y-auto overscroll-contain px-3 py-4"
+            className="h-full min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3 py-4"
           >
             {messages.length === 0 ? (
               <div className="flex h-full items-center justify-center">
@@ -461,46 +548,6 @@ export function AiPanel({ onClose }: AiPanelProps) {
               })
             )}
           </div>
-          {userMessages.length >= 2 && (
-            <nav
-              aria-label="对话导航"
-              onMouseLeave={() => setHoverTick(null)}
-              className="pointer-events-none absolute right-3 top-1/2 z-10 flex max-h-[80%] -translate-y-1/2 flex-col items-center overflow-hidden py-1"
-            >
-              {userMessages.map((message, turnIndex) => {
-                // 悬停刻度呈镜头效果：选中最长，向两侧按距离递减
-                const distance = hoverTick === null ? null : Math.abs(turnIndex - hoverTick)
-                const width =
-                  distance === null ? 10 : distance === 0 ? 34 : distance === 1 ? 22 : distance === 2 ? 14 : 10
-                const opacity =
-                  distance === null
-                    ? 0.35
-                    : distance === 0
-                      ? 0.85
-                      : distance === 1
-                        ? 0.5
-                        : distance === 2
-                          ? 0.32
-                          : 0.2
-                return (
-                  <button
-                    key={message.id}
-                    type="button"
-                    onClick={() => scrollToMessage(message.id)}
-                    onMouseEnter={() => setHoverTick(turnIndex)}
-                    title={`第 ${turnIndex + 1} 条提问：${message.text.slice(0, 50)}`}
-                    aria-label={`跳转到第 ${turnIndex + 1} 条提问`}
-                    className="pointer-events-auto flex h-[7px] w-11 shrink-0 items-center justify-center"
-                  >
-                    <span
-                      className="h-[3px] rounded-full bg-muted transition-all duration-150 ease-out"
-                      style={{ width, opacity }}
-                    />
-                  </button>
-                )
-              })}
-            </nav>
-          )}
           {showScrollToLatest && (
             <button
               type="button"
