@@ -7,6 +7,13 @@ import type {
   ChartSort,
   ChartSpec,
   ChartType,
+  DeployDetail,
+  DeployHealthInput,
+  DeployPreview,
+  DockerActionPreview,
+  DockerContainerAction,
+  DockerLogsResult,
+  DockerOverview,
   MongoQueryResult,
   QueryResult,
   ScriptInterpreter,
@@ -38,6 +45,18 @@ import {
   prepareScriptRun,
   waitForScriptRun
 } from '../../services/script.service'
+import {
+  executeDockerAction,
+  getDockerLogs,
+  getDockerOverview,
+  prepareDockerAction
+} from '../../services/docker.service'
+import {
+  executeDeploy,
+  getDeployDetail,
+  prepareDeploy,
+  waitForDeploy
+} from '../../services/deploy.service'
 import { aggregateDocuments, findDocuments } from '../../services/mongodb.service'
 import { listScheduledRuns } from '../../services/scheduler.service'
 import { compareSqlPlans, explainSql } from '../../services/sql-optimize.service'
@@ -164,6 +183,105 @@ function summarizeScriptRun(run: ScriptRunDetail): Record<string, unknown> {
   }
 }
 
+const DOCKER_ACTION_LABEL: Record<DockerContainerAction, string> = {
+  start: '启动',
+  stop: '停止',
+  restart: '重启'
+}
+
+function dockerActionApprovalDetail(preview: DockerActionPreview): string {
+  return [
+    `目标：${preview.connectionName}（${preview.env}）`,
+    `容器：${preview.containerName}`,
+    `容器 ID：${preview.containerId}`,
+    `动作：${DOCKER_ACTION_LABEL[preview.action]}（${preview.action}）`,
+    `预览有效期至：${preview.expiresAt}`,
+    '',
+    '仅执行 docker start / stop / restart，不包含删除、重建、构建或镜像操作。'
+  ].join('\n')
+}
+
+function deployApprovalDetail(preview: DeployPreview): string {
+  const seconds = (value: number): number => Math.round(value / 1000)
+  const health =
+    preview.health.type === 'http'
+      ? `HTTP ${preview.health.url ?? ''}（窗口 ${seconds(preview.health.windowMs)} 秒，间隔 ${seconds(preview.health.intervalMs)} 秒）`
+      : `Compose 服务状态（窗口 ${seconds(preview.health.windowMs)} 秒，间隔 ${seconds(preview.health.intervalMs)} 秒）`
+
+  return [
+    `目标：${preview.connectionName}（${preview.env}）`,
+    `项目：${preview.project}（v${preview.version}）`,
+    `部署超时：${seconds(preview.timeoutMs)} 秒`,
+    `内容哈希：${preview.contentHash.slice(0, 12)}`,
+    `镜像：${preview.images.join(', ') || '无'}`,
+    `端口：${preview.ports.join(', ') || '无'}`,
+    `环境变量键：${preview.envKeys.join(', ') || '无'}`,
+    `健康检查：${health}`,
+    ...(preview.warnings.length > 0
+      ? ['', '风险提示：', ...preview.warnings.map((item) => `- ${item}`)]
+      : []),
+    '',
+    '----- Compose 全文 -----',
+    preview.composeContent
+  ].join('\n')
+}
+
+function summarizeDockerOverview(overview: DockerOverview): Record<string, unknown> {
+  return {
+    displayedIn: 'workspace-docker',
+    version: overview.version,
+    containerCount: overview.containers.length,
+    containers: overview.containers.slice(0, 200).map((item) => ({
+      id: item.id.slice(0, 12),
+      name: item.name,
+      image: item.image,
+      state: item.state,
+      status: item.status,
+      project: item.project,
+      service: item.service,
+      health: item.health
+    })),
+    projects: overview.projects,
+    warnings: overview.warnings,
+    note: '只返回容器元数据；日志请调用 ops_docker_logs，完整概览显示在工作区。'
+  }
+}
+
+function summarizeDockerLogs(
+  result: DockerLogsResult,
+  containerId: string,
+  tail: number
+): Record<string, unknown> {
+  return {
+    displayedIn: 'workspace-docker',
+    containerId,
+    tail,
+    truncated: result.truncated,
+    textTail: result.text.slice(-4_000),
+    note: '仅返回日志尾部；完整输出已显示在工作区，不要编造未返回的日志行。'
+  }
+}
+
+function summarizeDeployDetail(detail: DeployDetail): Record<string, unknown> {
+  return {
+    displayedIn: 'workspace-docker',
+    deployId: detail.id,
+    status: detail.status,
+    healthStatus: detail.healthStatus,
+    project: detail.project,
+    version: detail.version,
+    durationMs: detail.durationMs,
+    steps: detail.steps.map((step) => ({
+      id: step.id,
+      label: step.label,
+      status: step.status,
+      detail: step.detail
+    })),
+    logsTail: detail.logs.slice(-4_000),
+    note: '健康检查通过仅代表容器或探针可用，不代表业务链路完整；不要写成发布成功。'
+  }
+}
+
 const CHART_TYPES: ChartType[] = ['bar', 'line', 'area', 'scatter', 'pie']
 const CHART_AGGREGATIONS: ChartAggregation[] = ['sum', 'avg', 'max', 'min', 'count']
 const CHART_SORTS: ChartSort[] = ['none', 'asc', 'desc']
@@ -178,6 +296,53 @@ function hasNumericValue(result: QueryResult, column: string): boolean {
     if (typeof cell === 'string' && cell.trim() !== '') return Number.isFinite(Number(cell))
     return false
   })
+}
+
+function normalizeDeployEnv(value: unknown): Array<{ key: string; value: string }> {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw new Error('参数 env 必须是数组')
+  return value.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`第 ${index + 1} 个环境变量格式无效`)
+    }
+    const record = item as Record<string, unknown>
+    if (typeof record.key !== 'string' || typeof record.value !== 'string') {
+      throw new Error(`第 ${index + 1} 个环境变量必须包含字符串 key 与 value`)
+    }
+    return { key: record.key, value: record.value }
+  })
+}
+
+function normalizeDeployHealth(value: unknown): DeployHealthInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('参数 health 必须是 JSON 对象')
+  }
+  const record = value as Record<string, unknown>
+  if (record.type !== 'compose' && record.type !== 'http') {
+    throw new Error('health.type 只允许 compose / http')
+  }
+  if (record.url !== undefined && typeof record.url !== 'string') {
+    throw new Error('health.url 必须是字符串')
+  }
+  if (
+    record.windowMs !== undefined &&
+    (typeof record.windowMs !== 'number' || !Number.isFinite(record.windowMs))
+  ) {
+    throw new Error('health.windowMs 必须是数字')
+  }
+  if (
+    record.intervalMs !== undefined &&
+    (typeof record.intervalMs !== 'number' || !Number.isFinite(record.intervalMs))
+  ) {
+    throw new Error('health.intervalMs 必须是数字')
+  }
+
+  return {
+    type: record.type,
+    ...(typeof record.url === 'string' && record.url ? { url: record.url } : {}),
+    windowMs: typeof record.windowMs === 'number' ? record.windowMs : 60_000,
+    intervalMs: typeof record.intervalMs === 'number' ? record.intervalMs : 3_000
+  }
 }
 
 const CONNECTION_ID = {
@@ -1180,6 +1345,260 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
 
         return writeConnectionFile(connectionId, remotePath, content)
       })
+    },
+    {
+      name: 'ops_docker_ps',
+      description:
+        '查看指定 SSH 主机上的 Docker 版本、容器列表与 Compose 项目（只读）。只执行固定的 docker version / ps / compose ls 命令，不接受任意 Docker 参数。返回容器 ID 短值、名称、镜像、状态、健康、项目与端口摘要。',
+      inputSchema: {
+        type: 'object',
+        properties: { connectionId: CONNECTION_ID },
+        required: ['connectionId'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_docker_ps', async (input) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const overview = await getDockerOverview({ connectionId })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return summarizeDockerOverview(overview)
+      })
+    },
+    {
+      name: 'ops_docker_logs',
+      description:
+        '读取指定容器的日志尾部（只读）。只执行固定 docker logs 命令，默认 500 行、最多 2000 行；返回尾部 4000 字符，完整输出显示在工作区。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          containerId: { type: 'string', description: '容器 ID 或唯一前缀' },
+          tail: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 2000,
+            description: '读取行数，默认 500'
+          }
+        },
+        required: ['connectionId', 'containerId'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_docker_logs', async (input) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const containerId = requiredString(input, 'containerId')
+        const tail = optionalNumber(input, 'tail') ?? 500
+        if (!Number.isInteger(tail) || tail < 1 || tail > 2_000) {
+          throw new Error('参数 tail 需在 1-2000 之间')
+        }
+        const result = await getDockerLogs({ connectionId, containerId, tail })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return summarizeDockerLogs(result, containerId, tail)
+      })
+    },
+    {
+      name: 'ops_docker_action',
+      description:
+        '启动、停止或重启指定容器（写/执行类，必须用户审批）。只允许 start / stop / restart，不接受 rm、rmi、prune、exec 等破坏性操作。审批弹层展示目标环境、容器、动作与预览有效期；执行前会复核容器状态，对象变化则拒绝。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          containerId: { type: 'string', description: '容器 ID 或唯一前缀' },
+          action: {
+            type: 'string',
+            enum: ['start', 'stop', 'restart'],
+            description: '容器动作'
+          }
+        },
+        required: ['connectionId', 'containerId', 'action'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_docker_action', async (input, markApproval) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const containerId = requiredString(input, 'containerId')
+        const rawAction = requiredString(input, 'action')
+        if (rawAction !== 'start' && rawAction !== 'stop' && rawAction !== 'restart') {
+          throw new Error('action 只允许 start / stop / restart')
+        }
+        const action: DockerContainerAction = rawAction
+
+        const preview = await prepareDockerAction(
+          { connectionId, containerId, action },
+          { origin: 'agent' }
+        )
+        assertInScope(options.scope(), preview.connectionId)
+
+        const approved = await options.requestApproval({
+          title: `${DOCKER_ACTION_LABEL[action]}容器「${preview.containerName}」`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: dockerActionApprovalDetail(preview)
+        })
+        markApproval(approved ? 'allowed' : 'denied')
+        if (!approved) throw new Error('用户拒绝容器操作，已取消')
+
+        const result = await executeDockerAction({
+          previewId: preview.previewId,
+          approvalId: randomUUID()
+        })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return {
+          connectionId,
+          containerId: preview.containerId,
+          containerName: preview.containerName,
+          action,
+          ok: result.ok,
+          message: result.message
+        }
+      })
+    },
+    {
+      name: 'ops_docker_deploy',
+      description:
+        '通过 Compose 在指定 SSH 主机受控部署（写/执行类，必须用户审批）。部署前会执行 compose config 校验并生成一次性预览；审批弹层展示目标、项目、环境变量键名、健康检查、镜像、端口、风险提示与 Compose 全文。执行时上传 Compose 与临时 .env，运行 compose up -d --no-build --remove-orphans，按观察窗口做健康检查，结束后删除 .env。健康检查失败不会标记成功。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          project: {
+            type: 'string',
+            description: 'Compose 项目名，小写字母/数字/-/_，最长 63'
+          },
+          composeContent: {
+            type: 'string',
+            description: 'docker-compose.yml 全文，最多 256 KB'
+          },
+          env: {
+            type: 'array',
+            description: '环境变量键值；只用于本次部署，值不落盘',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string' },
+                value: { type: 'string' }
+              },
+              required: ['key', 'value'],
+              additionalProperties: false
+            }
+          },
+          health: {
+            type: 'object',
+            description: '健康检查配置',
+            properties: {
+              type: { type: 'string', enum: ['compose', 'http'] },
+              url: { type: 'string', description: 'HTTP 健康检查 URL，type=http 时必填' },
+              windowMs: { type: 'number', description: '观察窗口，默认 60000，10s-10min' },
+              intervalMs: { type: 'number', description: '轮询间隔，默认 3000，1-30s' }
+            },
+            required: ['type'],
+            additionalProperties: false
+          },
+          timeoutMs: {
+            type: 'number',
+            description: '部署超时，默认 300000，30s-15min'
+          }
+        },
+        required: ['connectionId', 'project', 'composeContent', 'health'],
+        additionalProperties: false
+      },
+      handler: async (input) => {
+        const started = Date.now()
+        const connectionId = requiredString(input, 'connectionId')
+        // scope 必须在任何远程操作之前校验
+        assertInScope(options.scope(), connectionId)
+
+        const project = requiredString(input, 'project')
+        const composeContent = requiredString(input, 'composeContent')
+        const env = normalizeDeployEnv(input.env)
+        const health = normalizeDeployHealth(input.health)
+        const timeoutMs = optionalNumber(input, 'timeoutMs') ?? 300_000
+
+        // 审计只记元数据与键名，不写 Compose 全文与环境变量值
+        const auditArgs = (preview?: DeployPreview): string =>
+          JSON.stringify({
+            connectionId,
+            project,
+            version: preview?.version ?? null,
+            contentHash: preview?.contentHash.slice(0, 12) ?? null,
+            envKeys: preview?.envKeys ?? env.map((item) => item.key),
+            healthType: preview?.health.type ?? health.type,
+            timeoutMs
+          })
+        const auditFailure = (message: string, approval?: 'denied'): void => {
+          void options.audit({
+            at: new Date().toISOString(),
+            source: 'agent',
+            tool: 'ops_docker_deploy',
+            connectionId,
+            status: 'error',
+            durationMs: Date.now() - started,
+            args: auditArgs(),
+            error: message,
+            ...(approval ? { approval, confirmedBy: 'local-user' } : {})
+          })
+        }
+
+        const policy = options.getPolicy?.()
+        if (policy && isWriteToolDenied(policy, 'ops_docker_deploy')) {
+          const message = '写工具 ops_docker_deploy 已被本地治理策略禁用'
+          auditFailure(message)
+          throw new Error(message)
+        }
+
+        let preview: DeployPreview
+        try {
+          preview = await prepareDeploy(
+            { connectionId, project, composeContent, env, health, timeoutMs },
+            { origin: 'agent' }
+          )
+          assertInScope(options.scope(), preview.connectionId)
+        } catch (cause) {
+          auditFailure(cause instanceof Error ? cause.message : String(cause))
+          throw cause
+        }
+
+        const approved = await options.requestApproval({
+          title: `部署 Compose 项目「${preview.project}」v${preview.version}`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: deployApprovalDetail(preview)
+        })
+        if (!approved) {
+          const message = '用户拒绝执行部署，已取消'
+          void options.audit({
+            at: new Date().toISOString(),
+            source: 'agent',
+            tool: 'ops_docker_deploy',
+            connectionId,
+            status: 'error',
+            durationMs: Date.now() - started,
+            args: auditArgs(preview),
+            error: message,
+            approval: 'denied',
+            confirmedBy: 'local-user'
+          })
+          throw new Error(message)
+        }
+
+        let deployId: string
+        try {
+          const result = await executeDeploy({
+            previewId: preview.previewId,
+            approvalId: randomUUID(),
+            confirmedName: preview.connectionName
+          })
+          deployId = result.deployId
+        } catch (cause) {
+          auditFailure(cause instanceof Error ? cause.message : String(cause))
+          throw cause
+        }
+
+        await waitForDeploy(deployId)
+        const detail = await getDeployDetail(deployId)
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return summarizeDeployDetail(detail)
+      }
     },
     {
       name: 'ops_ssh_run_script',

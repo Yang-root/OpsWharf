@@ -9,6 +9,7 @@ import { registerAppController } from './controllers/app.controller'
 import { registerConnectionController } from './controllers/connection.controller'
 import { registerDashboardController } from './controllers/dashboard.controller'
 import { registerDiagnosisController } from './controllers/diagnosis.controller'
+import { registerDockerController } from './controllers/docker.controller'
 import { registerInspectionController } from './controllers/inspection.controller'
 import { registerMongodbController } from './controllers/mongodb.controller'
 import { registerQueryController } from './controllers/query.controller'
@@ -97,6 +98,7 @@ void app.whenReady().then(async () => {
   registerMongodbController(ipc)
   registerSshController(ipc)
   registerScriptController(ipc)
+  registerDockerController(ipc)
   registerAiController(ipc)
   createWindow()
 
