@@ -1,4 +1,10 @@
 import { notify } from '../../lib/feedback'
+import {
+  CONTEXT_WARN_KEY,
+  CONTEXT_WARN_OPTIONS,
+  readContextWarnThreshold,
+  type ContextWarnThreshold
+} from '../../lib/context-warn'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
@@ -60,22 +66,6 @@ const ENV_LABEL: Record<Environment, string> = {
 
 const RING_RADIUS = 6
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
-
-/** 上下文占用提醒阈值；默认 80%，可关闭。 */
-const WARN_KEY = 'ops.ai.context-warn.v1'
-const WARN_OPTIONS = [70, 80, 90] as const
-type WarnThreshold = (typeof WARN_OPTIONS)[number]
-
-function readWarnThreshold(): WarnThreshold | null {
-  try {
-    const raw = window.localStorage.getItem(WARN_KEY)
-    if (raw === 'off') return null
-    const value = Number(raw)
-    return value === 70 || value === 80 || value === 90 ? value : 80
-  } catch {
-    return 80
-  }
-}
 
 /** 上下文占用圆环；percent 为 null 时只画底环。 */
 function ContextRing({ percent, warn }: { percent: number | null; warn?: boolean }) {
@@ -172,7 +162,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const [hoverTick, setHoverTick] = useState<number | null>(null)
   const [hoverTip, setHoverTip] = useState<{ top: number; left: number; text: string } | null>(null)
   const [navHovered, setNavHovered] = useState(false)
-  const [warnAt, setWarnAt] = useState<WarnThreshold | null>(readWarnThreshold)
+  const [warnAt, setWarnAt] = useState<ContextWarnThreshold | null>(readContextWarnThreshold)
   const [warnOpen, setWarnOpen] = useState(false)
 
   const modeUsage = usage?.[aiMode] ?? null
@@ -200,11 +190,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
     if (node) node.scrollTop = node.scrollHeight
   }
 
-  function updateWarnThreshold(value: WarnThreshold | null): void {
+  function updateWarnThreshold(value: ContextWarnThreshold | null): void {
     setWarnOpen(false)
     setWarnAt(value)
     try {
-      window.localStorage.setItem(WARN_KEY, value === null ? 'off' : String(value))
+      window.localStorage.setItem(CONTEXT_WARN_KEY, value === null ? 'off' : String(value))
     } catch {
       // 本地存储不可用时仅本次生效
     }
@@ -767,7 +757,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       <div className="absolute bottom-full right-0 z-40 mb-1.5 w-48 rounded-lg border border-line bg-panel p-2 shadow-lg">
                         <p className="px-1 pb-1.5 text-[11px] text-muted">占用提醒阈值</p>
                         <div className="flex items-center gap-1">
-                          {WARN_OPTIONS.map((value) => (
+                          {CONTEXT_WARN_OPTIONS.map((value) => (
                             <button
                               key={value}
                               type="button"
