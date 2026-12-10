@@ -12,7 +12,7 @@
 | T6 | 部署持久化 | 新增 `models/deploy.repository.ts`：`deployments.json` 原子写与 200 条裁剪、版本文件每项目保留 5 版、启动时将 running 改为 interrupted；单测覆盖滚动与重启恢复 | 完成 |
 | T7 | IPC 与事件推送 | 新增 `controllers/docker.controller.ts` 并注册；preload 暴露 `docker:*` / `deploy:*`；`deploy:event` 推送步骤、输出与状态；非法参数无旁路 | 完成 |
 | T8 | Agent 工具 | 新增 `ops_docker_ps`、`ops_docker_logs`（只读）与 `ops_docker_action`、`ops_docker_deploy`（execute，强制 ask）；校验 scope；审批展示 Compose 全文、目标、环境变量键名与健康检查；单测覆盖 scope 外与审批拒绝 | 完成 |
-| T9 | Docker 界面 | SSH 工作区新增「Docker」页签：容器 / Compose 项目浏览、日志、动作预览确认、部署向导、生产连接名确认、步骤时间线、取消、历史与按版本重新部署；手工走查 P1–P14 | 完成（界面实现；手工走查待补） |
+| T9 | Docker 界面 | SSH 工作区新增「Docker」页签：容器 / Compose 项目浏览、日志、动作预览确认、部署向导、生产连接名确认、步骤时间线、取消、历史与按版本重新部署；手工走查 P1–P14 | 完成（UI 手工走查通过，见 test-report 4.4） |
 | T10 | D3 真机验收 | 新增 `tests/d3/docker-compose.yml`（Docker-in-Docker + SSH，`127.0.0.1:22023`）；验证 daemon、容器、日志、restart、部署成功、健康失败、取消、超时、破坏性命令拒绝、生产确认、重启中断；产出 `test-report.md` | 完成 |
 | T11 | 回归与收尾 | typecheck / build / test 全绿；044 脚本执行与审批、009 写操作审批、042 SSH 指纹与 TLS、D2 集成不退化；更新开发计划并提交 | 完成 |
 
