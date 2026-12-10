@@ -5,8 +5,8 @@ export type AiMode = 'copilot' | 'agent'
 
 const SIDEBAR_MIN = 240
 const SIDEBAR_MAX = 360
-const AI_MIN = 320
-const AI_MAX = 560
+export const AI_MIN = 320
+export const AI_MAX = 760
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
