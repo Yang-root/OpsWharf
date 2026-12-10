@@ -58,7 +58,8 @@ import { composeRolePrompt } from './roles'
 import { normalizeScope } from './scope'
 import { planModelAlignment } from './session-model'
 import { readPersistedSessions, writePersistedSessions } from './session-store'
-import { AiUsageTracker } from './usage.model'
+import { AiUsageTracker, emptyUsageStats } from './usage.model'
+import { clearPersistedUsage, readPersistedUsage, writePersistedUsage } from './usage.store'
 
 const API_KEY_SECRET = 'ai:deepseek'
 const PROTOCOL_VERSION = 1
@@ -146,6 +147,7 @@ class AiEngine {
     const key = apiKey.trim()
     if (!key) throw new Error('API Key 不能为空')
     await setSecret(API_KEY_SECRET, key)
+    await clearPersistedUsage()
     await this.stop()
     return this.getStatus()
   }
@@ -396,6 +398,15 @@ class AiEngine {
         console.info('AI Agent 工具集已变化，创建新的 Agent 会话以加载最新工具')
       }
 
+      // 恢复上次用量：仅会话被恢复的模式保留，新建会话的用量从空开始
+      const persistedUsage = await readPersistedUsage()
+      if (persistedUsage) {
+        this.usage.hydrate({
+          agent: canResumeAgent ? persistedUsage.agent : emptyUsageStats(),
+          copilot: canResume ? persistedUsage.copilot : emptyUsageStats()
+        })
+      }
+
       let agentSessionId =
         canResumeAgent && saved?.agentSessionId
           ? await this.resumeSession(client, saved.agentSessionId, cwd, agentMcp)
@@ -429,7 +440,7 @@ class AiEngine {
       }
       this.updateCurrent({ state: 'ready', error: null, model: DSH_MODEL, imageInput: this.imageInput })
       await this.publishStatus()
-      this.emit({ type: 'usage', usage: this.usage.snapshot() })
+      this.publishUsage()
       return { sessionId: agentSessionId, copilotSessionId }
     } catch (cause) {
       const stderr = this.client?.stderrTail(20) ?? ''
@@ -541,7 +552,7 @@ class AiEngine {
         this.inflight.delete(sessionId)
         this.usage.noteRequest(mode)
         this.emit({ type: 'done', mode, sessionId, stopReason: result?.stopReason ?? 'end_turn' })
-        this.emit({ type: 'usage', usage: this.usage.snapshot() })
+        this.publishUsage()
       })
       .catch((cause) => {
         const message = errorMessage(cause)
@@ -584,7 +595,7 @@ class AiEngine {
 
     if (kind === 'usage_update') {
       this.usage.sample(mode, update.used, update.size)
-      this.emit({ type: 'usage', usage: this.usage.snapshot() })
+      this.publishUsage()
       return
     }
 
@@ -886,6 +897,15 @@ class AiEngine {
 
   private async publishStatus(): Promise<void> {
     this.emit({ type: 'status', status: await this.getStatus() })
+  }
+
+  /** 广播用量并写入磁盘，重启后恢复的会话仍显示上次占用。 */
+  private publishUsage(): void {
+    const usage = this.usage.snapshot()
+    this.emit({ type: 'usage', usage })
+    void writePersistedUsage(usage).catch(() => {
+      // 持久化失败不影响对话
+    })
   }
 
   private emit(event: AiEvent): void {

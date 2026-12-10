@@ -14,7 +14,7 @@ import { ScheduledView } from './components/scheduled/ScheduledView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
-import { useLayoutStore } from './stores/layout.store'
+import { AI_MAX, AI_MIN, useLayoutStore } from './stores/layout.store'
 import { applyAppearance, useResolvedTheme, useSettingsStore } from './stores/settings.store'
 import { useUiStore } from './stores/ui.store'
 import { Feedback } from './components/layout/Feedback'
@@ -142,8 +142,8 @@ export default function App() {
               <ResizeHandle
                 label="AI 面板宽度"
                 value={aiWidth}
-                min={320}
-                max={560}
+                min={AI_MIN}
+                max={AI_MAX}
                 reverse
                 onDrag={(dx) => setAiWidth(useLayoutStore.getState().aiWidth - dx)}
                 onReset={() => setAiWidth(420)}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AiUsageTracker, emptyUsageStats } from './usage.model'
+import { AiUsageTracker, emptyUsageStats, parsePersistedUsage } from './usage.model'
 
 describe('AiUsageTracker', () => {
   it('初始快照为空', () => {
@@ -61,5 +61,28 @@ describe('AiUsageTracker', () => {
     tracker.reset()
     expect(tracker.snapshot().agent.samples).toBe(0)
     expect(tracker.snapshot().copilot.requests).toBe(0)
+  })
+
+  it('解析持久化快照并校验版本与字段', () => {
+    const summary = {
+      agent: { ...emptyUsageStats(), used: 500, size: 1000, percent: 50, samples: 1 },
+      copilot: emptyUsageStats()
+    }
+    expect(parsePersistedUsage({ version: 1, ...summary })).toEqual(summary)
+    expect(parsePersistedUsage({ version: 2, ...summary })).toBeNull()
+    expect(parsePersistedUsage({ version: 1, agent: null, copilot: {} })).toBeNull()
+    expect(parsePersistedUsage(null)).toBeNull()
+  })
+
+  it('hydrate 恢复快照后可继续采样', () => {
+    const tracker = new AiUsageTracker()
+    tracker.hydrate({
+      agent: { ...emptyUsageStats(), used: 300, size: 1000, percent: 30, samples: 2 },
+      copilot: emptyUsageStats()
+    })
+    expect(tracker.snapshot().agent.percent).toBe(30)
+    tracker.sample('agent', 400, 1000)
+    expect(tracker.snapshot().agent.used).toBe(400)
+    expect(tracker.snapshot().agent.percent).toBe(40)
   })
 })
