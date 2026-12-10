@@ -14,12 +14,27 @@ import type {
   AlertsChangeEvent,
   BatchMetricsInput,
   BatchMysqlInput,
+  ComposeDeployInput,
   ConnectionInput,
+  DeployComposeVersionInput,
+  DeployEvent,
+  DeployExecuteInput,
+  DeployQueryInput,
   DesktopApi,
   DiagnosisRunInput,
+  DockerActionExecuteInput,
+  DockerActionPrepareInput,
+  DockerLogsInput,
+  DockerOverviewInput,
   ExportAllInput,
   ExportCsvInput,
   ExportResultInput,
+  FaultCreateInput,
+  FaultDiagnoseInput,
+  FaultEventPush,
+  FaultEventQueryInput,
+  FaultPolicyInput,
+  FaultRecoverInput,
   InspectionExportInput,
   InspectionRunInput,
   MongoAggregateInput,
@@ -235,6 +250,47 @@ const api: DesktopApi = {
       ipcRenderer.on('scripts:event', handler)
       return () => {
         ipcRenderer.removeListener('scripts:event', handler)
+      }
+    }
+  },
+  docker: {
+    overview: (input: DockerOverviewInput) => invoke('docker:overview', input),
+    logs: (input: DockerLogsInput) => invoke('docker:logs', input),
+    prepareAction: (input: DockerActionPrepareInput) => invoke('docker:prepareAction', input),
+    executeAction: (input: DockerActionExecuteInput) => invoke('docker:executeAction', input)
+  },
+  deploy: {
+    prepare: (input: ComposeDeployInput) => invoke('deploy:prepare', input),
+    execute: (input: DeployExecuteInput) => invoke('deploy:execute', input),
+    cancel: (deployId: string) => invoke('deploy:cancel', deployId),
+    list: (input?: DeployQueryInput) => invoke('deploy:list', input),
+    detail: (deployId: string) => invoke('deploy:detail', deployId),
+    composeVersion: (input: DeployComposeVersionInput) =>
+      invoke('deploy:composeVersion', input),
+    onEvent: (listener: (event: DeployEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: DeployEvent) => listener(payload)
+      ipcRenderer.on('deploy:event', handler)
+      return () => {
+        ipcRenderer.removeListener('deploy:event', handler)
+      }
+    }
+  },
+  fault: {
+    listEvents: (input?: FaultEventQueryInput) => invoke('fault:listEvents', input),
+    detail: (eventId: string) => invoke('fault:detail', eventId),
+    create: (input: FaultCreateInput) => invoke('fault:create', input),
+    diagnose: (input: FaultDiagnoseInput) => invoke('fault:diagnose', input),
+    prepareRecover: (input: { eventId: string }) => invoke('fault:prepareRecover', input),
+    executeRecover: (input: FaultRecoverInput) => invoke('fault:executeRecover', input),
+    stop: (input: { eventId: string; reason: string }) => invoke('fault:stop', input),
+    listPolicies: () => invoke('fault:listPolicies'),
+    savePolicy: (input: FaultPolicyInput) => invoke('fault:savePolicy', input),
+    removePolicy: (policyId: string) => invoke('fault:removePolicy', policyId),
+    onEvent: (listener: (event: FaultEventPush) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: FaultEventPush) => listener(payload)
+      ipcRenderer.on('fault:event', handler)
+      return () => {
+        ipcRenderer.removeListener('fault:event', handler)
       }
     }
   },

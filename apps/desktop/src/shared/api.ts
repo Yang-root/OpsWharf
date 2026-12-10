@@ -1301,6 +1301,400 @@ export interface ScriptRunEvent {
   exitCode?: number | null
 }
 
+/* ----------------------------- 045 Docker Compose 受控部署 ----------------------------- */
+
+export type DockerContainerAction = 'start' | 'stop' | 'restart'
+export type DockerHealthState = 'healthy' | 'unhealthy' | 'starting' | 'none'
+
+export interface DockerContainerInfo {
+  id: string
+  name: string
+  image: string
+  state: 'running' | 'exited' | 'paused' | 'restarting' | 'created' | 'dead'
+  status: string
+  ports: string
+  project: string
+  service: string
+  health: DockerHealthState
+  createdAt: string
+}
+
+export interface DockerComposeService {
+  name: string
+  image: string
+  state: string
+  health: DockerHealthState
+}
+
+export interface DockerComposeProject {
+  name: string
+  status: string
+  services: DockerComposeService[]
+}
+
+export interface DockerOverview {
+  version: string
+  containers: DockerContainerInfo[]
+  projects: DockerComposeProject[]
+  /** 非致命降级提示（例如 Compose 版本不支持 JSON 输出，项目按容器标签推断） */
+  warnings?: string[]
+}
+
+export interface DockerOverviewInput {
+  connectionId: string
+}
+
+export interface DockerLogsInput {
+  connectionId: string
+  containerId: string
+  /** 日志行数，默认 500，范围 1–2000 */
+  tail?: number
+}
+
+export interface DockerLogsResult {
+  text: string
+  truncated: boolean
+}
+
+export interface DockerActionPrepareInput {
+  connectionId: string
+  containerId: string
+  action: DockerContainerAction
+}
+
+export interface DockerActionPreview {
+  previewId: string
+  expiresAt: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  containerId: string
+  containerName: string
+  action: DockerContainerAction
+}
+
+export interface DockerActionExecuteInput {
+  previewId: string
+  /** Agent 审批请求 id；界面本地执行为空 */
+  approvalId?: string
+  /** 生产连接必须由界面让用户输入连接名，服务端逐字比对 */
+  confirmedName?: string
+}
+
+export interface DockerActionExecuteResult {
+  ok: boolean
+  message: string
+}
+
+export type DeployStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted'
+export type DeployStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+export type DeployHealthStatus = 'skipped' | 'passed' | 'failed'
+export type DeployHealthType = 'compose' | 'http'
+export type DeployOrigin = 'ui' | 'agent'
+
+export interface DeployEnvVar {
+  key: string
+  value: string
+}
+
+export interface DeployHealthInput {
+  type: DeployHealthType
+  /** type=http 时必填，仅允许 http / https */
+  url?: string
+  /** 观察窗口，默认 60 秒，范围 10 秒–10 分钟 */
+  windowMs: number
+  /** 轮询间隔，默认 3 秒，范围 1–30 秒 */
+  intervalMs: number
+}
+
+export interface ComposeDeployInput {
+  connectionId: string
+  project: string
+  composeContent: string
+  env: DeployEnvVar[]
+  health: DeployHealthInput
+  /** 部署超时，默认 5 分钟，范围 30 秒–15 分钟 */
+  timeoutMs: number
+  /** 按历史版本重新部署时传入，用于记录来源 */
+  baseVersion?: number
+}
+
+export interface DeployPreview {
+  previewId: string
+  expiresAt: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  project: string
+  version: number
+  composeContent: string
+  images: string[]
+  ports: string[]
+  envKeys: string[]
+  warnings: string[]
+  health: DeployHealthInput
+  timeoutMs: number
+  contentHash: string
+}
+
+export interface DeployStep {
+  id: string
+  label: string
+  status: DeployStepStatus
+  startedAt: string | null
+  finishedAt: string | null
+  detail: string
+}
+
+export interface DeploySummary {
+  id: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  project: string
+  version: number
+  contentHash: string
+  status: DeployStatus
+  healthStatus: DeployHealthStatus
+  steps: DeployStep[]
+  origin: DeployOrigin
+  startedAt: string | null
+  finishedAt: string | null
+  durationMs: number | null
+  approvalId: string | null
+}
+
+export interface DeployDetail extends DeploySummary {
+  logs: string
+}
+
+export interface DeployExecuteInput {
+  previewId: string
+  /** Agent 审批请求 id；界面本地执行为空 */
+  approvalId?: string
+  /** 生产连接必须由界面让用户输入连接名，服务端逐字比对 */
+  confirmedName?: string
+}
+
+export interface DeployExecuteResult {
+  deployId: string
+}
+
+export interface DeployQueryInput {
+  connectionId?: string
+  project?: string
+  limit?: number
+}
+
+/** 读取历史归档的 Compose 版本，用于按版本重新部署。 */
+export interface DeployComposeVersionInput {
+  connectionId: string
+  project: string
+  version: number
+}
+
+export interface DeployEvent {
+  deployId: string
+  type: 'output' | 'update'
+  chunk?: string
+  status?: DeployStatus
+  step?: DeployStep
+}
+
+/** 故障事件来源：手动发起 / 部署健康失败 / 健康观察任务。 */
+export type FaultEventSource = 'manual' | 'deploy' | 'monitor'
+
+export type FaultEventStatus =
+  | 'open'
+  | 'diagnosing'
+  | 'waiting-confirm'
+  | 'recovering'
+  | 'verifying'
+  | 'recovered'
+  | 'failed'
+  | 'stopped'
+  | 'interrupted'
+
+export type FaultSeverity = 'info' | 'warning' | 'critical'
+
+export type FaultEvidenceStatus = 'ok' | 'failed' | 'denied' | 'skipped'
+
+export interface FaultEvidenceItem {
+  id: string
+  title: string
+  source: 'docker' | 'ssh-metrics' | 'ssh-log' | 'deploy' | 'diagnosis'
+  status: FaultEvidenceStatus
+  collectedAt: string | null
+  summary: string
+  /** 采集失败原因；status=ok 时为空 */
+  error?: string
+  /** 结构化片段，统一截断；不保存完整日志 */
+  detail?: string
+}
+
+export interface FaultFinding {
+  id: string
+  severity: FaultSeverity
+  kind: 'confirmed' | 'suspected' | 'pending'
+  title: string
+  detail: string
+  evidenceIds: string[]
+}
+
+export interface FaultTimelineStep {
+  id: string
+  label: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+  startedAt: string | null
+  finishedAt: string | null
+  detail: string
+}
+
+export interface FaultRecoveryPlan {
+  action: 'restart'
+  containerId: string
+  containerName: string
+  /** 策略自动执行时为 policyId；手动确认为空 */
+  policyId: string | null
+  attempt: number
+  /** 当日剩余可执行次数 */
+  remainingToday: number
+  cooldownUntil: string | null
+  warnings: string[]
+}
+
+export interface FaultRecoveryPreview {
+  previewId: string
+  expiresAt: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  eventId: string
+  plan: FaultRecoveryPlan
+  evidenceHash: string
+}
+
+export type FaultVerificationResult = 'recovered' | 'not-recovered' | 'uncertain' | 'stopped'
+
+export interface FaultVerification {
+  windowMs: number
+  intervalMs: number
+  attempts: number
+  lastProbeAt: string | null
+  result: FaultVerificationResult | null
+  detail: string
+}
+
+export interface FaultEventSummary {
+  id: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  source: FaultEventSource
+  status: FaultEventStatus
+  severity: FaultSeverity
+  title: string
+  targetContainerId: string
+  targetContainerName: string
+  project: string
+  policyId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface FaultEventDetail extends FaultEventSummary {
+  conclusion: string
+  evidence: FaultEvidenceItem[]
+  findings: FaultFinding[]
+  timeline: FaultTimelineStep[]
+  plan: FaultRecoveryPlan | null
+  verification: FaultVerification
+  approvalId: string | null
+  /** 转人工原因与建议 */
+  handover: string | null
+  /** 是否由策略自动执行 */
+  autoRecovered: boolean
+}
+
+export interface FaultEventQueryInput {
+  connectionId?: string
+  status?: FaultEventStatus
+  limit?: number
+}
+
+export interface FaultCreateInput {
+  connectionId: string
+  containerId: string
+  source: FaultEventSource
+  note?: string
+}
+
+export interface FaultDiagnoseInput {
+  eventId: string
+  /** 可选：叠加运行 022 的 host-resource 剧本 */
+  runDiagnosisPlaybook?: boolean
+}
+
+export interface FaultRecoverInput {
+  eventId: string
+  previewId?: string
+  approvalId?: string
+  confirmedName?: string
+  /** 手动执行时为 true；策略自动执行由主进程内部置为 false */
+  requireConfirm: boolean
+}
+
+export interface FaultPolicyHealth {
+  type: 'compose' | 'http'
+  url?: string
+  intervalSec: number
+  failureThreshold: number
+  windowSec: number
+  pollSec: number
+}
+
+export interface FaultPolicyTarget {
+  containerId: string
+  containerName: string
+}
+
+export interface FaultPolicy {
+  id: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  enabled: boolean
+  targets: FaultPolicyTarget[]
+  health: FaultPolicyHealth
+  autoRecover: boolean
+  cooldownMin: number
+  maxPerDay: number
+  /** 生产连接启用自动恢复时的确认时间；不保存连接名文本 */
+  prodAutoConfirmedAt: string | null
+  lastTriggeredAt: string | null
+  usedToday: number
+  updatedAt: string
+}
+
+export interface FaultPolicyInput {
+  id?: string
+  connectionId: string
+  enabled: boolean
+  targets: FaultPolicyTarget[]
+  health: FaultPolicyHealth
+  autoRecover: boolean
+  cooldownMin: number
+  maxPerDay: number
+  /** 生产环境保存策略时必须提供连接名 */
+  confirmedName?: string
+}
+
+export interface FaultEventPush {
+  eventId: string
+  type: 'update'
+  event?: FaultEventSummary
+}
+
 /** AI 治理策略：只允许加严，不提供放宽审批的选项。 */
 export interface AiGovernancePolicy {
   /** 被禁用的本地写工具名；空数组表示不额外禁用 */
@@ -1584,6 +1978,34 @@ export interface DesktopApi {
     runs: (input?: ScriptRunQueryInput) => Promise<ScriptRunSummary[]>
     runDetail: (runId: string) => Promise<ScriptRunDetail>
     onEvent: (listener: (event: ScriptRunEvent) => void) => () => void
+  }
+  docker: {
+    overview: (input: DockerOverviewInput) => Promise<DockerOverview>
+    logs: (input: DockerLogsInput) => Promise<DockerLogsResult>
+    prepareAction: (input: DockerActionPrepareInput) => Promise<DockerActionPreview>
+    executeAction: (input: DockerActionExecuteInput) => Promise<DockerActionExecuteResult>
+  }
+  deploy: {
+    prepare: (input: ComposeDeployInput) => Promise<DeployPreview>
+    execute: (input: DeployExecuteInput) => Promise<DeployExecuteResult>
+    cancel: (deployId: string) => Promise<void>
+    list: (input?: DeployQueryInput) => Promise<DeploySummary[]>
+    detail: (deployId: string) => Promise<DeployDetail>
+    composeVersion: (input: DeployComposeVersionInput) => Promise<string | null>
+    onEvent: (listener: (event: DeployEvent) => void) => () => void
+  }
+  fault: {
+    listEvents: (input?: FaultEventQueryInput) => Promise<FaultEventSummary[]>
+    detail: (eventId: string) => Promise<FaultEventDetail>
+    create: (input: FaultCreateInput) => Promise<FaultEventDetail>
+    diagnose: (input: FaultDiagnoseInput) => Promise<FaultEventDetail>
+    prepareRecover: (input: { eventId: string }) => Promise<FaultRecoveryPreview>
+    executeRecover: (input: FaultRecoverInput) => Promise<{ ok: boolean; message: string }>
+    stop: (input: { eventId: string; reason: string }) => Promise<void>
+    listPolicies: () => Promise<FaultPolicy[]>
+    savePolicy: (input: FaultPolicyInput) => Promise<FaultPolicy>
+    removePolicy: (policyId: string) => Promise<void>
+    onEvent: (listener: (event: FaultEventPush) => void) => () => void
   }
   ai: {
     status: () => Promise<AiStatus>

@@ -1,4 +1,4 @@
-import { Bell, CalendarClock, ClipboardCheck, Command, LayoutDashboard, LayoutGrid, Moon, Settings2, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
+import { Bell, CalendarClock, ClipboardCheck, Command, LayoutDashboard, LayoutGrid, Moon, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
 import { useAlertsStore } from '../../stores/alerts.store'
 import { useLayoutStore } from '../../stores/layout.store'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
@@ -86,6 +86,16 @@ export function IconRail() {
         >
           {renderIndicator(view === 'diagnosis')}
           <Stethoscope size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('fault')}
+          data-tooltip="故障处理"
+          aria-label="故障处理"
+          className={navClass(view === 'fault')}
+        >
+          {renderIndicator(view === 'fault')}
+          <ShieldAlert size={17} />
         </button>
         <button
           type="button"

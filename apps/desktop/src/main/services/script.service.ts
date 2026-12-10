@@ -63,6 +63,8 @@ const previews = new Map<string, PendingPreview>()
 const runs = new Map<string, RunRuntime>()
 const activeRuns = new Map<string, { cancel: () => void }>()
 const runTasks = new Map<string, Promise<void>>()
+/** 上传脚本阶段还没有可取消的通道；先记录意图，通道建立后立即取消。 */
+const pendingCancels = new Set<string>()
 
 let eventSink: ((event: ScriptRunEvent) => void) | null = null
 
@@ -299,6 +301,8 @@ export async function executeScriptRun(input: ScriptExecuteInput): Promise<Scrip
   }
 
   const runId = randomUUID()
+  // 先占位，保证脚本上传期间调用取消不会误判为「运行不存在」
+  activeRuns.set(runId, { cancel: () => pendingCancels.add(runId) })
   const task = runInBackground(runId, pending, target, connection, input.approvalId ?? null).catch(
     (error) => {
       console.error('脚本后台执行异常', errorMessage(error))
@@ -409,6 +413,7 @@ async function runInBackground(
       }
     })
     activeRuns.set(runId, { cancel: handle.cancel })
+    if (pendingCancels.delete(runId)) handle.cancel()
 
     const result = await handle.done
     runtime.summary.exitCode = result.exitCode
@@ -435,6 +440,7 @@ async function runInBackground(
       runtime.cleanupWarning = await prepared.cleanup()
       prepared.client.end()
     }
+    pendingCancels.delete(runId)
     activeRuns.delete(runId)
     runtime.summary.finishedAt = new Date().toISOString()
     runtime.summary.durationMs = Math.max(

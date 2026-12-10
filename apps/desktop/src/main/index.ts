@@ -9,6 +9,8 @@ import { registerAppController } from './controllers/app.controller'
 import { registerConnectionController } from './controllers/connection.controller'
 import { registerDashboardController } from './controllers/dashboard.controller'
 import { registerDiagnosisController } from './controllers/diagnosis.controller'
+import { registerDockerController } from './controllers/docker.controller'
+import { registerFaultController, shutdownFaultController } from './controllers/fault.controller'
 import { registerInspectionController } from './controllers/inspection.controller'
 import { registerMongodbController } from './controllers/mongodb.controller'
 import { registerQueryController } from './controllers/query.controller'
@@ -97,6 +99,8 @@ void app.whenReady().then(async () => {
   registerMongodbController(ipc)
   registerSshController(ipc)
   registerScriptController(ipc)
+  registerDockerController(ipc)
+  registerFaultController(ipc)
   registerAiController(ipc)
   createWindow()
 
@@ -120,5 +124,6 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   quitting = true
   stopScheduler()
+  shutdownFaultController()
   void Promise.allSettled([aiEngine.stop(), closeAllTunnels()]).finally(() => app.quit())
 })

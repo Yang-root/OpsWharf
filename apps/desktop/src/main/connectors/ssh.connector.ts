@@ -159,7 +159,8 @@ function attachKeyboard(client: Client, target: SshTarget): void {
   })
 }
 
-function openSftp(client: Client): Promise<SFTPWrapper | null> {
+/** 打开独立 SFTP 通道；部署执行器需要自行上传 Compose 与 .env。 */
+export function openSftp(client: Client): Promise<SFTPWrapper | null> {
   return new Promise((resolve) => {
     client.sftp((error, sftp) => {
       resolve(error ? null : sftp)
@@ -389,13 +390,17 @@ export function mkdirSsh(sftp: SFTPWrapper, remotePath: string): Promise<void> {
 export function writeSshFile(
   sftp: SFTPWrapper,
   remotePath: string,
-  content: string
+  content: string,
+  mode?: number
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    sftp.writeFile(remotePath, Buffer.from(content, 'utf8'), (error) => {
+    const done = (error?: Error | null): void => {
       if (error) reject(new Error(toFriendlySshSftpMessage(error)))
       else resolve()
-    })
+    }
+    const data = Buffer.from(content, 'utf8')
+    if (mode === undefined) sftp.writeFile(remotePath, data, done)
+    else sftp.writeFile(remotePath, data, { mode }, done)
   })
 }
 
