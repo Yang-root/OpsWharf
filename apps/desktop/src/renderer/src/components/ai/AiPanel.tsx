@@ -465,10 +465,19 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   style={{ top: hoverTip.top, left: hoverTip.left }}
                   role="tooltip"
                 >
-                  <div className="relative w-max max-w-[280px] rounded-full border border-black/10 bg-white px-3 py-1 shadow-lg">
-                    <span className="absolute -left-[7px] top-1/2 h-0 w-0 -translate-y-1/2 border-y-[6px] border-r-[7px] border-y-transparent border-r-black/10" />
-                    <span className="absolute -left-[6px] top-1/2 h-0 w-0 -translate-y-1/2 border-y-[5px] border-r-[6px] border-y-transparent border-r-white" />
-                    <p className="truncate text-[12px] font-medium leading-5 text-slate-900">{hoverTip.text}</p>
+                  <div
+                    className="relative w-max max-w-[280px]"
+                    style={{
+                      filter:
+                        'drop-shadow(0 0 0.5px rgba(0,0,0,0.3)) drop-shadow(0 2px 4px rgba(0,0,0,0.16))'
+                    }}
+                  >
+                    <span className="absolute left-0 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] bg-white" />
+                    <div className="rounded-full bg-white px-3 py-1">
+                      <p className="truncate text-[12px] font-medium leading-5 text-slate-900">
+                        {hoverTip.text}
+                      </p>
+                    </div>
                   </div>
                 </div>
               ) : null}
