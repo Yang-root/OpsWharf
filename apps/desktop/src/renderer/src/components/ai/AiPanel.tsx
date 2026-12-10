@@ -399,7 +399,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
         <>
           <div className="relative flex min-h-0 flex-1">
           {userMessages.length >= 2 && (
-            <div className="relative w-11 shrink-0">
+            <>
               <div
                 className="absolute left-0 top-1/2 z-10 -translate-y-1/2 py-2"
                 onMouseEnter={() => setNavHovered(true)}
@@ -421,7 +421,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     // 悬停刻度呈镜头效果：选中最长，向两侧按距离递减
                     const distance = hoverTick === null ? null : Math.abs(turnIndex - hoverTick)
                     const width =
-                      distance === null ? 10 : distance === 0 ? 34 : distance === 1 ? 22 : distance === 2 ? 14 : 10
+                      distance === null ? 8 : distance === 0 ? 24 : distance === 1 ? 16 : distance === 2 ? 10 : 8
                     const opacity =
                       distance === null
                         ? 0.35
@@ -448,7 +448,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                         }}
                         title={`第 ${turnIndex + 1} 条提问：${message.text.slice(0, 50)}`}
                         aria-label={`跳转到第 ${turnIndex + 1} 条提问`}
-                        className="flex h-[7px] w-11 shrink-0 items-center justify-center"
+                        className="flex h-[7px] w-7 shrink-0 items-center justify-center"
                       >
                         <span
                           className="h-[3px] rounded-full bg-muted transition-all duration-150 ease-out"
@@ -481,7 +481,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   </div>
                 </div>
               ) : null}
-            </div>
+            </>
           )}
           <div
             ref={listRef}
@@ -493,7 +493,9 @@ export function AiPanel({ onClose }: AiPanelProps) {
               followingRef.current = nearBottom
               setShowScrollToLatest(!nearBottom)
             }}
-            className="h-full min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3 py-4"
+            className={`h-full min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain py-4 pr-3 ${
+              userMessages.length >= 2 ? 'pl-7' : 'pl-3'
+            }`}
           >
             {messages.length === 0 ? (
               <div className="flex h-full items-center justify-center">
