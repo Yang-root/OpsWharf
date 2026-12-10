@@ -153,6 +153,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const previousModeRef = useRef(aiMode)
   const [showScrollToLatest, setShowScrollToLatest] = useState(false)
   const [hoverTick, setHoverTick] = useState<number | null>(null)
+  const [hoverTip, setHoverTip] = useState<{ top: number; left: number; text: string } | null>(null)
   const [navHovered, setNavHovered] = useState(false)
 
   const modeUsage = usage?.[aiMode] ?? null
@@ -405,10 +406,12 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 onMouseLeave={() => {
                   setNavHovered(false)
                   setHoverTick(null)
+                  setHoverTip(null)
                 }}
               >
                 <nav
                   aria-label="对话历史"
+                  onScroll={() => setHoverTip(null)}
                   className={`flex max-h-[70vh] flex-col items-center ${
                     navHovered ? 'overflow-y-auto' : 'overflow-hidden'
                   }`}
@@ -434,7 +437,15 @@ export function AiPanel({ onClose }: AiPanelProps) {
                         key={message.id}
                         type="button"
                         onClick={() => scrollToMessage(message.id)}
-                        onMouseEnter={() => setHoverTick(turnIndex)}
+                        onMouseEnter={(event) => {
+                          setHoverTick(turnIndex)
+                          const rect = event.currentTarget.getBoundingClientRect()
+                          setHoverTip({
+                            top: rect.top + rect.height / 2,
+                            left: rect.right + 8,
+                            text: message.text || '（附件消息）'
+                          })
+                        }}
                         title={`第 ${turnIndex + 1} 条提问：${message.text.slice(0, 50)}`}
                         aria-label={`跳转到第 ${turnIndex + 1} 条提问`}
                         className="flex h-[7px] w-11 shrink-0 items-center justify-center"
@@ -447,42 +458,19 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     )
                   })}
                 </nav>
-                {navHovered ? (
-                  <div className="absolute left-full top-1/2 z-20 w-[260px] -translate-y-1/2 rounded-xl border border-line bg-panel p-2 shadow-xl">
-                    <p className="px-2 pb-1 text-[12px] font-medium text-muted">
-                      对话记录 · {userMessages.length}
-                    </p>
-                    <div className="max-h-[60vh] overflow-y-auto overscroll-contain pr-1">
-                      {userMessages.map((message, index) => {
-                        const active = index === (hoverTick ?? userMessages.length - 1)
-                        return (
-                          <button
-                            key={message.id}
-                            type="button"
-                            onMouseEnter={() => setHoverTick(index)}
-                            onClick={() => {
-                              setHoverTick(index)
-                              scrollToMessage(message.id)
-                            }}
-                            title={message.text}
-                            className="group block w-full py-0.5 text-left"
-                          >
-                            <span
-                              className={`inline-block max-w-full truncate rounded-full px-3 py-1 align-middle text-[12px] transition-colors ${
-                                active
-                                  ? 'bg-ink font-medium text-panel'
-                                  : 'text-muted group-hover:bg-panel-soft/60 group-hover:text-ink'
-                              }`}
-                            >
-                              {message.text || '（附件消息）'}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ) : null}
               </div>
+              {hoverTip ? (
+                <div
+                  className="pointer-events-none fixed z-50 -translate-y-1/2"
+                  style={{ top: hoverTip.top, left: hoverTip.left }}
+                  role="tooltip"
+                >
+                  <div className="relative w-max max-w-[280px] rounded-full bg-ink px-3 py-1 shadow-lg">
+                    <span className="absolute -left-1 top-1/2 h-2 w-2 -translate-y-1/2 rotate-45 rounded-[2px] bg-ink" />
+                    <p className="truncate text-[12px] font-medium leading-5 text-panel">{hoverTip.text}</p>
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
           <div
