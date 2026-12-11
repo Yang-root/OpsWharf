@@ -21,6 +21,14 @@ const state = vi.hoisted(() => ({
     health: 'none' | 'healthy' | 'unhealthy' | 'starting'
     exitCode: number | null
   }>,
+  composeHealthSequence: null as Array<
+    Array<{
+      service: string
+      state: string
+      health: 'none' | 'healthy' | 'unhealthy' | 'starting'
+      exitCode: number | null
+    }>
+  > | null,
   httpCode: 200 as number | null,
   upResult: {
     stdout: '',
@@ -93,7 +101,14 @@ vi.mock('../connectors/docker.connector', async (importOriginal) => {
     probeDockerDaemon: vi.fn(async () => '27.3.1'),
     listDockerContainers: vi.fn(async () => []),
     runComposeConfig: vi.fn(async () => state.configOutput),
-    listDockerComposePsRecords: vi.fn(async () => state.composeHealth),
+    listDockerComposePsRecords: vi.fn(async () => {
+      if (state.composeHealthSequence?.length) {
+        return state.composeHealthSequence.length > 1
+          ? state.composeHealthSequence.shift()!
+          : state.composeHealthSequence[0]
+      }
+      return state.composeHealth
+    }),
     probeHttpHealth: vi.fn(async () => state.httpCode),
     startComposeUp: vi.fn(
       (
@@ -207,6 +222,7 @@ beforeEach(() => {
   }
   state.upOutput = 'Creating shop-web-1 ... done\n'
   state.composeHealth = [{ service: 'web', state: 'running', health: 'healthy', exitCode: null }]
+  state.composeHealthSequence = null
   state.httpCode = 200
   state.holdUp = false
   state.releaseUp = null
@@ -303,6 +319,25 @@ describe('Compose 部署执行', () => {
     expect(detail.healthStatus).toBe('failed')
     expect(detail.steps.find((step) => step.id === 'health')?.status).toBe('failed')
     expect(detail.steps.find((step) => step.id === 'result')?.status).toBe('skipped')
+  })
+
+  it('首次探到 running 但容器随后退出时仍判定失败', async () => {
+    vi.useFakeTimers()
+    state.composeHealthSequence = [
+      [{ service: 'web', state: 'running', health: 'healthy', exitCode: null }],
+      [{ service: 'web', state: 'exited', health: 'none', exitCode: 1 }]
+    ]
+    const preview = await prepareDeploy(
+      deployInput({ health: { type: 'compose', windowMs: 10_000, intervalMs: 1_000 } })
+    )
+    const { deployId } = await executeDeploy({ previewId: preview.previewId })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await waitForDeploy(deployId)
+
+    const detail = await getDeployDetail(deployId)
+    expect(detail.status).toBe('failed')
+    expect(detail.healthStatus).toBe('failed')
+    expect(detail.steps.find((step) => step.id === 'health')?.status).toBe('failed')
   })
 
   it('HTTP 健康检查通过后标记 passed', async () => {

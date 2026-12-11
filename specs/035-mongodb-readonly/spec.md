@@ -2,7 +2,7 @@
 
 > 上游：[014 中级阶段 P5 路线图](../014-p5-roadmap/spec.md)
 > 决策依据：[034 MongoDB 接入评估](../034-mongodb-evaluation/spec.md)（选择方案 B：只读结构化查询）
-> 状态：已实现，待人工验收。
+> 状态：已通过（2026-12-11 D2 真机验收，记录见 [014 test-report](../014-p5-roadmap/test-report.md)）。
 
 ## 1. 目标
 

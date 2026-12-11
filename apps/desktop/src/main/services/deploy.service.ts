@@ -536,11 +536,26 @@ async function runDeploy(
 
     if (runtime.summary.status === 'succeeded') {
       setStep(runtime, 'health', 'running')
+      // 容器可能在 compose up 返回后立刻退出；单次探到 running 不代表稳定，
+      // 连续两次通过才算健康，避免把启动即崩溃的部署误判为成功。
+      let stableComposePasses = 0
       const probe =
         pending.health.type === 'http'
           ? async () => evaluateHttpHealth(await probeHttpHealth(sshClient, pending.health.url ?? ''))
-          : async () =>
-              evaluateComposeHealth(await listDockerComposePsRecords(sshClient, project))
+          : async () => {
+              const evaluation = evaluateComposeHealth(
+                await listDockerComposePsRecords(sshClient, project)
+              )
+              if (!evaluation.ok) {
+                stableComposePasses = 0
+                return evaluation
+              }
+              stableComposePasses += 1
+              if (stableComposePasses < 2) {
+                return { ok: false, detail: '服务容器已启动，等待稳定确认' }
+              }
+              return evaluation
+            }
 
       const health = await pollHealth(
         probe,
