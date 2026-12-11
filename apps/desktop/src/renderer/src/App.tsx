@@ -12,6 +12,7 @@ import { DiagnosisView } from './components/diagnosis/DiagnosisView'
 import { FaultView } from './components/fault/FaultView'
 import { InspectionView } from './components/inspection/InspectionView'
 import { HandoverView } from './components/handover/HandoverView'
+import { StorageGovernanceView } from './components/storage/StorageGovernanceView'
 import { ScheduledView } from './components/scheduled/ScheduledView'
 import { RunbooksView } from './components/runbooks/RunbooksView'
 import { ReleaseCenterView } from './components/releases/ReleaseCenterView'
@@ -143,6 +144,8 @@ export default function App() {
                 <ReleaseCenterView />
               ) : view === 'handover' ? (
                 <HandoverView />
+              ) : view === 'storage' ? (
+                <StorageGovernanceView />
               ) : (
                 <InspectionView />
               )}

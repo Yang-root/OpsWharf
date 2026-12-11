@@ -106,6 +106,12 @@ import {
 } from '../../services/fault.service'
 import { generateHandoverReport } from '../../services/handover.service'
 import { analyzeAlertCorrelations } from '../../services/alert-correlation.service'
+import {
+  executeStorageCleanup,
+  prepareStorageCleanup,
+  scanStorage
+} from '../../services/storage-governance.service'
+import { formatStorageBytes } from '../../services/storage-governance.model'
 import { aggregateDocuments, findDocuments } from '../../services/mongodb.service'
 import { listScheduledRuns } from '../../services/scheduler.service'
 import { compareSqlPlans, explainSql } from '../../services/sql-optimize.service'
@@ -688,6 +694,30 @@ function optionalNumber(input: Record<string, unknown>, field: string): number |
     throw new Error(`参数 ${field} 必须是数字`)
   }
   return value
+}
+
+const STORAGE_ADVANCED_FIELDS = [
+  'maxDepth',
+  'activeMinutes',
+  'growthDays',
+  'logRetentionDays',
+  'archiveRetentionDays',
+  'largeFileMb',
+  'largeFileAgeDays'
+] as const
+
+type StorageAdvancedField = (typeof STORAGE_ADVANCED_FIELDS)[number]
+
+/** 存储治理的可选数值参数；只收集显式传入的字段。 */
+function storageAdvancedInput(
+  input: Record<string, unknown>
+): Partial<Record<StorageAdvancedField, number>> {
+  const result: Partial<Record<StorageAdvancedField, number>> = {}
+  for (const field of STORAGE_ADVANCED_FIELDS) {
+    const value = optionalNumber(input, field)
+    if (value !== undefined) result[field] = value
+  }
+  return result
 }
 
 function optionalObject(
@@ -2782,6 +2812,249 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           note: '报告基于本地只读通知聚合。回复先给结论，再按 P0–P3 概述事件的影响与关联证据；独立告警要单独说明，采集失败必须明确，不要编造未给出的通知内容。',
           report,
           scopeLimited: options.scope() !== null
+        }
+      })
+    },
+    {
+      name: 'ops_storage_scan',
+      description:
+        '只读盘点指定 SSH 主机目录的日志与存储（只读）。通过固定 du / find 模板采集目录总量、文件清单、近 N 天修改量，按过期日志、历史制品、大文件三类规则列出清理候选与预计释放空间，并显式返回不可读目录、权限不足、命令失败与输出截断。活跃文件、受保护路径与软链接不会进入候选。扫描不删除任何文件；当前任务有作用域时连接必须在范围内。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          roots: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 5,
+            description: '绝对路径扫描目录，最多 5 个'
+          },
+          maxDepth: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 5,
+            description: 'find 最大深度，默认 3'
+          },
+          activeMinutes: {
+            type: 'integer',
+            minimum: 10,
+            maximum: 1440,
+            description: '活跃文件窗口（分钟），默认 60'
+          },
+          growthDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 30,
+            description: '增长统计窗口（天），默认 7'
+          },
+          logRetentionDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 365,
+            description: '日志保留天数，默认 7'
+          },
+          archiveRetentionDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 365,
+            description: '历史制品保留天数，默认 30'
+          },
+          largeFileMb: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 102400,
+            description: '大文件阈值（MB），默认 512'
+          },
+          largeFileAgeDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 365,
+            description: '大文件保留天数，默认 7'
+          }
+        },
+        required: ['connectionId', 'roots'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_storage_scan', async (input) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const roots = input.roots
+        if (!Array.isArray(roots) || roots.length === 0 || roots.some((item) => typeof item !== 'string')) {
+          throw new Error('roots 必须是非空字符串数组')
+        }
+        const report = await scanStorage(
+          {
+            connectionId,
+            roots: roots as string[],
+            ...storageAdvancedInput(input)
+          },
+          { scope: options.scope() }
+        )
+        return {
+          displayedIn: 'chat',
+          note: '报告来自只读 du / find 采集。回复先给结论与预计释放空间，再概述候选与采集失败；失败、权限不足或截断必须明确说明，不要声称「没有异常」或自行执行删除。',
+          report,
+          scopeLimited: options.scope() !== null
+        }
+      })
+    },
+    {
+      name: 'ops_storage_cleanup',
+      description:
+        '清理指定 SSH 主机上经用户确认的存储候选（写操作，必须界面审批）。只接受扫描根目录内的绝对文件路径，逐项复查存在性、软链接与活跃窗口后执行 rm -f，不递归、不展开通配符。执行复用脚本两阶段审批与审计；完成后重新扫描并返回删除、跳过、失败与复查结果。受保护路径和活跃文件不会被删除；审批拒绝、超时或无界面时不执行。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          roots: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 5,
+            description: '与扫描一致的绝对路径根目录，用于校验路径归属'
+          },
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            minItems: 1,
+            maxItems: 200,
+            description: '要清理的绝对文件路径，必须位于 roots 内'
+          },
+          maxDepth: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 5,
+            description: '复查用扫描深度，默认 3'
+          },
+          activeMinutes: {
+            type: 'integer',
+            minimum: 10,
+            maximum: 1440,
+            description: '活跃文件窗口（分钟），默认 60'
+          },
+          growthDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 30,
+            description: '复查增长窗口（天），默认 7'
+          },
+          logRetentionDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 365,
+            description: '复查日志保留天数，默认 7'
+          },
+          archiveRetentionDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 365,
+            description: '复查历史制品保留天数，默认 30'
+          },
+          largeFileMb: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 102400,
+            description: '复查大文件阈值（MB），默认 512'
+          },
+          largeFileAgeDays: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 365,
+            description: '复查大文件保留天数，默认 7'
+          }
+        },
+        required: ['connectionId', 'roots', 'paths'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_storage_cleanup', async (input, markApproval) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const roots = input.roots
+        const paths = input.paths
+        if (!Array.isArray(roots) || roots.length === 0 || roots.some((item) => typeof item !== 'string')) {
+          throw new Error('roots 必须是非空字符串数组')
+        }
+        if (!Array.isArray(paths) || paths.length === 0 || paths.some((item) => typeof item !== 'string')) {
+          throw new Error('paths 必须是非空字符串数组')
+        }
+
+        const prepareInput = {
+          connectionId,
+          roots: roots as string[],
+          paths: paths as string[],
+          ...storageAdvancedInput(input)
+        }
+
+        const preview = await prepareStorageCleanup(prepareInput, {
+          origin: 'agent',
+          scope: options.scope()
+        })
+        if (preview.targets.length === 0) {
+          const detail = preview.rejected
+            .slice(0, 5)
+            .map((item) => `${item.path}：${item.reason}`)
+            .join('；')
+          throw new Error(`没有可清理的文件${detail ? `：${detail}` : ''}`)
+        }
+
+        const approved = await options.requestApproval({
+          title: `清理 ${preview.targets.length} 个存储文件`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: [
+            `目标：${preview.connectionName}（${preview.env}）`,
+            `根目录：${prepareInput.roots.join('、')}`,
+            `清理文件：${preview.targets.length} 个，合计 ${formatStorageBytes(preview.totalBytes)}`,
+            `活跃窗口：${preview.activeMinutes} 分钟`,
+            `拒绝项：${preview.rejected.length} 个`,
+            '',
+            '----- 清理脚本 -----',
+            preview.script,
+            ...(preview.rejected.length > 0
+              ? [
+                  '',
+                  '----- 未通过检查 -----',
+                  ...preview.rejected.slice(0, 10).map((item) => `${item.path}：${item.reason}`)
+                ]
+              : [])
+          ].join('\n')
+        })
+        if (!approved) {
+          markApproval('denied')
+          throw new Error('用户拒绝清理，已取消')
+        }
+        markApproval('allowed')
+
+        const result = await executeStorageCleanup({
+          cleanupId: preview.cleanupId,
+          approvalId: randomUUID()
+        })
+        const recheck = result.recheck
+        return {
+          displayedIn: 'chat',
+          note: '清理结果来自逐项脚本输出与执行后复查。回复必须区分删除、跳过、失败与结果不确定；失败或部分完成时提示人工核对，不要声称已完全释放空间。',
+          cleanup: {
+            runId: result.runId,
+            status: result.status,
+            exitCode: result.exitCode,
+            removedCount: result.removedCount,
+            removedBytes: result.removedBytes,
+            skippedCount: result.skippedCount,
+            failedCount: result.failedCount,
+            note: result.note,
+            recheck: recheck
+              ? {
+                  generatedAt: recheck.generatedAt,
+                  headline: recheck.headline,
+                  summary: recheck.summary,
+                  warnings: recheck.warnings.slice(0, 10)
+                }
+              : null,
+            ...(result.recheckError ? { recheckError: result.recheckError } : {})
+          },
+          results: result.results.slice(0, 50),
+          resultsTruncated: result.results.length > 50,
+          rejected: preview.rejected.slice(0, 20)
         }
       })
     },

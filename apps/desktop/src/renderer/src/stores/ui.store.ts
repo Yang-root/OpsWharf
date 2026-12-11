@@ -22,6 +22,7 @@ export type AppView =
   | 'settings'
   | 'inspection'
   | 'handover'
+  | 'storage'
   | 'scheduled'
   | 'alerts'
   | 'diagnosis'

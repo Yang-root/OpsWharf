@@ -1,4 +1,4 @@
-import { Bell, BookOpen, CalendarClock, ClipboardCheck, ClipboardList, Command, LayoutDashboard, LayoutGrid, Moon, Rocket, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
+import { Bell, BookOpen, CalendarClock, ClipboardCheck, ClipboardList, Command, HardDrive, LayoutDashboard, LayoutGrid, Moon, Rocket, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
 import { useAlertsStore } from '../../stores/alerts.store'
 import { useLayoutStore } from '../../stores/layout.store'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
@@ -86,6 +86,16 @@ export function IconRail() {
         >
           {renderIndicator(view === 'handover')}
           <ClipboardList size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('storage')}
+          data-tooltip="存储治理"
+          aria-label="存储治理"
+          className={navClass(view === 'storage')}
+        >
+          {renderIndicator(view === 'storage')}
+          <HardDrive size={17} />
         </button>
         <button
           type="button"

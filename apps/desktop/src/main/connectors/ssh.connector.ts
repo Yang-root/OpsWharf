@@ -453,6 +453,8 @@ export interface SshCommandResult {
   stdout: string
   stderr: string
   exitCode: number | null
+  /** 输出超过上限被截断 */
+  truncated: boolean
 }
 
 const MAX_COMMAND_OUTPUT = 256 * 1024
@@ -468,6 +470,7 @@ export function execSshCommand(
     let stdout = ''
     let stderr = ''
     let exitCode: number | null = null
+    let truncated = false
     let streamRef: { close: () => void } | null = null
 
     const fail = (error: Error) => {
@@ -490,12 +493,21 @@ export function execSshCommand(
         return
       }
       streamRef = stream
-      stream.on('data', (chunk: Buffer) => {
-        if (stdout.length < MAX_COMMAND_OUTPUT) stdout += chunk.toString('utf8')
-      })
-      stream.stderr.on('data', (chunk: Buffer) => {
-        if (stderr.length < MAX_COMMAND_OUTPUT) stderr += chunk.toString('utf8')
-      })
+      const append = (target: 'stdout' | 'stderr', chunk: Buffer): void => {
+        const current = target === 'stdout' ? stdout : stderr
+        if (current.length >= MAX_COMMAND_OUTPUT) {
+          truncated = true
+          return
+        }
+        const text = chunk.toString('utf8')
+        const remaining = MAX_COMMAND_OUTPUT - current.length
+        const next = text.length > remaining ? text.slice(0, remaining) : text
+        if (next.length < text.length) truncated = true
+        if (target === 'stdout') stdout += next
+        else stderr += next
+      }
+      stream.on('data', (chunk: Buffer) => append('stdout', chunk))
+      stream.stderr.on('data', (chunk: Buffer) => append('stderr', chunk))
       stream.on('exit', (code: number | null) => {
         exitCode = typeof code === 'number' ? code : null
       })
@@ -503,7 +515,7 @@ export function execSshCommand(
         if (done) return
         done = true
         clearTimeout(timer)
-        resolve({ stdout, stderr, exitCode })
+        resolve({ stdout, stderr, exitCode, truncated })
       })
       stream.on('error', (streamError: Error) => {
         fail(new Error(toFriendlySshMessage(streamError)))

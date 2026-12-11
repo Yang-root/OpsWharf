@@ -100,7 +100,10 @@ import type {
   SqlExplainInput,
   SqlObjectColumnsInput,
   SqlObjectConnectionInput,
-  SqlObjectTablesInput
+  SqlObjectTablesInput,
+  StorageCleanupExecuteInput,
+  StorageCleanupPrepareInput,
+  StorageScanInput
 } from '../shared/api'
 
 /** 去掉 IPC 包装层的前缀，让界面只看到业务错误。 */
@@ -175,6 +178,13 @@ const api: DesktopApi = {
   handover: {
     generate: (input?: HandoverGenerateInput) => invoke('handover:generate', input),
     exportReport: (input: HandoverExportInput) => invoke('handover:exportReport', input)
+  },
+  storage: {
+    scan: (input: StorageScanInput) => invoke('storage:scan', input),
+    prepareCleanup: (input: StorageCleanupPrepareInput) =>
+      invoke('storage:prepareCleanup', input),
+    executeCleanup: (input: StorageCleanupExecuteInput) =>
+      invoke('storage:executeCleanup', input)
   },
   scheduled: {
     list: () => invoke('scheduled:list'),

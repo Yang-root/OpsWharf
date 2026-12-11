@@ -24,6 +24,7 @@ import { registerReleaseController } from './controllers/release.controller'
 import { registerSqlObjectsController } from './controllers/sql-objects.controller'
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
+import { registerStorageController } from './controllers/storage.controller'
 import { prepareAttachments } from './services/attachment.service'
 import { startScheduler, stopScheduler } from './services/scheduler.service'
 import {
@@ -103,6 +104,7 @@ void app.whenReady().then(async () => {
   registerRedisController(ipc)
   registerMongodbController(ipc)
   registerSshController(ipc)
+  registerStorageController(ipc)
   registerScriptController(ipc)
   registerServiceController(ipc)
   registerRunbookController(ipc)
