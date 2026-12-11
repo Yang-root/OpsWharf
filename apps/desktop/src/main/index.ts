@@ -11,6 +11,7 @@ import { registerDashboardController } from './controllers/dashboard.controller'
 import { registerDiagnosisController } from './controllers/diagnosis.controller'
 import { registerDockerController } from './controllers/docker.controller'
 import { registerFaultController, shutdownFaultController } from './controllers/fault.controller'
+import { registerHandoverController } from './controllers/handover.controller'
 import { registerInspectionController } from './controllers/inspection.controller'
 import { registerMongodbController } from './controllers/mongodb.controller'
 import { registerQueryController } from './controllers/query.controller'
@@ -95,6 +96,7 @@ void app.whenReady().then(async () => {
   registerSqlObjectsController(ipc)
   registerSqlOptimizeController(ipc)
   registerInspectionController(ipc)
+  registerHandoverController(ipc)
   registerDiagnosisController(ipc)
   registerScheduledController(ipc)
   registerAlertController(ipc)

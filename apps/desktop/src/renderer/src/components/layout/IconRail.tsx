@@ -1,4 +1,4 @@
-import { Bell, BookOpen, CalendarClock, ClipboardCheck, Command, LayoutDashboard, LayoutGrid, Moon, Rocket, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
+import { Bell, BookOpen, CalendarClock, ClipboardCheck, ClipboardList, Command, LayoutDashboard, LayoutGrid, Moon, Rocket, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
 import { useAlertsStore } from '../../stores/alerts.store'
 import { useLayoutStore } from '../../stores/layout.store'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
@@ -76,6 +76,16 @@ export function IconRail() {
         >
           {renderIndicator(view === 'inspection')}
           <ClipboardCheck size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('handover')}
+          data-tooltip="交接班"
+          aria-label="交接班"
+          className={navClass(view === 'handover')}
+        >
+          {renderIndicator(view === 'handover')}
+          <ClipboardList size={17} />
         </button>
         <button
           type="button"

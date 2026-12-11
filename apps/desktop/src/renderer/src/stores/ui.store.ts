@@ -21,6 +21,7 @@ export type AppView =
   | 'trends'
   | 'settings'
   | 'inspection'
+  | 'handover'
   | 'scheduled'
   | 'alerts'
   | 'diagnosis'

@@ -35,6 +35,8 @@ import type {
   FaultEventQueryInput,
   FaultPolicyInput,
   FaultRecoverInput,
+  HandoverExportInput,
+  HandoverGenerateInput,
   InspectionExportInput,
   InspectionRunInput,
   MongoAggregateInput,
@@ -168,6 +170,10 @@ const api: DesktopApi = {
     templates: () => invoke('inspection:templates'),
     run: (input: InspectionRunInput) => invoke('inspection:run', input),
     exportReport: (input: InspectionExportInput) => invoke('inspection:exportReport', input)
+  },
+  handover: {
+    generate: (input?: HandoverGenerateInput) => invoke('handover:generate', input),
+    exportReport: (input: HandoverExportInput) => invoke('handover:exportReport', input)
   },
   scheduled: {
     list: () => invoke('scheduled:list'),

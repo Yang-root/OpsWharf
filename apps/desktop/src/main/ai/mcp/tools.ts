@@ -104,6 +104,7 @@ import {
   prepareFaultRecovery,
   waitForFaultEvent
 } from '../../services/fault.service'
+import { generateHandoverReport } from '../../services/handover.service'
 import { aggregateDocuments, findDocuments } from '../../services/mongodb.service'
 import { listScheduledRuns } from '../../services/scheduler.service'
 import { compareSqlPlans, explainSql } from '../../services/sql-optimize.service'
@@ -2711,6 +2712,35 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           hiddenConnections: result.hiddenConnections,
           hiddenRuns: result.hiddenRuns,
           scopeLimited: options.scope() !== null
+        }
+      })
+    },
+    {
+      name: 'ops_handover_report',
+      description:
+        '生成日常巡检与交接班报告（只读）。汇总定时巡检运行、故障事件、告警通知与发布观察，按周期对比上一周期，输出新增 / 持续 / 已恢复异常、待处理项、采集失败与连接覆盖。周期默认 24 小时；当前任务有作用域时只聚合范围内连接。本工具不触发巡检、诊断、恢复或发布，采集失败与数据不足不能当作正常。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          periodHours: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 168,
+            description: '统计周期小时数，默认 24'
+          }
+        },
+        additionalProperties: false
+      },
+      handler: guarded('ops_handover_report', async (input) => {
+        const periodHours = optionalNumber(input, 'periodHours')
+        const report = await generateHandoverReport(
+          periodHours === undefined ? {} : { periodHours },
+          { scope: options.scope() }
+        )
+        return {
+          displayedIn: 'chat',
+          note: '报告基于本地只读记录聚合。回复先给出整体结论（正常 / 需要关注 / 严重 / 采集不完整），再按新增、遗留与待处理顺序概述；采集失败必须明确说明，不要编造未给出的证据。',
+          report
         }
       })
     },

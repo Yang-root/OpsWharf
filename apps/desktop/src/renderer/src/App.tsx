@@ -11,6 +11,7 @@ import { TrendsView } from './components/trends/TrendsView'
 import { DiagnosisView } from './components/diagnosis/DiagnosisView'
 import { FaultView } from './components/fault/FaultView'
 import { InspectionView } from './components/inspection/InspectionView'
+import { HandoverView } from './components/handover/HandoverView'
 import { ScheduledView } from './components/scheduled/ScheduledView'
 import { RunbooksView } from './components/runbooks/RunbooksView'
 import { ReleaseCenterView } from './components/releases/ReleaseCenterView'
@@ -140,6 +141,8 @@ export default function App() {
                 <RunbooksView />
               ) : view === 'releases' ? (
                 <ReleaseCenterView />
+              ) : view === 'handover' ? (
+                <HandoverView />
               ) : (
                 <InspectionView />
               )}
