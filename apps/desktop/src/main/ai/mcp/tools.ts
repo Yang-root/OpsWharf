@@ -18,6 +18,10 @@ import type {
   FaultEventStatus,
   MongoQueryResult,
   QueryResult,
+  ReleaseApplication,
+  ReleasePreview,
+  ReleaseRecord,
+  ReleaseRollbackPreview,
   ScriptInterpreter,
   ScriptRunDetail,
   ScriptRunPreview,
@@ -76,6 +80,16 @@ import {
   waitForDeploy
 } from '../../services/deploy.service'
 import {
+  executeRelease,
+  executeRollback,
+  getRelease,
+  listReleaseApplications,
+  listReleases,
+  prepareRelease,
+  prepareRollback,
+  waitForRelease
+} from '../../services/release.service'
+import {
   executeFaultRecovery,
   getFaultEventDetail,
   listFaultEvents,
@@ -99,7 +113,7 @@ import {
 import { isWriteToolDenied } from '../governance.model'
 import { selectRunHistory } from '../history-context'
 import type { MemoryUseInput } from '../memory.model'
-import { assertInScope } from '../scope'
+import { assertInScope, isInScope } from '../scope'
 import type { McpToolDefinition } from './server'
 
 export interface AgentApprovalInput {
@@ -336,6 +350,64 @@ function deployApprovalDetail(preview: DeployPreview): string {
     '',
     '----- Compose 全文 -----',
     preview.composeContent
+  ].join('\n')
+}
+
+function summarizeReleaseApplication(
+  application: ReleaseApplication,
+  connectionName: string
+): Record<string, unknown> {
+  return {
+    id: application.id,
+    name: application.name,
+    env: application.env,
+    description: application.description,
+    connectionId: application.connectionId,
+    connectionName,
+    project: application.project,
+    artifactEnvKey: application.artifactEnvKey,
+    envKeys: application.envVars.map((item) => item.key),
+    health: application.health.type === 'http' ? `http ${application.health.url ?? ''}` : 'compose',
+    updatedAt: application.updatedAt
+  }
+}
+
+function summarizeReleaseRecord(record: ReleaseRecord): Record<string, unknown> {
+  return {
+    id: record.id,
+    applicationName: record.applicationName,
+    env: record.env,
+    imageTag: record.imageTag,
+    deployId: record.deployId,
+    deployVersion: record.deployVersion,
+    status: record.status,
+    healthStatus: record.healthStatus,
+    rollbackOf: record.rollbackOf,
+    message: record.message,
+    startedAt: record.startedAt,
+    finishedAt: record.finishedAt
+  }
+}
+
+function releaseApprovalDetail(
+  preview: ReleasePreview | ReleaseRollbackPreview
+): string {
+  return [
+    `目标：${preview.connectionName}（${preview.env}）`,
+    `应用：${preview.applicationName}`,
+    `项目：${preview.project}（部署 v${preview.deployPreview.version}）`,
+    `镜像 tag：${preview.imageTag}`,
+    ...('targetDeployVersion' in preview
+      ? [`回滚目标部署版本：v${preview.targetDeployVersion}`]
+      : []),
+    `镜像：${preview.images.join(', ') || '无'}`,
+    `端口：${preview.ports.join(', ') || '无'}`,
+    `环境变量键：${preview.envKeys.join(', ') || '无'}`,
+    ...(preview.warnings.length > 0
+      ? ['', '风险提示：', ...preview.warnings.map((item) => `- ${item}`)]
+      : []),
+    '',
+    '发布后按应用健康检查验证；健康失败或部署失败不会记为成功。'
   ].join('\n')
 }
 
@@ -1539,6 +1611,163 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           status: summary.status,
           steps: summary.steps
         }
+      })
+    },
+    {
+      name: 'ops_release_list',
+      description:
+        '列出已注册的发布应用与最近一次发布状态（只读）。返回名称、环境、连接、Compose 项目、制品变量与健康检查；不执行部署，也不返回环境变量值与 Compose 全文。',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: guarded('ops_release_list', async () => {
+        const applications = await listReleaseApplications()
+        const connections = await readConnections()
+        const scope = options.scope()
+        const records = await listReleases(undefined, 200)
+        return {
+          applications: applications
+            .filter((application) => isInScope(scope, application.connectionId))
+            .map((application) => {
+              const last = records.find((item) => item.applicationId === application.id)
+              return {
+                ...summarizeReleaseApplication(
+                  application,
+                  connections.find((item) => item.id === application.connectionId)?.name ?? ''
+                ),
+                lastRelease: last ? summarizeReleaseRecord(last) : null
+              }
+            })
+        }
+      })
+    },
+    {
+      name: 'ops_release_detail',
+      description:
+        '查看发布应用与发布记录（只读）。按 applicationId 返回应用信息与最近发布记录；按 releaseId 返回单条发布记录。不返回环境变量值与 Compose 全文。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          applicationId: { type: 'string', description: '发布应用 ID' },
+          releaseId: { type: 'string', description: '发布记录 ID；与 applicationId 二选一' }
+        },
+        additionalProperties: false
+      },
+      handler: guarded('ops_release_detail', async (input) => {
+        const releaseId = optionalString(input, 'releaseId')
+        if (releaseId) {
+          const record = await getRelease(releaseId)
+          assertInScope(options.scope(), record.connectionId)
+          return summarizeReleaseRecord(record)
+        }
+
+        const applicationId = requiredString(input, 'applicationId')
+        const application = (await listReleaseApplications()).find(
+          (item) => item.id === applicationId
+        )
+        if (!application) throw new Error('发布应用不存在')
+        assertInScope(options.scope(), application.connectionId)
+        const connection = (await readConnections()).find(
+          (item) => item.id === application.connectionId
+        )
+        return {
+          application: summarizeReleaseApplication(application, connection?.name ?? ''),
+          releases: (await listReleases(applicationId, 20)).map(summarizeReleaseRecord)
+        }
+      })
+    },
+    {
+      name: 'ops_release_deploy',
+      description:
+        '按已注册应用发布指定镜像 tag（写/执行类，必须用户审批）。会先复用 Compose 部署预检（compose config、端口、磁盘），审批弹层展示目标、应用、项目、镜像 tag、镜像、端口、变量键与风险提示；执行后等待部署与健康检查结束并落发布记录。健康失败或部署失败不会标记成功。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          applicationId: { type: 'string', description: '发布应用 ID' },
+          imageTag: { type: 'string', description: '镜像 tag，如 v1.2.3' }
+        },
+        required: ['applicationId', 'imageTag'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_release_deploy', async (input, markApproval) => {
+        const applicationId = requiredString(input, 'applicationId')
+        const imageTag = requiredString(input, 'imageTag')
+        const application = (await listReleaseApplications()).find(
+          (item) => item.id === applicationId
+        )
+        if (!application) throw new Error('发布应用不存在')
+        assertInScope(options.scope(), application.connectionId)
+
+        const preview = await prepareRelease({ applicationId, imageTag }, { origin: 'agent' })
+        assertInScope(options.scope(), preview.connectionId)
+
+        const approved = await options.requestApproval({
+          title: `发布应用「${preview.applicationName}」${preview.imageTag}`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: releaseApprovalDetail(preview)
+        })
+        markApproval(approved ? 'allowed' : 'denied')
+        if (!approved) throw new Error('用户拒绝执行发布，已取消')
+
+        const record = await executeRelease({
+          previewId: preview.previewId,
+          approvalId: randomUUID(),
+          confirmedName: preview.connectionName
+        })
+        const final = await waitForRelease(record.id)
+        options.publishWorkspace?.({
+          kind: 'open',
+          connectionId: final.connectionId,
+          workspace: 'ssh'
+        })
+        return summarizeReleaseRecord(final)
+      })
+    },
+    {
+      name: 'ops_release_rollback',
+      description:
+        '把已注册应用回滚到上一成功发布的 Compose 版本（写/执行类，必须用户审批）。读取该应用最近一次成功发布的部署版本归档重新部署，审批弹层展示回滚目标版本与镜像 tag；执行后等待部署与健康检查结束，记录 rollbackOf。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          applicationId: { type: 'string', description: '发布应用 ID' }
+        },
+        required: ['applicationId'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_release_rollback', async (input, markApproval) => {
+        const applicationId = requiredString(input, 'applicationId')
+        const application = (await listReleaseApplications()).find(
+          (item) => item.id === applicationId
+        )
+        if (!application) throw new Error('发布应用不存在')
+        assertInScope(options.scope(), application.connectionId)
+
+        const preview = await prepareRollback(applicationId, { origin: 'agent' })
+        assertInScope(options.scope(), preview.connectionId)
+
+        const approved = await options.requestApproval({
+          title: `回滚应用「${preview.applicationName}」到部署 v${preview.targetDeployVersion}`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: releaseApprovalDetail(preview)
+        })
+        markApproval(approved ? 'allowed' : 'denied')
+        if (!approved) throw new Error('用户拒绝执行回滚，已取消')
+
+        const record = await executeRollback({
+          previewId: preview.previewId,
+          approvalId: randomUUID(),
+          confirmedName: preview.connectionName
+        })
+        const final = await waitForRelease(record.id)
+        options.publishWorkspace?.({
+          kind: 'open',
+          connectionId: final.connectionId,
+          workspace: 'ssh'
+        })
+        return summarizeReleaseRecord(final)
       })
     },
     {

@@ -19,6 +19,7 @@ import { registerScheduledController } from './controllers/scheduled.controller'
 import { registerScriptController } from './controllers/script.controller'
 import { registerServiceController } from './controllers/service.controller'
 import { registerRunbookController } from './controllers/runbook.controller'
+import { registerReleaseController } from './controllers/release.controller'
 import { registerSqlObjectsController } from './controllers/sql-objects.controller'
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
@@ -103,6 +104,7 @@ void app.whenReady().then(async () => {
   registerScriptController(ipc)
   registerServiceController(ipc)
   registerRunbookController(ipc)
+  registerReleaseController(ipc)
   registerDockerController(ipc)
   registerFaultController(ipc)
   registerAiController(ipc)

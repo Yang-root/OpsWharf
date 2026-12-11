@@ -1267,6 +1267,82 @@ export interface RunbookRunDetail extends RunbookRunSummary {
   values: Record<string, string | number | boolean>
 }
 
+/** INF-06：应用/环境发布编排。 */
+export interface ReleaseApplicationInput {
+  /** 编辑已有应用时传入；新建留空 */
+  id?: string
+  name: string
+  description: string
+  env: Environment
+  connectionId: string
+  project: string
+  composeContent: string
+  envVars: DeployEnvVar[]
+  health: DeployHealthInput
+  /** 发布时写入镜像 tag 的环境变量名，默认 IMAGE_TAG */
+  artifactEnvKey: string
+}
+
+export interface ReleaseApplication extends ReleaseApplicationInput {
+  id: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ReleasePreviewInput {
+  applicationId: string
+  imageTag: string
+}
+
+export interface ReleasePreview {
+  previewId: string
+  expiresAt: string
+  applicationId: string
+  applicationName: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  project: string
+  imageTag: string
+  images: string[]
+  ports: string[]
+  envKeys: string[]
+  warnings: string[]
+  deployPreview: DeployPreview
+}
+
+export interface ReleaseRollbackPreview extends ReleasePreview {
+  rollbackOf: string
+  targetDeployVersion: number
+}
+
+export interface ReleaseExecuteInput {
+  previewId: string
+  confirmedName?: string
+  approvalId?: string
+}
+
+export type ReleaseStatus = 'running' | 'succeeded' | 'failed'
+
+export interface ReleaseRecord {
+  id: string
+  applicationId: string
+  applicationName: string
+  env: Environment
+  connectionId: string
+  connectionName: string
+  project: string
+  imageTag: string
+  deployId: string
+  deployVersion: number
+  status: ReleaseStatus
+  healthStatus: DeployHealthStatus
+  rollbackOf: string | null
+  message: string
+  startedAt: string
+  finishedAt: string | null
+}
+
 /** AI 双模式：Copilot 只给建议，Agent 可调工具；写操作与脚本执行必须审批。 */
 export type AiMode = 'copilot' | 'agent'
 
@@ -2240,6 +2316,17 @@ export interface DesktopApi {
     run: (input: RunbookRunInput) => Promise<RunbookRunSummary>
     runs: (limit?: number) => Promise<RunbookRunSummary[]>
     runDetail: (runId: string) => Promise<RunbookRunDetail>
+  }
+  releases: {
+    applications: () => Promise<ReleaseApplication[]>
+    saveApplication: (input: ReleaseApplicationInput) => Promise<ReleaseApplication>
+    removeApplication: (id: string) => Promise<void>
+    prepare: (input: ReleasePreviewInput) => Promise<ReleasePreview>
+    execute: (input: ReleaseExecuteInput) => Promise<ReleaseRecord>
+    prepareRollback: (applicationId: string) => Promise<ReleaseRollbackPreview>
+    executeRollback: (input: ReleaseExecuteInput) => Promise<ReleaseRecord>
+    list: (applicationId?: string, limit?: number) => Promise<ReleaseRecord[]>
+    detail: (releaseId: string) => Promise<ReleaseRecord>
   }
   deploy: {
     prepare: (input: ComposeDeployInput) => Promise<DeployPreview>

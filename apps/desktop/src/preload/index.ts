@@ -56,6 +56,9 @@ import type {
   RedisOverviewInput,
   RedisScanInput,
   RedisWriteInput,
+  ReleaseApplicationInput,
+  ReleaseExecuteInput,
+  ReleasePreviewInput,
   RunbookInput,
   RunbookRunInput,
   ScheduledChangeEvent,
@@ -279,6 +282,21 @@ const api: DesktopApi = {
     run: (input: RunbookRunInput) => invoke('runbooks:run', input),
     runs: (limit?: number) => invoke('runbooks:runs', limit),
     runDetail: (runId: string) => invoke('runbooks:runDetail', runId)
+  },
+  releases: {
+    applications: () => invoke('releases:applications'),
+    saveApplication: (input: ReleaseApplicationInput) =>
+      invoke('releases:saveApplication', input),
+    removeApplication: (id: string) => invoke('releases:removeApplication', id),
+    prepare: (input: ReleasePreviewInput) => invoke('releases:prepare', input),
+    execute: (input: ReleaseExecuteInput) => invoke('releases:execute', input),
+    prepareRollback: (applicationId: string) =>
+      invoke('releases:prepareRollback', applicationId),
+    executeRollback: (input: ReleaseExecuteInput) =>
+      invoke('releases:executeRollback', input),
+    list: (applicationId?: string, limit?: number) =>
+      invoke('releases:list', applicationId, limit),
+    detail: (releaseId: string) => invoke('releases:detail', releaseId)
   },
   deploy: {
     prepare: (input: ComposeDeployInput) => invoke('deploy:prepare', input),

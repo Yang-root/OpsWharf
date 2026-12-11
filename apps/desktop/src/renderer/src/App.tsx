@@ -13,6 +13,7 @@ import { FaultView } from './components/fault/FaultView'
 import { InspectionView } from './components/inspection/InspectionView'
 import { ScheduledView } from './components/scheduled/ScheduledView'
 import { RunbooksView } from './components/runbooks/RunbooksView'
+import { ReleaseCenterView } from './components/releases/ReleaseCenterView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
@@ -137,6 +138,8 @@ export default function App() {
                 <FaultView />
               ) : view === 'runbooks' ? (
                 <RunbooksView />
+              ) : view === 'releases' ? (
+                <ReleaseCenterView />
               ) : (
                 <InspectionView />
               )}

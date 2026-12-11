@@ -12,6 +12,7 @@ import {
   TrendingUp,
   PanelTop,
   Plus,
+  Rocket,
   Search,
   Server,
   Settings2,
@@ -208,6 +209,21 @@ export function CommandPalette() {
         ),
         run: () => {
           setView('runbooks')
+          closePalette()
+        }
+      },
+      {
+        id: 'action-releases',
+        group: '操作',
+        label: '打开发布中心',
+        hint: '应用发布 / 健康验证 / 回滚',
+        icon: (
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
+            <Rocket size={14} />
+          </span>
+        ),
+        run: () => {
+          setView('releases')
           closePalette()
         }
       },
