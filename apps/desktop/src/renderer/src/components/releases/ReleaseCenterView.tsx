@@ -164,7 +164,6 @@ export function ReleaseCenterView() {
     setRollback(null)
     setProdName('')
     setImageTag('')
-    setNotice(null)
   }, [selectedId])
 
   useEffect(() => {
