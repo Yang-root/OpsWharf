@@ -2,7 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { ReleaseApplication, ReleaseRecord } from '../../shared/api'
+import type {
+  ReleaseApplication,
+  ReleaseFreezeWindow,
+  ReleaseRecord,
+  ReleaseWebhookConfig
+} from '../../shared/api'
 
 const paths = vi.hoisted(() => ({ userData: '' }))
 
@@ -13,13 +18,20 @@ vi.mock('electron', () => ({
 }))
 
 import {
+  appendReleaseWebhookLog,
+  defaultReleaseWebhookConfig,
   findLastSuccessfulRelease,
   getReleaseRecord,
   readReleaseApplications,
+  readReleaseFreezeWindows,
   readReleaseRecords,
+  readReleaseWebhookConfig,
+  readReleaseWebhookLogs,
   upsertReleaseRecord,
   writeReleaseApplications,
-  writeReleaseRecords
+  writeReleaseFreezeWindows,
+  writeReleaseRecords,
+  writeReleaseWebhookConfig
 } from './release.repository'
 
 function application(id: string): ReleaseApplication {
@@ -34,6 +46,8 @@ function application(id: string): ReleaseApplication {
     envVars: [],
     health: { type: 'compose', windowMs: 60_000, intervalMs: 3_000 },
     artifactEnvKey: 'IMAGE_TAG',
+    autoRollback: false,
+    webhookProd: false,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z'
   }
@@ -57,6 +71,9 @@ function record(
     status: 'succeeded',
     healthStatus: 'passed',
     rollbackOf: null,
+    promotionOf: null,
+    trigger: 'ui',
+    autoRollback: false,
     message: '发布成功',
     startedAt: '2026-01-01T00:00:00.000Z',
     finishedAt: '2026-01-01T00:00:10.000Z',
@@ -112,5 +129,66 @@ describe('发布应用与发布记录仓储', () => {
     expect(last?.id).toBe('r-success')
     expect(last?.deployVersion).toBe(3)
     expect(await findLastSuccessfulRelease('app-missing')).toBeNull()
+  })
+
+  it('旧发布记录读取时补默认来源与晋升字段', async () => {
+    await writeReleaseRecords([
+      {
+        ...record('r-legacy'),
+        promotionOf: undefined,
+        trigger: undefined,
+        autoRollback: undefined
+      } as unknown as ReleaseRecord
+    ])
+    const [legacy] = await readReleaseRecords()
+    expect(legacy).toMatchObject({ promotionOf: null, trigger: 'ui', autoRollback: false })
+  })
+
+  it('冻结窗口读写并过滤结构不完整的数据', async () => {
+    const window: ReleaseFreezeWindow = {
+      id: 'fw-1',
+      env: 'prod',
+      weekdays: [1, 2],
+      startTime: '22:00',
+      endTime: '06:00',
+      reason: '封网',
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    }
+    await writeReleaseFreezeWindows([
+      window,
+      { id: 'broken' } as unknown as ReleaseFreezeWindow
+    ])
+    expect((await readReleaseFreezeWindows()).map((item) => item.id)).toEqual(['fw-1'])
+  })
+
+  it('Webhook 配置默认值、保存与日志裁剪', async () => {
+    expect(defaultReleaseWebhookConfig()).toMatchObject({ enabled: false, port: 3210 })
+    expect(await readReleaseWebhookConfig()).toMatchObject({ enabled: false, port: 3210 })
+
+    const config: ReleaseWebhookConfig = {
+      enabled: true,
+      port: 3211,
+      token: 'token-abc',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    }
+    await writeReleaseWebhookConfig(config)
+    expect(await readReleaseWebhookConfig()).toMatchObject(config)
+
+    for (let index = 0; index < 102; index += 1) {
+      await appendReleaseWebhookLog({
+        at: `2026-01-01T00:00:${String(index % 60).padStart(2, '0')}.000Z`,
+        applicationId: 'app-1',
+        applicationName: '应用 app-1',
+        env: 'test',
+        imageTag: `v${index}`,
+        result: 'success',
+        message: `第 ${index} 次`
+      })
+    }
+    const logs = await readReleaseWebhookLogs(200)
+    expect(logs).toHaveLength(100)
+    expect(logs[0].imageTag).toBe('v101')
   })
 })

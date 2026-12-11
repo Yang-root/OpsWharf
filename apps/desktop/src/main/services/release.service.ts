@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import type {
   DeployDetail,
+  Environment,
   ReleaseApplication,
   ReleaseApplicationInput,
   ReleaseExecuteInput,
+  ReleaseFreezeWindow,
+  ReleaseFreezeWindowInput,
   ReleasePreview,
   ReleasePreviewInput,
+  ReleasePromotionInput,
+  ReleasePromotionPreview,
+  ReleasePromotionTarget,
   ReleaseRecord,
-  ReleaseRollbackPreview
+  ReleaseRollbackPreview,
+  ReleaseTrigger
 } from '../../shared/api'
 import { appendAiAudit } from '../ai/audit'
 import { readConnections } from '../models/connection.repository'
@@ -16,9 +23,11 @@ import {
   findLastSuccessfulRelease,
   getReleaseRecord,
   readReleaseApplications,
+  readReleaseFreezeWindows,
   readReleaseRecords,
   upsertReleaseRecord,
-  writeReleaseApplications
+  writeReleaseApplications,
+  writeReleaseFreezeWindows
 } from '../models/release.repository'
 import {
   executeDeploy,
@@ -30,18 +39,26 @@ import {
 } from './deploy.service'
 import {
   assertImageTag,
+  assertPromotionDirection,
+  describeFreezeWindow,
+  findActiveFreezeWindow,
+  isHigherEnvironment,
   mergeImageTag,
+  validateFreezeWindow,
   validateReleaseApplication
 } from './release.model'
 
 export const RELEASE_PREVIEW_TTL_MS = 60_000
 
+type ReleaseOrigin = 'ui' | 'agent' | 'webhook'
+
 interface PendingRelease {
   preview: ReleasePreview
-  origin: 'ui' | 'agent'
+  origin: ReleaseOrigin
   application: ReleaseApplication
   imageTag: string
   rollbackOf: string | null
+  promotionOf: string | null
   expiresAtMs: number
 }
 
@@ -99,6 +116,11 @@ function prunePending(): void {
   for (const [id, item] of pendingReleases) {
     if (item.expiresAtMs <= now) pendingReleases.delete(id)
   }
+}
+
+async function assertReleaseNotFrozen(env: Environment): Promise<void> {
+  const active = findActiveFreezeWindow(await readReleaseFreezeWindows(), env)
+  if (active) throw new Error(`发布已冻结：${describeFreezeWindow(active)}`)
 }
 
 export async function listReleaseApplications(): Promise<ReleaseApplication[]> {
@@ -207,12 +229,13 @@ async function createDeployPreview(
 
 export async function prepareRelease(
   input: ReleasePreviewInput,
-  options: { origin?: 'ui' | 'agent' } = {}
+  options: { origin?: ReleaseOrigin } = {}
 ): Promise<ReleasePreview> {
   if (!input || typeof input !== 'object') throw new Error('发布参数无效')
   const application = await getApplication(
     typeof input.applicationId === 'string' ? input.applicationId : ''
   )
+  await assertReleaseNotFrozen(application.env)
   const imageTag = assertImageTag(input.imageTag)
   const deployPreview = await createDeployPreview(
     application,
@@ -229,10 +252,11 @@ export async function prepareRelease(
   prunePending()
   pendingReleases.set(preview.previewId, {
     preview,
-    origin: options.origin === 'agent' ? 'agent' : 'ui',
+    origin: options.origin ?? 'ui',
     application,
     imageTag,
     rollbackOf: null,
+    promotionOf: null,
     expiresAtMs
   })
   return preview
@@ -240,9 +264,10 @@ export async function prepareRelease(
 
 export async function prepareRollback(
   applicationId: string,
-  options: { origin?: 'ui' | 'agent' } = {}
+  options: { origin?: ReleaseOrigin } = {}
 ): Promise<ReleaseRollbackPreview> {
   const application = await getApplication(applicationId)
+  await assertReleaseNotFrozen(application.env)
   const last = await findLastSuccessfulRelease(application.id)
   if (!last) throw new Error('没有可回滚的成功发布')
   const composeContent = await getDeployComposeVersion({
@@ -262,16 +287,191 @@ export async function prepareRollback(
   prunePending()
   pendingReleases.set(preview.previewId, {
     preview,
-    origin: options.origin === 'agent' ? 'agent' : 'ui',
+    origin: options.origin ?? 'ui',
     application,
     imageTag: last.imageTag,
     rollbackOf: last.id,
+    promotionOf: null,
     expiresAtMs
   })
   return preview
 }
 
-async function finalizeRelease(record: ReleaseRecord, origin: 'ui' | 'agent'): Promise<void> {
+/** 晋升目标：同名、环境更高的应用，附带源应用最近成功发布与目标最近发布。 */
+export async function listPromotionTargets(
+  applicationId: string
+): Promise<ReleasePromotionTarget[]> {
+  const source = await getApplication(applicationId)
+  const applications = await readReleaseApplications()
+  const records = await readReleaseRecords()
+  const sourceRelease = await findLastSuccessfulRelease(source.id)
+  return applications
+    .filter(
+      (item) => item.name === source.name && isHigherEnvironment(source.env, item.env)
+    )
+    .sort((a, b) => a.env.localeCompare(b.env))
+    .map((application) => ({
+      application,
+      sourceRelease,
+      latest: records.find((item) => item.applicationId === application.id) ?? null
+    }))
+}
+
+/** 晋升：把源环境成功发布的镜像 tag 发布到更高环境同名应用，重新预检。 */
+export async function preparePromotion(
+  input: ReleasePromotionInput,
+  options: { origin?: ReleaseOrigin } = {}
+): Promise<ReleasePromotionPreview> {
+  if (!input || typeof input !== 'object') throw new Error('晋升参数无效')
+  const sourceReleaseId =
+    typeof input.sourceReleaseId === 'string' ? input.sourceReleaseId.trim() : ''
+  const targetApplicationId =
+    typeof input.targetApplicationId === 'string' ? input.targetApplicationId.trim() : ''
+  if (!sourceReleaseId || !targetApplicationId) throw new Error('晋升参数无效')
+
+  const sourceRelease = await getReleaseRecord(sourceReleaseId)
+  if (sourceRelease.status !== 'succeeded') throw new Error('只有成功的发布才能晋升')
+  const sourceApplication = await getApplication(sourceRelease.applicationId)
+  const targetApplication = await getApplication(targetApplicationId)
+  if (targetApplication.name !== sourceApplication.name) {
+    throw new Error('只能晋升到同名应用')
+  }
+  assertPromotionDirection(sourceApplication.env, targetApplication.env)
+  await assertReleaseNotFrozen(targetApplication.env)
+
+  const deployPreview = await createDeployPreview(
+    targetApplication,
+    sourceRelease.imageTag,
+    targetApplication.composeContent
+  )
+  const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
+  const preview: ReleasePromotionPreview = {
+    ...buildPreview(
+      targetApplication,
+      sourceRelease.imageTag,
+      deployPreview,
+      new Date(expiresAtMs).toISOString()
+    ),
+    promotionOf: sourceRelease.id,
+    sourceApplicationName: sourceApplication.name,
+    sourceEnv: sourceApplication.env
+  }
+  prunePending()
+  pendingReleases.set(preview.previewId, {
+    preview,
+    origin: options.origin ?? 'ui',
+    application: targetApplication,
+    imageTag: sourceRelease.imageTag,
+    rollbackOf: null,
+    promotionOf: sourceRelease.id,
+    expiresAtMs
+  })
+  return preview
+}
+
+export async function listReleaseFreezeWindows(): Promise<ReleaseFreezeWindow[]> {
+  return (await readReleaseFreezeWindows()).sort(
+    (a, b) => a.env.localeCompare(b.env) || a.startTime.localeCompare(b.startTime)
+  )
+}
+
+export async function saveReleaseFreezeWindow(
+  input: ReleaseFreezeWindowInput
+): Promise<ReleaseFreezeWindow> {
+  const valid = validateFreezeWindow(input)
+  const items = await readReleaseFreezeWindows()
+  const existing = valid.id
+    ? items.find((item) => item.id === valid.id)
+    : undefined
+  if (valid.id && !existing) throw new Error('冻结窗口不存在')
+  const now = new Date().toISOString()
+  const window: ReleaseFreezeWindow = {
+    ...valid,
+    id: existing?.id ?? randomUUID(),
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now
+  }
+  await writeReleaseFreezeWindows([
+    ...items.filter((item) => item.id !== window.id),
+    window
+  ])
+  return window
+}
+
+export async function removeReleaseFreezeWindow(id: string): Promise<void> {
+  const items = await readReleaseFreezeWindows()
+  if (!items.some((item) => item.id === id)) throw new Error('冻结窗口不存在')
+  await writeReleaseFreezeWindows(items.filter((item) => item.id !== id))
+}
+
+async function appendReleaseAudit(
+  record: ReleaseRecord,
+  origin: ReleaseOrigin,
+  succeeded: boolean
+): Promise<void> {
+  await appendAiAudit({
+    at: record.finishedAt ?? new Date().toISOString(),
+    source: origin === 'agent' ? 'agent' : 'user',
+    tool: record.rollbackOf ? 'ops_release_rollback' : 'ops_release_deploy',
+    connectionId: record.connectionId,
+    status: succeeded ? 'ok' : 'error',
+    durationMs: Math.max(
+      0,
+      new Date(record.finishedAt ?? Date.now()).getTime() - new Date(record.startedAt).getTime()
+    ),
+    args: JSON.stringify({
+      application: record.applicationName,
+      env: record.env,
+      connectionName: record.connectionName,
+      project: record.project,
+      imageTag: record.imageTag,
+      deployId: record.deployId,
+      deployVersion: record.deployVersion,
+      rollbackOf: record.rollbackOf,
+      promotionOf: record.promotionOf,
+      trigger: record.trigger,
+      autoRollback: record.autoRollback
+    }),
+    ...(succeeded ? {} : { error: record.message }),
+    approval: origin === 'agent' ? 'allowed' : 'not_required',
+    confirmedBy: '用户'
+  })
+}
+
+/**
+ * 失败自动回滚：仅普通发布失败且应用开关开启时触发。
+ * 回滚记录失败不再自动回滚，避免递归。
+ */
+async function autoRollbackAfterFailure(record: ReleaseRecord): Promise<void> {
+  if (record.rollbackOf) return
+  const application = (await readReleaseApplications()).find(
+    (item) => item.id === record.applicationId
+  )
+  if (!application?.autoRollback) return
+
+  const last = await findLastSuccessfulRelease(application.id)
+  if (!last) {
+    record.message = `${record.message}；无可用回滚版本`
+    await upsertReleaseRecord(record)
+    return
+  }
+  try {
+    const preview = await prepareRollback(application.id)
+    await executePending(
+      { previewId: preview.previewId, confirmedName: record.connectionName },
+      'rollback',
+      { trigger: 'auto' }
+    )
+    record.message = `${record.message}；已触发自动回滚到 ${last.imageTag}（部署 v${last.deployVersion}）`
+  } catch (error) {
+    record.message = `${record.message}；自动回滚未执行：${
+      error instanceof Error ? error.message : String(error)
+    }`
+  }
+  await upsertReleaseRecord(record)
+}
+
+async function finalizeRelease(record: ReleaseRecord, origin: ReleaseOrigin): Promise<void> {
   let detail: DeployDetail
   try {
     await waitForDeploy(record.deployId)
@@ -281,6 +481,7 @@ async function finalizeRelease(record: ReleaseRecord, origin: 'ui' | 'agent'): P
     record.message = error instanceof Error ? error.message : String(error)
     record.finishedAt = new Date().toISOString()
     await upsertReleaseRecord(record)
+    await appendReleaseAudit(record, origin, false)
     return
   }
 
@@ -294,32 +495,14 @@ async function finalizeRelease(record: ReleaseRecord, origin: 'ui' | 'agent'): P
       : '健康检查失败'
   record.finishedAt = new Date().toISOString()
   await upsertReleaseRecord(record)
-  await appendAiAudit({
-    at: record.finishedAt,
-    source: origin === 'agent' ? 'agent' : 'user',
-    tool: record.rollbackOf ? 'ops_release_rollback' : 'ops_release_deploy',
-    connectionId: record.connectionId,
-    status: succeeded ? 'ok' : 'error',
-    durationMs: Math.max(0, new Date(record.finishedAt).getTime() - new Date(record.startedAt).getTime()),
-    args: JSON.stringify({
-      application: record.applicationName,
-      env: record.env,
-      connectionName: record.connectionName,
-      project: record.project,
-      imageTag: record.imageTag,
-      deployId: record.deployId,
-      deployVersion: record.deployVersion,
-      rollbackOf: record.rollbackOf
-    }),
-    ...(succeeded ? {} : { error: record.message }),
-    approval: origin === 'agent' ? 'allowed' : 'not_required',
-    confirmedBy: '用户'
-  })
+  if (!succeeded) await autoRollbackAfterFailure(record)
+  await appendReleaseAudit(record, origin, succeeded)
 }
 
 async function executePending(
   input: ReleaseExecuteInput,
-  expectedKind: 'release' | 'rollback'
+  expectedKind: 'release' | 'rollback',
+  options: { trigger?: ReleaseTrigger } = {}
 ): Promise<ReleaseRecord> {
   if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
     throw new Error('执行参数无效')
@@ -337,6 +520,8 @@ async function executePending(
   if (expectedKind === 'rollback' && !pending.rollbackOf) {
     throw new Error('回滚预览无效')
   }
+  // 预览到执行之间可能进入冻结窗口，这里二次校验
+  await assertReleaseNotFrozen(pending.application.env)
 
   const connection = (await readConnections()).find(
     (item) => item.id === pending.preview.connectionId
@@ -366,6 +551,9 @@ async function executePending(
     status: 'running',
     healthStatus: 'skipped',
     rollbackOf: pending.rollbackOf,
+    promotionOf: pending.promotionOf,
+    trigger: options.trigger ?? (pending.origin === 'agent' ? 'agent' : pending.origin),
+    autoRollback: options.trigger === 'auto',
     message: '发布中',
     startedAt: new Date().toISOString(),
     finishedAt: null

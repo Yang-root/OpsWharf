@@ -1281,6 +1281,10 @@ export interface ReleaseApplicationInput {
   health: DeployHealthInput
   /** 发布时写入镜像 tag 的环境变量名，默认 IMAGE_TAG */
   artifactEnvKey: string
+  /** 发布失败且存在上一成功版本时自动回滚；默认 false */
+  autoRollback: boolean
+  /** 允许 CI/CD Webhook 触发生产发布；默认 false */
+  webhookProd: boolean
 }
 
 export interface ReleaseApplication extends ReleaseApplicationInput {
@@ -1324,6 +1328,9 @@ export interface ReleaseExecuteInput {
 
 export type ReleaseStatus = 'running' | 'succeeded' | 'failed'
 
+/** 发布触发来源：界面、Agent、CI/CD Webhook、失败自动回滚。 */
+export type ReleaseTrigger = 'ui' | 'agent' | 'webhook' | 'auto'
+
 export interface ReleaseRecord {
   id: string
   applicationId: string
@@ -1337,10 +1344,77 @@ export interface ReleaseRecord {
   deployVersion: number
   status: ReleaseStatus
   healthStatus: DeployHealthStatus
+  /** 回滚来源发布 ID；普通发布为 null */
   rollbackOf: string | null
+  /** 晋升来源发布 ID；普通发布为 null */
+  promotionOf: string | null
+  trigger: ReleaseTrigger
+  /** 该记录由失败自动回滚触发 */
+  autoRollback: boolean
   message: string
   startedAt: string
   finishedAt: string | null
+}
+
+/** 发布冻结窗口：按环境 + 星期 + 本地时段阻止发布。 */
+export interface ReleaseFreezeWindowInput {
+  id?: string
+  env: Environment
+  /** 0=周日 … 6=周六 */
+  weekdays: number[]
+  /** HH:mm；startTime > endTime 表示跨午夜 */
+  startTime: string
+  endTime: string
+  reason: string
+  enabled: boolean
+}
+
+export interface ReleaseFreezeWindow extends ReleaseFreezeWindowInput {
+  id: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ReleasePromotionInput {
+  sourceReleaseId: string
+  targetApplicationId: string
+}
+
+export interface ReleasePromotionTarget {
+  application: ReleaseApplication
+  /** 源应用最近一次成功发布；无则 null */
+  sourceRelease: ReleaseRecord | null
+  /** 目标应用最近一次发布 */
+  latest: ReleaseRecord | null
+}
+
+export interface ReleasePromotionPreview extends ReleasePreview {
+  promotionOf: string
+  sourceApplicationName: string
+  sourceEnv: Environment
+}
+
+export interface ReleaseWebhookConfig {
+  enabled: boolean
+  port: number
+  token: string
+  updatedAt: string
+}
+
+export interface ReleaseWebhookConfigInput {
+  enabled: boolean
+  port: number
+}
+
+export interface ReleaseWebhookLogEntry {
+  at: string
+  applicationId: string
+  applicationName: string
+  env: Environment
+  imageTag: string
+  result: 'success' | 'failed' | 'rejected'
+  message: string
+  releaseId?: string
 }
 
 /** AI 双模式：Copilot 只给建议，Agent 可调工具；写操作与脚本执行必须审批。 */
@@ -2327,6 +2401,15 @@ export interface DesktopApi {
     executeRollback: (input: ReleaseExecuteInput) => Promise<ReleaseRecord>
     list: (applicationId?: string, limit?: number) => Promise<ReleaseRecord[]>
     detail: (releaseId: string) => Promise<ReleaseRecord>
+    promotionTargets: (applicationId: string) => Promise<ReleasePromotionTarget[]>
+    preparePromotion: (input: ReleasePromotionInput) => Promise<ReleasePromotionPreview>
+    freezeWindows: () => Promise<ReleaseFreezeWindow[]>
+    saveFreezeWindow: (input: ReleaseFreezeWindowInput) => Promise<ReleaseFreezeWindow>
+    removeFreezeWindow: (id: string) => Promise<void>
+    webhookConfig: () => Promise<ReleaseWebhookConfig>
+    saveWebhookConfig: (input: ReleaseWebhookConfigInput) => Promise<ReleaseWebhookConfig>
+    rotateWebhookToken: () => Promise<ReleaseWebhookConfig>
+    webhookLogs: (limit?: number) => Promise<ReleaseWebhookLogEntry[]>
   }
   deploy: {
     prepare: (input: ComposeDeployInput) => Promise<DeployPreview>

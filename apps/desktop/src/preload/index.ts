@@ -58,7 +58,10 @@ import type {
   RedisWriteInput,
   ReleaseApplicationInput,
   ReleaseExecuteInput,
+  ReleaseFreezeWindowInput,
   ReleasePreviewInput,
+  ReleasePromotionInput,
+  ReleaseWebhookConfigInput,
   RunbookInput,
   RunbookRunInput,
   ScheduledChangeEvent,
@@ -296,7 +299,20 @@ const api: DesktopApi = {
       invoke('releases:executeRollback', input),
     list: (applicationId?: string, limit?: number) =>
       invoke('releases:list', applicationId, limit),
-    detail: (releaseId: string) => invoke('releases:detail', releaseId)
+    detail: (releaseId: string) => invoke('releases:detail', releaseId),
+    promotionTargets: (applicationId: string) =>
+      invoke('releases:promotionTargets', applicationId),
+    preparePromotion: (input: ReleasePromotionInput) =>
+      invoke('releases:preparePromotion', input),
+    freezeWindows: () => invoke('releases:freezeWindows'),
+    saveFreezeWindow: (input: ReleaseFreezeWindowInput) =>
+      invoke('releases:saveFreezeWindow', input),
+    removeFreezeWindow: (id: string) => invoke('releases:removeFreezeWindow', id),
+    webhookConfig: () => invoke('releases:webhookConfig'),
+    saveWebhookConfig: (input: ReleaseWebhookConfigInput) =>
+      invoke('releases:saveWebhookConfig', input),
+    rotateWebhookToken: () => invoke('releases:rotateWebhookToken'),
+    webhookLogs: (limit?: number) => invoke('releases:webhookLogs', limit)
   },
   deploy: {
     prepare: (input: ComposeDeployInput) => invoke('deploy:prepare', input),

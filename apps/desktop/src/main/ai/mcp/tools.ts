@@ -20,6 +20,7 @@ import type {
   QueryResult,
   ReleaseApplication,
   ReleasePreview,
+  ReleasePromotionPreview,
   ReleaseRecord,
   ReleaseRollbackPreview,
   ScriptInterpreter,
@@ -85,6 +86,7 @@ import {
   getRelease,
   listReleaseApplications,
   listReleases,
+  preparePromotion,
   prepareRelease,
   prepareRollback,
   waitForRelease
@@ -368,6 +370,8 @@ function summarizeReleaseApplication(
     artifactEnvKey: application.artifactEnvKey,
     envKeys: application.envVars.map((item) => item.key),
     health: application.health.type === 'http' ? `http ${application.health.url ?? ''}` : 'compose',
+    autoRollback: application.autoRollback,
+    webhookProd: application.webhookProd,
     updatedAt: application.updatedAt
   }
 }
@@ -383,6 +387,9 @@ function summarizeReleaseRecord(record: ReleaseRecord): Record<string, unknown> 
     status: record.status,
     healthStatus: record.healthStatus,
     rollbackOf: record.rollbackOf,
+    promotionOf: record.promotionOf,
+    trigger: record.trigger,
+    autoRollback: record.autoRollback,
     message: record.message,
     startedAt: record.startedAt,
     finishedAt: record.finishedAt
@@ -390,13 +397,16 @@ function summarizeReleaseRecord(record: ReleaseRecord): Record<string, unknown> 
 }
 
 function releaseApprovalDetail(
-  preview: ReleasePreview | ReleaseRollbackPreview
+  preview: ReleasePreview | ReleaseRollbackPreview | ReleasePromotionPreview
 ): string {
   return [
     `目标：${preview.connectionName}（${preview.env}）`,
     `应用：${preview.applicationName}`,
     `项目：${preview.project}（部署 v${preview.deployPreview.version}）`,
     `镜像 tag：${preview.imageTag}`,
+    ...('sourceEnv' in preview
+      ? [`晋升来源：${preview.sourceApplicationName}（${preview.sourceEnv}）发布 ${preview.promotionOf}`]
+      : []),
     ...('targetDeployVersion' in preview
       ? [`回滚目标部署版本：v${preview.targetDeployVersion}`]
       : []),
@@ -1757,6 +1767,52 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         if (!approved) throw new Error('用户拒绝执行回滚，已取消')
 
         const record = await executeRollback({
+          previewId: preview.previewId,
+          approvalId: randomUUID(),
+          confirmedName: preview.connectionName
+        })
+        const final = await waitForRelease(record.id)
+        options.publishWorkspace?.({
+          kind: 'open',
+          connectionId: final.connectionId,
+          workspace: 'ssh'
+        })
+        return summarizeReleaseRecord(final)
+      })
+    },
+    {
+      name: 'ops_release_promote',
+      description:
+        '把低环境成功发布的镜像 tag 晋升到更高环境同名应用（写/执行类，必须用户审批）。仅允许同名应用按 local → test → prod 单向晋升；会使用目标应用自己的 Compose 与环境变量重新预检，审批弹层展示源环境、源发布、目标环境、镜像与端口；执行后等待部署与健康检查结束并记录 promotionOf。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sourceReleaseId: { type: 'string', description: '源环境的成功发布记录 ID' },
+          targetApplicationId: { type: 'string', description: '目标环境的同名应用 ID' }
+        },
+        required: ['sourceReleaseId', 'targetApplicationId'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_release_promote', async (input, markApproval) => {
+        const sourceReleaseId = requiredString(input, 'sourceReleaseId')
+        const targetApplicationId = requiredString(input, 'targetApplicationId')
+        const preview = await preparePromotion(
+          { sourceReleaseId, targetApplicationId },
+          { origin: 'agent' }
+        )
+        assertInScope(options.scope(), preview.connectionId)
+
+        const approved = await options.requestApproval({
+          title: `晋升应用「${preview.applicationName}」${preview.sourceEnv} → ${preview.env}`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: releaseApprovalDetail(preview)
+        })
+        markApproval(approved ? 'allowed' : 'denied')
+        if (!approved) throw new Error('用户拒绝执行晋升，已取消')
+
+        const record = await executeRelease({
           previewId: preview.previewId,
           approvalId: randomUUID(),
           confirmedName: preview.connectionName

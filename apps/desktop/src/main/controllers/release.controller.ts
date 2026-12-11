@@ -2,7 +2,10 @@ import type { IpcMain } from 'electron'
 import type {
   ReleaseApplicationInput,
   ReleaseExecuteInput,
-  ReleasePreviewInput
+  ReleaseFreezeWindowInput,
+  ReleasePreviewInput,
+  ReleasePromotionInput,
+  ReleaseWebhookConfigInput
 } from '../../shared/api'
 import {
   executeRelease,
@@ -10,43 +13,81 @@ import {
   getRelease,
   initializeReleaseService,
   listReleaseApplications,
+  listReleaseFreezeWindows,
   listReleases,
   prepareRelease,
+  preparePromotion,
   prepareRollback,
+  listPromotionTargets,
   removeReleaseApplication,
-  saveReleaseApplication
+  removeReleaseFreezeWindow,
+  saveReleaseApplication,
+  saveReleaseFreezeWindow
 } from '../services/release.service'
+import {
+  getReleaseWebhookConfig,
+  initializeReleaseWebhook,
+  listReleaseWebhookLogs,
+  rotateReleaseWebhookToken,
+  saveReleaseWebhookConfig
+} from '../services/release.webhook'
+
+function requireId(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`${label}不能为空`)
+  return value.trim()
+}
 
 export function registerReleaseController(ipc: IpcMain): void {
   ipc.handle('releases:applications', () => listReleaseApplications())
   ipc.handle('releases:saveApplication', (_event, input: ReleaseApplicationInput) =>
     saveReleaseApplication(input)
   )
-  ipc.handle('releases:removeApplication', (_event, id: unknown) => {
-    if (typeof id !== 'string' || !id.trim()) throw new Error('应用 ID 不能为空')
-    return removeReleaseApplication(id.trim())
-  })
+  ipc.handle('releases:removeApplication', (_event, id: unknown) =>
+    removeReleaseApplication(requireId(id, '应用 ID'))
+  )
   ipc.handle('releases:prepare', (_event, input: ReleasePreviewInput) => prepareRelease(input))
   ipc.handle('releases:execute', (_event, input: ReleaseExecuteInput) => executeRelease(input))
-  ipc.handle('releases:prepareRollback', (_event, applicationId: unknown) => {
-    if (typeof applicationId !== 'string' || !applicationId.trim()) {
-      throw new Error('应用 ID 不能为空')
-    }
-    return prepareRollback(applicationId.trim())
-  })
+  ipc.handle('releases:prepareRollback', (_event, applicationId: unknown) =>
+    prepareRollback(requireId(applicationId, '应用 ID'))
+  )
   ipc.handle('releases:executeRollback', (_event, input: ReleaseExecuteInput) =>
     executeRollback(input)
   )
   ipc.handle('releases:list', (_event, applicationId?: string, limit?: number) =>
     listReleases(applicationId, limit)
   )
-  ipc.handle('releases:detail', (_event, releaseId: unknown) => {
-    if (typeof releaseId !== 'string' || !releaseId.trim()) throw new Error('发布 ID 不能为空')
-    return getRelease(releaseId.trim())
-  })
+  ipc.handle('releases:detail', (_event, releaseId: unknown) =>
+    getRelease(requireId(releaseId, '发布 ID'))
+  )
+  ipc.handle('releases:promotionTargets', (_event, applicationId: unknown) =>
+    listPromotionTargets(requireId(applicationId, '应用 ID'))
+  )
+  ipc.handle('releases:preparePromotion', (_event, input: ReleasePromotionInput) =>
+    preparePromotion(input)
+  )
 
-  // 启动恢复：running 发布按部署记录改为终态，不自动续跑
+  ipc.handle('releases:freezeWindows', () => listReleaseFreezeWindows())
+  ipc.handle('releases:saveFreezeWindow', (_event, input: ReleaseFreezeWindowInput) =>
+    saveReleaseFreezeWindow(input)
+  )
+  ipc.handle('releases:removeFreezeWindow', (_event, id: unknown) =>
+    removeReleaseFreezeWindow(requireId(id, '冻结窗口 ID'))
+  )
+
+  ipc.handle('releases:webhookConfig', () => getReleaseWebhookConfig())
+  ipc.handle('releases:saveWebhookConfig', (_event, input: ReleaseWebhookConfigInput) =>
+    saveReleaseWebhookConfig(input)
+  )
+  ipc.handle('releases:rotateWebhookToken', () => rotateReleaseWebhookToken())
+  ipc.handle('releases:webhookLogs', (_event, limit?: number) =>
+    listReleaseWebhookLogs(limit)
+  )
+
+  // 启动恢复：running 发布按部署记录改为终态，不自动续跑；Webhook 按配置恢复监听
   void initializeReleaseService().catch((error) => {
     console.error('发布记录恢复失败', error instanceof Error ? error.message : error)
+  })
+  void initializeReleaseWebhook().catch((error) => {
+    console.error('Webhook 服务初始化失败', error instanceof Error ? error.message : error)
   })
 }

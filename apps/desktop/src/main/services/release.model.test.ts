@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import type { ReleaseApplicationInput } from '../../shared/api'
+import type { ReleaseApplicationInput, ReleaseFreezeWindow } from '../../shared/api'
 import {
   assertArtifactEnvKey,
   assertImageTag,
+  assertPromotionDirection,
   assertReleaseEnvironment,
+  findActiveFreezeWindow,
+  matchFreezeWindow,
   mergeImageTag,
+  validateFreezeWindow,
   validateReleaseApplication
 } from './release.model'
 
@@ -19,6 +23,8 @@ function input(overrides: Partial<ReleaseApplicationInput> = {}): ReleaseApplica
     envVars: [{ key: 'SPRING_PROFILES_ACTIVE', value: 'test' }],
     health: { type: 'compose', windowMs: 60_000, intervalMs: 3_000 },
     artifactEnvKey: 'IMAGE_TAG',
+    autoRollback: false,
+    webhookProd: false,
     ...overrides
   }
 }
@@ -93,5 +99,109 @@ describe('镜像 tag 注入', () => {
 
   it('非法 tag 不写入环境变量', () => {
     expect(() => mergeImageTag([], 'IMAGE_TAG', 'bad tag')).toThrow('镜像 tag 无效')
+  })
+})
+
+function freezeWindow(overrides: Partial<ReleaseFreezeWindow> = {}): ReleaseFreezeWindow {
+  return {
+    id: 'fw-1',
+    env: 'prod',
+    weekdays: [1],
+    startTime: '02:00',
+    endTime: '06:00',
+    reason: '封网',
+    enabled: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+describe('发布冻结窗口', () => {
+  it('普通时段按星期与分钟匹配', () => {
+    const window = freezeWindow()
+    expect(matchFreezeWindow(window, new Date('2026-12-14T02:00:00'))).toBe(true)
+    expect(matchFreezeWindow(window, new Date('2026-12-14T01:59:00'))).toBe(false)
+    expect(matchFreezeWindow(window, new Date('2026-12-14T06:00:00'))).toBe(false)
+    expect(matchFreezeWindow(window, new Date('2026-12-15T03:00:00'))).toBe(false)
+  })
+
+  it('跨午夜时开始日深夜与次日凌晨都命中', () => {
+    const window = freezeWindow({ weekdays: [5], startTime: '22:00', endTime: '06:00' })
+    expect(matchFreezeWindow(window, new Date('2026-12-18T23:30:00'))).toBe(true)
+    expect(matchFreezeWindow(window, new Date('2026-12-19T05:30:00'))).toBe(true)
+    expect(matchFreezeWindow(window, new Date('2026-12-19T06:00:00'))).toBe(false)
+    expect(matchFreezeWindow(window, new Date('2026-12-17T23:30:00'))).toBe(false)
+  })
+
+  it('停用窗口不生效，按环境筛选', () => {
+    const windows = [
+      freezeWindow({ enabled: false }),
+      freezeWindow({ id: 'fw-2', env: 'test' })
+    ]
+    expect(findActiveFreezeWindow(windows, 'prod', new Date('2026-12-14T03:00:00'))).toBeNull()
+    expect(
+      findActiveFreezeWindow(windows, 'test', new Date('2026-12-14T03:00:00'))?.id
+    ).toBe('fw-2')
+  })
+
+  it('参数校验：星期、时间格式与相同起止', () => {
+    expect(() =>
+      validateFreezeWindow({
+        env: 'prod',
+        weekdays: [],
+        startTime: '02:00',
+        endTime: '06:00',
+        reason: '',
+        enabled: true
+      })
+    ).toThrow('至少选择一个星期')
+    expect(() =>
+      validateFreezeWindow({
+        env: 'prod',
+        weekdays: [7],
+        startTime: '02:00',
+        endTime: '06:00',
+        reason: '',
+        enabled: true
+      })
+    ).toThrow('0–6')
+    expect(() =>
+      validateFreezeWindow({
+        env: 'prod',
+        weekdays: [1],
+        startTime: '2:00',
+        endTime: '06:00',
+        reason: '',
+        enabled: true
+      })
+    ).toThrow('HH:mm')
+    expect(() =>
+      validateFreezeWindow({
+        env: 'prod',
+        weekdays: [1],
+        startTime: '02:00',
+        endTime: '02:00',
+        reason: '',
+        enabled: true
+      })
+    ).toThrow('不能相同')
+    expect(
+      validateFreezeWindow({
+        env: 'prod',
+        weekdays: [5, 1, 5],
+        startTime: '02:00',
+        endTime: '06:00',
+        reason: ' 封网 ',
+        enabled: false
+      })
+    ).toMatchObject({ weekdays: [1, 5], reason: '封网', enabled: false })
+  })
+
+  it('晋升方向只允许升高', () => {
+    expect(() => assertPromotionDirection('local', 'test')).not.toThrow()
+    expect(() => assertPromotionDirection('test', 'prod')).not.toThrow()
+    expect(() => assertPromotionDirection('test', 'test')).toThrow('更高环境')
+    expect(() => assertPromotionDirection('prod', 'test')).toThrow('更高环境')
   })
 })

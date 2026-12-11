@@ -141,6 +141,8 @@ function appInput(overrides: Partial<ReleaseApplicationInput> = {}): ReleaseAppl
     envVars: [{ key: 'EXTRA_TOKEN', value: 'd3-secret-value' }],
     health: { type: 'compose', windowMs: 10_000, intervalMs: 1_000 },
     artifactEnvKey: 'IMAGE_TAG',
+    autoRollback: false,
+    webhookProd: false,
     ...overrides
   }
 }

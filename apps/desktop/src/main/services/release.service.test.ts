@@ -21,7 +21,11 @@ const state = vi.hoisted(() => ({
   healthStatus: 'passed' as DeployDetail['healthStatus'],
   rollbackCompose: 'services:\n  app:\n    image: nginx:old\n',
   version: 1,
-  audits: [] as Array<Record<string, unknown>>
+  audits: [] as Array<Record<string, unknown>>,
+  detailOverrides: {} as Record<
+    string,
+    { status: DeployDetail['status']; healthStatus: DeployDetail['healthStatus'] }
+  >
 }))
 
 vi.mock('electron', () => ({
@@ -67,6 +71,7 @@ vi.mock('./deploy.service', () => ({
   waitForDeploy: vi.fn(async () => {}),
   getDeployDetail: vi.fn(async (deployId: string) => {
     const connection = state.connections[0]
+    const override = state.detailOverrides[deployId]
     const detail: DeployDetail = {
       id: deployId,
       connectionId: connection?.id ?? '',
@@ -75,8 +80,8 @@ vi.mock('./deploy.service', () => ({
       project: 'shop',
       version: state.version,
       contentHash: 'a'.repeat(64),
-      status: state.detailStatus,
-      healthStatus: state.healthStatus,
+      status: override?.status ?? state.detailStatus,
+      healthStatus: override?.healthStatus ?? state.healthStatus,
       steps: [],
       origin: 'ui',
       startedAt: '2026-01-01T00:00:00.000Z',
@@ -100,6 +105,7 @@ import {
   readReleaseRecords,
   upsertReleaseRecord,
   writeReleaseApplications,
+  writeReleaseFreezeWindows,
   writeReleaseRecords
 } from '../models/release.repository'
 import { saveDeployRecord } from '../models/deploy.repository'
@@ -108,11 +114,14 @@ import {
   executeRollback,
   getRelease,
   initializeReleaseService,
+  listPromotionTargets,
   listReleaseApplications,
+  preparePromotion,
   prepareRelease,
   prepareRollback,
   removeReleaseApplication,
   saveReleaseApplication,
+  saveReleaseFreezeWindow,
   waitForRelease
 } from './release.service'
 
@@ -144,6 +153,8 @@ function appInput(overrides: Partial<ReleaseApplicationInput> = {}): ReleaseAppl
     envVars: [{ key: 'SPRING_PROFILES_ACTIVE', value: 'test' }],
     health: { type: 'compose', windowMs: 60_000, intervalMs: 3_000 },
     artifactEnvKey: 'IMAGE_TAG',
+    autoRollback: false,
+    webhookProd: false,
     ...overrides
   }
 }
@@ -163,6 +174,9 @@ function record(overrides: Partial<ReleaseRecord> = {}): ReleaseRecord {
     status: 'succeeded',
     healthStatus: 'passed',
     rollbackOf: null,
+    promotionOf: null,
+    trigger: 'ui',
+    autoRollback: false,
     message: '发布成功',
     startedAt: '2026-01-01T00:00:00.000Z',
     finishedAt: '2026-01-01T00:00:10.000Z',
@@ -186,8 +200,10 @@ beforeEach(async () => {
   state.healthStatus = 'passed'
   state.version = 1
   state.audits.length = 0
+  state.detailOverrides = {}
   await writeReleaseApplications([])
   await writeReleaseRecords([])
+  await writeReleaseFreezeWindows([])
 })
 
 describe('发布应用管理', () => {
@@ -433,5 +449,207 @@ describe('启动恢复', () => {
       status: 'failed',
       message: '部署记录已丢失，发布状态未知'
     })
+  })
+})
+
+describe('多环境晋升', () => {
+  it('把低环境成功发布晋升到高环境同名应用并记录 promotionOf', async () => {
+    state.connections = [
+      connection(),
+      connection({ id: 'conn-local', name: '本地 Docker', env: 'local' })
+    ]
+    const local = await saveReleaseApplication(
+      appInput({ name: '订单服务', env: 'local', connectionId: 'conn-local' })
+    )
+    const target = await saveReleaseApplication(appInput({ name: '订单服务', env: 'test' }))
+    await upsertReleaseRecord(
+      record({
+        id: 'rel-local-ok',
+        applicationId: local.id,
+        applicationName: local.name,
+        env: 'local',
+        connectionId: 'conn-local',
+        connectionName: '本地 Docker',
+        imageTag: 'v9',
+        deployVersion: 2
+      })
+    )
+
+    const targets = await listPromotionTargets(local.id)
+    expect(targets.map((item) => item.application.id)).toEqual([target.id])
+    expect(targets[0].sourceRelease?.id).toBe('rel-local-ok')
+
+    const preview = await preparePromotion({
+      sourceReleaseId: 'rel-local-ok',
+      targetApplicationId: target.id
+    })
+    expect(preview).toMatchObject({
+      applicationId: target.id,
+      env: 'test',
+      imageTag: 'v9',
+      promotionOf: 'rel-local-ok',
+      sourceEnv: 'local',
+      sourceApplicationName: '订单服务'
+    })
+    expect(state.prepared[0].connectionId).toBe('conn-ssh-1')
+    expect(state.prepared[0].composeContent).toBe(target.composeContent)
+
+    const started = await executeRelease({ previewId: preview.previewId })
+    expect(started.promotionOf).toBe('rel-local-ok')
+    expect(started.trigger).toBe('ui')
+    const final = await waitForRelease(started.id)
+    expect(final.status).toBe('succeeded')
+    expect(final.promotionOf).toBe('rel-local-ok')
+  })
+
+  it('拒绝不同名、降级与非成功发布', async () => {
+    state.connections = [
+      connection(),
+      connection({ id: 'conn-local', name: '本地 Docker', env: 'local' }),
+      connection({ id: 'conn-prod', name: '生产机', env: 'prod' })
+    ]
+    const local = await saveReleaseApplication(
+      appInput({ name: '订单服务', env: 'local', connectionId: 'conn-local' })
+    )
+    const other = await saveReleaseApplication(appInput({ name: '其他服务', env: 'test' }))
+    const prod = await saveReleaseApplication(
+      appInput({ name: '订单服务', env: 'prod', connectionId: 'conn-prod' })
+    )
+    await upsertReleaseRecord(record({ id: 'rel-local-ok', applicationId: local.id }))
+    await upsertReleaseRecord(record({ id: 'rel-prod-ok', applicationId: prod.id, env: 'prod' }))
+    await upsertReleaseRecord(
+      record({ id: 'rel-local-failed', applicationId: local.id, status: 'failed' })
+    )
+
+    await expect(
+      preparePromotion({ sourceReleaseId: 'rel-local-ok', targetApplicationId: other.id })
+    ).rejects.toThrow('同名应用')
+    await expect(
+      preparePromotion({ sourceReleaseId: 'rel-prod-ok', targetApplicationId: local.id })
+    ).rejects.toThrow('更高环境')
+    await expect(
+      preparePromotion({ sourceReleaseId: 'rel-local-failed', targetApplicationId: other.id })
+    ).rejects.toThrow('只有成功的发布')
+  })
+})
+
+describe('失败自动回滚', () => {
+  async function waitForAutoRollback(): Promise<ReleaseRecord> {
+    for (let index = 0; index < 100; index += 1) {
+      const rollback = (await readReleaseRecords()).find((item) => item.trigger === 'auto')
+      if (rollback) return waitForRelease(rollback.id)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error('未生成自动回滚记录')
+  }
+
+  it('开启开关时失败发布自动回滚到上一成功版本并标记 auto', async () => {
+    const app = await saveReleaseApplication(appInput({ autoRollback: true }))
+    await upsertReleaseRecord(record({ id: 'rel-old', applicationId: app.id }))
+    state.detailOverrides['deploy-1'] = { status: 'failed', healthStatus: 'skipped' }
+
+    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v4' })
+    const started = await executeRelease({ previewId: preview.previewId })
+    const final = await waitForRelease(started.id)
+    expect(final.status).toBe('failed')
+    expect(final.message).toContain('已触发自动回滚')
+
+    const rollback = await waitForAutoRollback()
+    expect(rollback).toMatchObject({
+      rollbackOf: 'rel-old',
+      trigger: 'auto',
+      autoRollback: true,
+      status: 'succeeded'
+    })
+    expect(
+      (await readReleaseRecords()).filter((item) => item.trigger === 'auto')
+    ).toHaveLength(1)
+  })
+
+  it('关闭开关时只记录失败', async () => {
+    const app = await saveReleaseApplication(appInput({ autoRollback: false }))
+    await upsertReleaseRecord(record({ id: 'rel-old', applicationId: app.id }))
+    state.detailStatus = 'failed'
+    state.healthStatus = 'skipped'
+
+    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v4' })
+    const started = await executeRelease({ previewId: preview.previewId })
+    const final = await waitForRelease(started.id)
+    expect(final.status).toBe('failed')
+    expect((await readReleaseRecords()).some((item) => item.rollbackOf)).toBe(false)
+  })
+
+  it('回滚记录本身失败不再递归', async () => {
+    const app = await saveReleaseApplication(appInput({ autoRollback: true }))
+    await upsertReleaseRecord(record({ id: 'rel-old', applicationId: app.id }))
+    state.detailOverrides['deploy-1'] = { status: 'failed', healthStatus: 'skipped' }
+    state.detailOverrides['deploy-2'] = { status: 'failed', healthStatus: 'skipped' }
+
+    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v4' })
+    const started = await executeRelease({ previewId: preview.previewId })
+    await waitForRelease(started.id)
+
+    const rollback = await waitForAutoRollback()
+    expect(rollback.status).toBe('failed')
+    expect(
+      (await readReleaseRecords()).filter((item) => item.trigger === 'auto')
+    ).toHaveLength(1)
+  })
+})
+
+describe('发布冻结窗口', () => {
+  const allWeek = [0, 1, 2, 3, 4, 5, 6]
+
+  it('冻结窗口阻止预检', async () => {
+    const app = await saveReleaseApplication(appInput())
+    await saveReleaseFreezeWindow({
+      env: 'test',
+      weekdays: allWeek,
+      startTime: '00:01',
+      endTime: '00:00',
+      reason: '封网演练',
+      enabled: true
+    })
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    ).rejects.toThrow('发布已冻结')
+  })
+
+  it('预览后进入冻结窗口，执行被拒绝', async () => {
+    const app = await saveReleaseApplication(appInput())
+    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    await saveReleaseFreezeWindow({
+      env: 'test',
+      weekdays: allWeek,
+      startTime: '00:01',
+      endTime: '00:00',
+      reason: '临时冻结',
+      enabled: true
+    })
+    await expect(executeRelease({ previewId: preview.previewId })).rejects.toThrow('发布已冻结')
+    expect(state.executeInputs).toHaveLength(0)
+  })
+
+  it('停用或环境不匹配的窗口不阻止发布', async () => {
+    const app = await saveReleaseApplication(appInput())
+    await saveReleaseFreezeWindow({
+      env: 'prod',
+      weekdays: allWeek,
+      startTime: '00:01',
+      endTime: '00:00',
+      reason: '',
+      enabled: true
+    })
+    await saveReleaseFreezeWindow({
+      env: 'test',
+      weekdays: allWeek,
+      startTime: '00:01',
+      endTime: '00:00',
+      reason: '',
+      enabled: false
+    })
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    ).resolves.toMatchObject({ imageTag: 'v2' })
   })
 })

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   ReleaseApplication,
   ReleasePreview,
+  ReleasePromotionPreview,
   ReleaseRecord,
   ReleaseRollbackPreview
 } from '../../../shared/api'
@@ -15,7 +16,8 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   list: vi.fn(),
   prepareRollback: vi.fn(),
-  executeRollback: vi.fn()
+  executeRollback: vi.fn(),
+  preparePromotion: vi.fn()
 }))
 
 vi.mock('electron', () => {
@@ -51,7 +53,8 @@ vi.mock('../../services/release.service', () => ({
   getRelease: mocks.get,
   listReleases: mocks.list,
   prepareRollback: mocks.prepareRollback,
-  executeRollback: mocks.executeRollback
+  executeRollback: mocks.executeRollback,
+  preparePromotion: mocks.preparePromotion
 }))
 
 import { createOpsTools } from './tools'
@@ -67,6 +70,8 @@ const application: ReleaseApplication = {
   envVars: [{ key: 'IMAGE_TAG', value: 'v1' }],
   health: { type: 'compose', windowMs: 60_000, intervalMs: 3_000 },
   artifactEnvKey: 'IMAGE_TAG',
+  autoRollback: false,
+  webhookProd: false,
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z'
 }
@@ -113,6 +118,14 @@ const rollbackPreview: ReleaseRollbackPreview = {
   targetDeployVersion: 3
 }
 
+const promotionPreview: ReleasePromotionPreview = {
+  ...preview,
+  previewId: 'promotion-preview-1',
+  promotionOf: 'release-local',
+  sourceApplicationName: '订单服务',
+  sourceEnv: 'local'
+}
+
 const running: ReleaseRecord = {
   id: 'release-1',
   applicationId: 'app-1',
@@ -127,6 +140,9 @@ const running: ReleaseRecord = {
   status: 'running',
   healthStatus: 'skipped',
   rollbackOf: null,
+  promotionOf: null,
+  trigger: 'ui',
+  autoRollback: false,
   message: '发布中',
   startedAt: '2026-01-01T00:00:00.000Z',
   finishedAt: null
@@ -165,6 +181,7 @@ describe('Agent 发布中心工具', () => {
     mocks.wait.mockResolvedValue(succeeded)
     mocks.get.mockResolvedValue(succeeded)
     mocks.prepareRollback.mockResolvedValue(rollbackPreview)
+    mocks.preparePromotion.mockResolvedValue(promotionPreview)
     mocks.executeRollback.mockResolvedValue({
       ...running,
       rollbackOf: 'release-old',
@@ -275,5 +292,29 @@ describe('Agent 发布中心工具', () => {
     const approval = (options.requestApproval as ReturnType<typeof vi.fn>).mock
       .calls[0][0] as AgentApprovalInput
     expect(approval.detail).toContain('回滚目标部署版本：v3')
+  })
+
+  it('ops_release_promote 审批详情包含晋升来源并执行', async () => {
+    const options = buildOptions({ requestApproval: vi.fn(async () => true) })
+    const result = (await toolOf(options, 'ops_release_promote').handler({
+      sourceReleaseId: 'release-local',
+      targetApplicationId: 'app-1'
+    })) as Record<string, unknown>
+
+    expect(mocks.preparePromotion).toHaveBeenCalledWith(
+      { sourceReleaseId: 'release-local', targetApplicationId: 'app-1' },
+      { origin: 'agent' }
+    )
+    expect(mocks.execute).toHaveBeenCalledWith({
+      previewId: 'promotion-preview-1',
+      approvalId: expect.any(String),
+      confirmedName: 'D3 Docker'
+    })
+    expect(result).toMatchObject({ status: 'succeeded' })
+
+    const approval = (options.requestApproval as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as AgentApprovalInput
+    expect(approval.title).toContain('local → test')
+    expect(approval.detail).toContain('晋升来源：订单服务（local）发布 release-local')
   })
 })
