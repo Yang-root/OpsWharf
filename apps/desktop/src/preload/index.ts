@@ -49,6 +49,10 @@ import type {
   MongoIndexInput,
   MongoObjectInput,
   NotificationQueryInput,
+  PostmortemGenerateInput,
+  PostmortemKnowledgeQueryInput,
+  PostmortemQueryInput,
+  PostmortemReviewInput,
   QueryImpactInput,
   QueryInput,
   QueryPageInput,
@@ -382,6 +386,14 @@ const api: DesktopApi = {
         ipcRenderer.removeListener('fault:event', handler)
       }
     }
+  },
+  postmortem: {
+    create: (input: PostmortemGenerateInput) => invoke('postmortem:create', input),
+    list: (input?: PostmortemQueryInput) => invoke('postmortem:list', input),
+    detail: (draftId: string) => invoke('postmortem:detail', draftId),
+    review: (input: PostmortemReviewInput) => invoke('postmortem:review', input),
+    knowledge: (input?: PostmortemKnowledgeQueryInput) =>
+      invoke('postmortem:knowledge', input)
   },
   ai: {
     status: () => invoke('ai:status'),

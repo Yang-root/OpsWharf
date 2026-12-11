@@ -106,6 +106,7 @@ import {
 } from '../../services/fault.service'
 import { generateHandoverReport } from '../../services/handover.service'
 import { analyzeAlertCorrelations } from '../../services/alert-correlation.service'
+import { generatePostmortem } from '../../services/postmortem.service'
 import {
   executeStorageCleanup,
   prepareStorageCleanup,
@@ -3218,6 +3219,47 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           verification: final.verification,
           handover: final.handover,
           autoRecovered: final.autoRecovered
+        }
+      })
+    },
+    {
+      name: 'ops_postmortem_draft',
+      description:
+        '基于单条故障事件与同连接的本地只读记录生成复盘草稿（只读）。草稿区分事实、假设与证据缺口，合并故障时间线、告警、发布、脚本运行与 Agent 工具调用，并给出需人工确认的后续检查建议。不复制日志正文、脚本输出、审计参数或凭据；不写入知识库、不修改手册、不执行检查项。审核必须在「故障处理」工作区由人工完成；当前任务有作用域时事件连接必须在范围内。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          eventId: { type: 'string', description: '故障事件 ID，先用 ops_fault_list 获取' },
+          lookbackHours: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 168,
+            description: '事件建立前回看小时数，默认 24'
+          }
+        },
+        required: ['eventId'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_postmortem_draft', async (input) => {
+        const eventId = requiredString(input, 'eventId')
+        const lookbackHours = optionalNumber(input, 'lookbackHours')
+        const draft = await generatePostmortem(
+          {
+            eventId,
+            ...(lookbackHours === undefined ? {} : { lookbackHours })
+          },
+          { scope: options.scope() }
+        )
+        options.publishWorkspace?.({
+          kind: 'open',
+          connectionId: draft.connectionId,
+          workspace: 'ssh'
+        })
+        return {
+          displayedIn: 'chat',
+          note: '草稿来自本地只读记录；回复时先说明事实，再单列假设与证据缺口，并说明后续检查项需人工确认。不要编造根因，也不要把关联写成因果。审核与入库只能在「故障处理」工作区完成。',
+          draft,
+          scopeLimited: options.scope() !== null
         }
       })
     },

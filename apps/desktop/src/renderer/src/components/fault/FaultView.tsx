@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   CircleDashed,
@@ -36,6 +37,7 @@ import type {
 import { confirmAction, notify } from '../../lib/feedback'
 import { useConnectionStore } from '../../stores/connection.store'
 import { useFaultStore, type FaultCreateRequest } from '../../stores/fault.store'
+import { PostmortemDialog } from './PostmortemDialog'
 
 type FaultFindingsKind = FaultFinding['kind']
 
@@ -834,6 +836,7 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
   const clearPreview = useFaultStore((state) => state.clearPreview)
 
   const [runPlaybook, setRunPlaybook] = useState(false)
+  const [postmortemOpen, setPostmortemOpen] = useState(false)
   const active =
     detail.status === 'open' ||
     detail.status === 'diagnosing' ||
@@ -913,6 +916,14 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
               停止转人工
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn-secondary h-7 text-[12px]"
+            onClick={() => setPostmortemOpen(true)}
+          >
+            <BookOpen size={12} />
+            复盘
+          </button>
           <button
             type="button"
             className="icon-btn h-7 w-7"
@@ -1013,6 +1024,10 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
           </section>
         </div>
       </div>
+
+      {postmortemOpen && (
+        <PostmortemDialog event={detail} onClose={() => setPostmortemOpen(false)} />
+      )}
     </div>
   )
 }

@@ -14,6 +14,7 @@ import { registerFaultController, shutdownFaultController } from './controllers/
 import { registerHandoverController } from './controllers/handover.controller'
 import { registerInspectionController } from './controllers/inspection.controller'
 import { registerMongodbController } from './controllers/mongodb.controller'
+import { registerPostmortemController } from './controllers/postmortem.controller'
 import { registerQueryController } from './controllers/query.controller'
 import { registerRedisController } from './controllers/redis.controller'
 import { registerScheduledController } from './controllers/scheduled.controller'
@@ -111,6 +112,7 @@ void app.whenReady().then(async () => {
   registerReleaseController(ipc)
   registerDockerController(ipc)
   registerFaultController(ipc)
+  registerPostmortemController(ipc)
   registerAiController(ipc)
   createWindow()
 
