@@ -437,7 +437,13 @@ function CreateEventDialog({
   )
 }
 
-function PolicyDialog({ onClose }: { onClose: () => void }) {
+function PolicyDialog({
+  onClose,
+  initialConnectionId
+}: {
+  onClose: () => void
+  initialConnectionId?: string
+}) {
   const connections = useConnectionStore((state) => state.items)
   const policies = useFaultStore((state) => state.policies)
   const busy = useFaultStore((state) => state.busy)
@@ -447,7 +453,7 @@ function PolicyDialog({ onClose }: { onClose: () => void }) {
     () => connections.filter((item) => item.type === 'ssh'),
     [connections]
   )
-  const [connectionId, setConnectionId] = useState('')
+  const [connectionId, setConnectionId] = useState(initialConnectionId ?? '')
   const [containers, setContainers] = useState<DockerContainerInfo[]>([])
   const [targets, setTargets] = useState<Set<string>>(new Set())
   const [enabled, setEnabled] = useState(true)
@@ -478,6 +484,25 @@ function PolicyDialog({ onClose }: { onClose: () => void }) {
     () => policies.find((item) => item.connectionId === connectionId),
     [policies, connectionId]
   )
+
+  // 连接暂时读不到容器时，仍把已保存的目标列出来，避免看起来策略内容丢失
+  const targetRows = useMemo<
+    Array<{ id: string; name: string; state: string; missing: boolean }>
+  >(() => {
+    const rows: Array<{ id: string; name: string; state: string; missing: boolean }> =
+      containers.map((item) => ({
+        id: item.id,
+        name: item.name,
+        state: item.state,
+        missing: false
+      }))
+    for (const item of existing?.targets ?? []) {
+      if (!rows.some((row) => row.id === item.containerId)) {
+        rows.push({ id: item.containerId, name: item.containerName, state: '当前不可见', missing: true })
+      }
+    }
+    return rows
+  }, [containers, existing])
 
   // 切换连接时回填已有策略
   useEffect(() => {
@@ -522,7 +547,7 @@ function PolicyDialog({ onClose }: { onClose: () => void }) {
 
   async function submit(): Promise<void> {
     if (!connectionId) return
-    const selected = containers.filter((item) => targets.has(item.id))
+    const selected = targetRows.filter((item) => targets.has(item.id))
     if (selected.length === 0) {
       setError('至少选择一个容器')
       return
@@ -617,13 +642,15 @@ function PolicyDialog({ onClose }: { onClose: () => void }) {
 
               <div>
                 <p className="mb-1 text-[11px] text-muted">
-                  目标容器（{loading ? '读取中…' : `${containers.length} 个`}）
+                  目标容器（{loading ? '读取中…' : `${targetRows.length} 个`}）
                 </p>
                 <div className="max-h-40 overflow-y-auto rounded-lg border border-line p-2">
-                  {containers.length === 0 && (
-                    <p className="px-1 py-2 text-[12px] text-muted">没有可选择的容器</p>
+                  {targetRows.length === 0 && (
+                    <p className="px-1 py-2 text-[12px] text-muted">
+                      没有可选择的容器（请确认连接可访问并已启动 Docker）
+                    </p>
                   )}
-                  {containers.map((item) => (
+                  {targetRows.map((item) => (
                     <label key={item.id} className="flex items-center gap-2 px-1 py-0.5 text-[12px]">
                       <input
                         type="checkbox"
@@ -802,6 +829,7 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
   const prepare = useFaultStore((state) => state.prepare)
   const execute = useFaultStore((state) => state.execute)
   const stop = useFaultStore((state) => state.stop)
+  const select = useFaultStore((state) => state.select)
   const clearPreview = useFaultStore((state) => state.clearPreview)
 
   const [runPlaybook, setRunPlaybook] = useState(false)
@@ -884,6 +912,15 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
               停止转人工
             </button>
           )}
+          <button
+            type="button"
+            className="icon-btn h-7 w-7"
+            aria-label="关闭详情"
+            title="关闭详情"
+            onClick={() => void select(null)}
+          >
+            <X size={14} />
+          </button>
         </div>
       </div>
 
@@ -994,9 +1031,12 @@ export function FaultView() {
   const select = useFaultStore((state) => state.select)
   const subscribe = useFaultStore((state) => state.subscribe)
   const requestCreate = useFaultStore((state) => state.requestCreate)
+  const policies = useFaultStore((state) => state.policies)
+  const removePolicy = useFaultStore((state) => state.removePolicy)
 
   const [statusFilter, setStatusFilter] = useState<'' | FaultEventStatus>('')
   const [policyOpen, setPolicyOpen] = useState(false)
+  const [policyConnectionId, setPolicyConnectionId] = useState('')
 
   const loadConnections = useConnectionStore((state) => state.load)
 
@@ -1018,6 +1058,17 @@ export function FaultView() {
   )
 
   const openCreate = useCallback(() => requestCreate({}), [requestCreate])
+
+  async function handleDeletePolicy(policy: FaultPolicy): Promise<void> {
+    const accepted = await confirmAction({
+      title: '删除故障策略',
+      message: `删除「${policy.connectionName}」的健康观察策略后，将不再自动建立事件。`,
+      confirmLabel: '删除',
+      danger: true
+    })
+    if (!accepted) return
+    await removePolicy(policy.id)
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1046,7 +1097,7 @@ export function FaultView() {
             {loading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
             刷新
           </button>
-          <button type="button" className="btn btn-secondary h-7 text-[12px]" onClick={() => setPolicyOpen(true)}>
+          <button type="button" className="btn btn-secondary h-7 text-[12px]" onClick={() => { setPolicyConnectionId(''); setPolicyOpen(true) }}>
             <Settings2 size={12} />
             策略
           </button>
@@ -1065,6 +1116,59 @@ export function FaultView() {
 
       <div className="grid min-h-0 flex-1 grid-cols-[320px_minmax(0,1fr)]">
         <aside className="flex min-h-0 flex-col border-r border-line bg-panel">
+          <div className="border-b border-line px-3 py-2">
+            <p className="mb-1.5 text-[11px] font-medium text-muted">
+              健康观察策略{policies.length > 0 ? `（${policies.length}）` : ''}
+            </p>
+            {policies.length === 0 ? (
+              <p className="text-[11px] text-muted">暂无策略，点击右上角「策略」新建</p>
+            ) : (
+              <div className="grid max-h-44 gap-1.5 overflow-y-auto">
+                {policies.map((policy) => (
+                  <div key={policy.id} className="rounded-lg border border-line bg-canvas px-2 py-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
+                        {policy.connectionName}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-muted">
+                        {ENV_LABEL[policy.env] ?? policy.env}
+                      </span>
+                      {policy.autoRecover && (
+                        <span className="shrink-0 rounded-full bg-brand-soft px-1.5 text-[10px] text-brand-text">
+                          预授权
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-muted">
+                      {policy.targets.map((item) => item.containerName).join('、') || '未选择容器'}
+                    </p>
+                    <div className="mt-1 flex items-center gap-2">
+                      <span className="text-[10px] text-muted">
+                        今日 {policy.usedToday}/{policy.maxPerDay}
+                      </span>
+                      <button
+                        type="button"
+                        className="ml-auto text-[11px] text-brand hover:underline"
+                        onClick={() => {
+                          setPolicyConnectionId(policy.connectionId)
+                          setPolicyOpen(true)
+                        }}
+                      >
+                        管理
+                      </button>
+                      <button
+                        type="button"
+                        className="text-[11px] text-danger hover:underline"
+                        onClick={() => void handleDeletePolicy(policy)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {loading && events.length === 0 && (
               <p className="px-3 py-4 text-[12px] text-muted">正在加载事件…</p>
@@ -1080,7 +1184,7 @@ export function FaultView() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => void select(item.id)}
+                onClick={() => void select(item.id === selectedId ? null : item.id)}
                 className={`block w-full border-b border-line/60 px-3 py-2.5 text-left transition-colors ${
                   item.id === selectedId ? 'bg-brand-soft/60' : 'hover:bg-panel-soft'
                 }`}
@@ -1121,7 +1225,12 @@ export function FaultView() {
       {createRequest && (
         <CreateEventDialog request={createRequest} onClose={clearCreateRequest} />
       )}
-      {policyOpen && <PolicyDialog onClose={() => setPolicyOpen(false)} />}
+      {policyOpen && (
+        <PolicyDialog
+          initialConnectionId={policyConnectionId || undefined}
+          onClose={() => setPolicyOpen(false)}
+        />
+      )}
     </div>
   )
 }
