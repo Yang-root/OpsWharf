@@ -177,8 +177,8 @@ async function validate(input: ConnectionInput): Promise<ConnectionBase> {
     filePath: '',
     env,
     group: (input.group ?? '').trim().slice(0, 50),
-    // Redis / SSH 仅提供只读能力；MySQL / PostgreSQL 由用户显式选择
-    readonly: type === 'redis' || type === 'ssh' ? true : input.readonly,
+    // Redis 由用户显式选择只读；SSH 仅提供只读能力
+    readonly: type === 'ssh' ? true : input.readonly,
     tlsMode,
     tlsCa,
     hostKeyFingerprint: type === 'ssh' ? normalizeFingerprint(input.hostKeyFingerprint) : ''
