@@ -320,6 +320,17 @@ async function handleStatus(
       imageTag: record.imageTag,
       deployVersion: record.deployVersion,
       planId: record.planId,
+      precheckGate: record.precheck?.gate ?? null,
+      observation: record.observation
+        ? {
+            status: record.observation.status,
+            recommendation: record.observation.recommendation,
+            message: record.observation.message,
+            errorRatePercent: record.observation.errorRatePercent,
+            latencyAvgMs: record.observation.latencyAvgMs,
+            errorLogHits: record.observation.errorLogHits
+          }
+        : null,
       message: record.message
     })
   } catch {

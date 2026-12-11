@@ -10,7 +10,9 @@ import {
   assertHmacSecret,
   assertImageTag,
   assertPromotionDirection,
+  assertMigrationNote,
   assertReleaseEnvironment,
+  assertReleaseObservationConfig,
   assertTagAllowed,
   assertTagPatterns,
   assertTicketUsable,
@@ -21,6 +23,8 @@ import {
   matchFreezeWindow,
   matchTagPatterns,
   mergeImageTag,
+  normalizeReleaseObservationConfig,
+  resolvePrecheckGate,
   validateFreezeWindow,
   validateReleaseApplication,
   validateReleaseBatchInput,
@@ -387,5 +391,116 @@ describe('Webhook HMAC', () => {
   it('密钥长度校验', () => {
     expect(() => assertHmacSecret('short')).toThrow('16–128')
     expect(assertHmacSecret('1234567890abcdef')).toBe('1234567890abcdef')
+  })
+})
+
+describe('发布前检查与观察配置', () => {
+  it('观察配置默认关闭并校验边界', () => {
+    const base = assertReleaseObservationConfig(undefined)
+    expect(base.enabled).toBe(false)
+    expect(base.windowSec).toBe(300)
+    expect(base.intervalSec).toBe(15)
+    expect(base.errorKeywords).toContain('ERROR')
+
+    expect(() =>
+      assertReleaseObservationConfig({
+        enabled: true,
+        windowSec: 30,
+        intervalSec: 15,
+        httpUrl: '',
+        maxErrorRatePercent: 5,
+        maxLatencyMs: 2000,
+        errorKeywords: []
+      })
+    ).toThrow('60–1800')
+    expect(() =>
+      assertReleaseObservationConfig({
+        enabled: true,
+        windowSec: 60,
+        intervalSec: 120,
+        httpUrl: '',
+        maxErrorRatePercent: 5,
+        maxLatencyMs: 2000,
+        errorKeywords: []
+      })
+    ).toThrow('不能大于观察窗口')
+    expect(() =>
+      assertReleaseObservationConfig({
+        enabled: true,
+        windowSec: 120,
+        intervalSec: 15,
+        httpUrl: 'ftp://example.com',
+        maxErrorRatePercent: 5,
+        maxLatencyMs: 2000,
+        errorKeywords: []
+      })
+    ).toThrow('只支持 http / https')
+  })
+
+  it('关键字去重并限制数量与长度', () => {
+    const valid = assertReleaseObservationConfig({
+      enabled: true,
+      windowSec: 120,
+      intervalSec: 10,
+      httpUrl: 'http://127.0.0.1/health',
+      maxErrorRatePercent: 10,
+      maxLatencyMs: 1500,
+      errorKeywords: [' ERROR ', 'ERROR', 'panic']
+    })
+    expect(valid.errorKeywords).toEqual(['ERROR', 'panic'])
+
+    expect(() =>
+      assertReleaseObservationConfig({
+        enabled: true,
+        windowSec: 120,
+        intervalSec: 10,
+        httpUrl: '',
+        maxErrorRatePercent: 10,
+        maxLatencyMs: 1500,
+        errorKeywords: Array.from({ length: 21 }, (_, index) => `E${index}`)
+      })
+    ).toThrow('最多 20')
+    expect(() =>
+      assertReleaseObservationConfig({
+        enabled: true,
+        windowSec: 120,
+        intervalSec: 10,
+        httpUrl: '',
+        maxErrorRatePercent: 10,
+        maxLatencyMs: 1500,
+        errorKeywords: ['x'.repeat(51)]
+      })
+    ).toThrow('过长')
+  })
+
+  it('旧观察配置归一与迁移说明', () => {
+    const normalized = normalizeReleaseObservationConfig({
+      enabled: true,
+      windowSec: 30,
+      intervalSec: 200,
+      httpUrl: 'not-a-url',
+      maxErrorRatePercent: 150,
+      maxLatencyMs: 10,
+      errorKeywords: ['ERROR', 1]
+    })
+    expect(normalized.enabled).toBe(true)
+    expect(normalized.windowSec).toBe(300)
+    expect(normalized.intervalSec).toBe(15)
+    expect(normalized.httpUrl).toBe('')
+    expect(normalized.maxErrorRatePercent).toBe(5)
+    expect(normalized.maxLatencyMs).toBe(2000)
+    expect(normalized.errorKeywords).toEqual(['ERROR'])
+
+    expect(assertMigrationNote('  先执行 DB 迁移  ')).toBe('先执行 DB 迁移')
+    expect(assertMigrationNote(undefined)).toBe('')
+    expect(() => assertMigrationNote('x'.repeat(501))).toThrow('500')
+  })
+
+  it('门禁汇总：阻塞优先，其次人工，否则放行', () => {
+    expect(resolvePrecheckGate([{ status: 'pass' }, { status: 'warn' }])).toBe('allow')
+    expect(resolvePrecheckGate([{ status: 'pass' }, { status: 'manual' }])).toBe('manual')
+    expect(
+      resolvePrecheckGate([{ status: 'manual' }, { status: 'blocked' }])
+    ).toBe('stop')
   })
 })

@@ -76,6 +76,16 @@ const application: ReleaseApplication = {
   registry: null,
   verifyImages: false,
   hasRegistrySecret: false,
+  migrationNote: '',
+  observation: {
+    enabled: false,
+    windowSec: 300,
+    intervalSec: 15,
+    httpUrl: '',
+    maxErrorRatePercent: 5,
+    maxLatencyMs: 2000,
+    errorKeywords: ['ERROR']
+  },
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z'
 }
@@ -231,6 +241,58 @@ describe('Agent 发布中心工具', () => {
       releaseId: 'release-1'
     })) as Record<string, unknown>
     expect(byRecord).toMatchObject({ id: 'release-1', status: 'succeeded' })
+  })
+
+  it('ops_release_observation 只读返回检查门禁与观察结论', async () => {
+    mocks.get.mockResolvedValue({
+      ...succeeded,
+      precheck: {
+        gate: 'manual',
+        items: [
+          { id: 'migration', label: '迁移步骤', status: 'manual', detail: '需人工确认' }
+        ],
+        baseline: null,
+        checkedAt: '2026-01-01T00:00:00.000Z',
+        durationMs: 10
+      },
+      observation: {
+        status: 'failed',
+        config: {
+          enabled: true,
+          windowSec: 120,
+          intervalSec: 15,
+          httpUrl: '',
+          maxErrorRatePercent: 5,
+          maxLatencyMs: 2000,
+          errorKeywords: ['ERROR']
+        },
+        startedAt: '2026-01-01T00:00:00.000Z',
+        finishedAt: '2026-01-01T00:02:00.000Z',
+        samples: [],
+        errorRatePercent: 50,
+        latencyAvgMs: null,
+        latencyMaxMs: null,
+        errorLogHits: 0,
+        errorLogMatches: [],
+        warnings: [],
+        recommendation: 'rollback',
+        message: '观察失败：容器异常，建议回滚'
+      }
+    })
+    const options = buildOptions()
+    const result = (await toolOf(options, 'ops_release_observation').handler({
+      releaseId: 'release-1'
+    })) as Record<string, unknown>
+
+    expect(result).toMatchObject({
+      releaseId: 'release-1',
+      precheck: { gate: 'manual' },
+      observation: { status: 'failed', recommendation: 'rollback' }
+    })
+    expect(mocks.prepare).not.toHaveBeenCalled()
+    expect(options.audit).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: 'ops_release_observation', status: 'ok' })
+    )
   })
 
   it('ops_release_deploy 在 scope 外不生成预览、不请求审批', async () => {

@@ -388,6 +388,16 @@ function summarizeReleaseApplication(
         }
       : null,
     verifyImages: application.verifyImages,
+    migrationNote: application.migrationNote,
+    observation: {
+      enabled: application.observation.enabled,
+      windowSec: application.observation.windowSec,
+      intervalSec: application.observation.intervalSec,
+      httpUrl: application.observation.httpUrl,
+      maxErrorRatePercent: application.observation.maxErrorRatePercent,
+      maxLatencyMs: application.observation.maxLatencyMs,
+      errorKeywords: application.observation.errorKeywords
+    },
     updatedAt: application.updatedAt
   }
 }
@@ -408,6 +418,35 @@ function summarizeReleaseRecord(record: ReleaseRecord): Record<string, unknown> 
     planBatchIndex: record.planBatchIndex,
     ticketId: record.ticketId,
     imageDigests: record.imageDigests,
+    precheck: record.precheck
+      ? {
+          gate: record.precheck.gate,
+          checkedAt: record.precheck.checkedAt,
+          items: record.precheck.items.map((item) => ({
+            id: item.id,
+            label: item.label,
+            status: item.status,
+            detail: item.detail
+          })),
+          baseline: record.precheck.baseline
+        }
+      : null,
+    observation: record.observation
+      ? {
+          status: record.observation.status,
+          startedAt: record.observation.startedAt,
+          finishedAt: record.observation.finishedAt,
+          errorRatePercent: record.observation.errorRatePercent,
+          latencyAvgMs: record.observation.latencyAvgMs,
+          latencyMaxMs: record.observation.latencyMaxMs,
+          errorLogHits: record.observation.errorLogHits,
+          errorLogMatches: record.observation.errorLogMatches,
+          recommendation: record.observation.recommendation,
+          warnings: record.observation.warnings,
+          message: record.observation.message,
+          sampleCount: record.observation.samples.length
+        }
+      : null,
     trigger: record.trigger,
     autoRollback: record.autoRollback,
     message: record.message,
@@ -472,6 +511,15 @@ function releaseApprovalDetail(
           '制品校验：',
           ...preview.artifactChecks.map(
             (item) => `- ${item.image} ${item.status}${item.digest ? ` ${item.digest}` : ''}`
+          )
+        ]
+      : []),
+    ...(preview.precheck
+      ? [
+          `发布前检查：${preview.precheck.gate === 'allow' ? '放行' : preview.precheck.gate === 'stop' ? '停止' : '需人工判断'}`,
+          ...preview.precheck.items.map(
+            (item) =>
+              `- [${item.status}] ${item.label}：${item.detail}`
           )
         ]
       : []),
@@ -1752,6 +1800,33 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         return {
           application: summarizeReleaseApplication(application, connection?.name ?? ''),
           releases: (await listReleases(applicationId, 20)).map(summarizeReleaseRecord)
+        }
+      })
+    },
+    {
+      name: 'ops_release_observation',
+      description:
+        '查看发布前检查与发布后观察结果（只读）。按 releaseId 返回检查门禁、检查项、HTTP 基线，以及观察状态、采样、错误率、平均延迟、日志关键字命中与回滚/转人工建议。不返回 Compose 全文、环境变量值或日志正文。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          releaseId: { type: 'string', description: '发布记录 ID' }
+        },
+        required: ['releaseId'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_release_observation', async (input) => {
+        const releaseId = requiredString(input, 'releaseId')
+        const record = await getRelease(releaseId)
+        assertInScope(options.scope(), record.connectionId)
+        return {
+          releaseId: record.id,
+          applicationName: record.applicationName,
+          env: record.env,
+          imageTag: record.imageTag,
+          status: record.status,
+          precheck: record.precheck ?? null,
+          observation: record.observation ?? null
         }
       })
     },

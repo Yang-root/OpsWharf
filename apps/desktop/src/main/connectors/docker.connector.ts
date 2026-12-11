@@ -648,6 +648,35 @@ export async function probeHttpHealth(client: Client, url: string): Promise<numb
   return Number.isInteger(code) && code >= 100 && code <= 599 ? code : null
 }
 
+/** 观察窗口使用：同一请求同时返回状态码与耗时（秒转毫秒）。 */
+export function buildHttpTimedProbeCommand(url: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error('观察探针 URL 格式无效')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('观察探针 URL 只支持 http / https')
+  }
+  return `curl -sS --max-time 5 --output /dev/null --write-out '%{http_code} %{time_total}' ${posixQuote(url)} 2>/dev/null`
+}
+
+export async function probeHttpHealthTimed(
+  client: Client,
+  url: string
+): Promise<{ status: number | null; latencyMs: number | null }> {
+  const result = await execDockerCommand(client, buildHttpTimedProbeCommand(url), 7_000)
+  if (result.timedOut) return { status: null, latencyMs: null }
+  const [codeText, timeText] = result.stdout.trim().split(/\s+/)
+  const code = Number(codeText)
+  const seconds = Number(timeText)
+  return {
+    status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null,
+    latencyMs: Number.isFinite(seconds) ? Math.round(seconds * 1000) : null
+  }
+}
+
 /**
  * Compose ps 在部分版本不回显镜像，用同一项目的容器列表补齐，避免界面出现空镜像。
  */

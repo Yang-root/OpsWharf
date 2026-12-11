@@ -1284,6 +1284,78 @@ export interface ReleaseArtifactCheck {
   detail: string
 }
 
+/** OPS-11：发布后观察配置。 */
+export interface ReleaseObservationConfig {
+  /** 发布成功后是否启动观察；默认 false */
+  enabled: boolean
+  /** 观察窗口秒数，60–1800，默认 300 */
+  windowSec: number
+  /** 采样间隔秒数，5–120，默认 15 */
+  intervalSec: number
+  /** 观察用 HTTP 探针；留空时使用应用的 HTTP 健康检查 URL */
+  httpUrl: string
+  /** HTTP 非 2xx/3xx 占比上限，默认 5 */
+  maxErrorRatePercent: number
+  /** 平均延迟上限（毫秒），默认 2000 */
+  maxLatencyMs: number
+  /** 错误日志关键字，最多 20 个 */
+  errorKeywords: string[]
+}
+
+export type ReleaseObservationStatus = 'running' | 'passed' | 'failed' | 'interrupted'
+
+export interface ReleaseObservationSample {
+  at: string
+  containersTotal: number
+  containersRunning: number
+  containersUnhealthy: number
+  containersOk: boolean
+  httpAttempted: boolean
+  httpStatus: number | null
+  latencyMs: number | null
+  detail: string
+}
+
+export interface ReleaseObservationResult {
+  status: ReleaseObservationStatus
+  config: ReleaseObservationConfig
+  startedAt: string | null
+  finishedAt: string | null
+  /** 最多保留 60 条 */
+  samples: ReleaseObservationSample[]
+  /** 窗口内 HTTP 非 2xx/3xx 占比；未配置探针时为 null */
+  errorRatePercent: number | null
+  latencyAvgMs: number | null
+  latencyMaxMs: number | null
+  errorLogHits: number
+  errorLogMatches: { container: string; keyword: string; excerpt: string }[]
+  warnings: string[]
+  /** 不达标建议：none / rollback（回滚）/ manual（转人工） */
+  recommendation: 'none' | 'rollback' | 'manual'
+  message: string
+}
+
+export type ReleasePrecheckStatus = 'pass' | 'warn' | 'blocked' | 'manual'
+export type ReleasePrecheckGate = 'allow' | 'stop' | 'manual'
+
+export interface ReleasePrecheckItem {
+  /** disk | memory | ports | compose | dependency | migration | recovery */
+  id: string
+  label: string
+  status: ReleasePrecheckStatus
+  detail: string
+}
+
+/** OPS-11：发布前检查结果与门禁。 */
+export interface ReleasePrecheckResult {
+  gate: ReleasePrecheckGate
+  items: ReleasePrecheckItem[]
+  /** HTTP 依赖探针基线（发布前现状） */
+  baseline: { httpStatus: number | null; latencyMs: number | null } | null
+  checkedAt: string
+  durationMs: number
+}
+
 export interface ReleaseApplicationInput {
   /** 编辑已有应用时传入；新建留空 */
   id?: string
@@ -1309,12 +1381,18 @@ export interface ReleaseApplicationInput {
   registryPassword?: string
   /** 发布前校验镜像存在与 digest 一致性；默认 false */
   verifyImages: boolean
+  /** 迁移/回滚步骤说明；非空时发布前检查标记为需人工确认 */
+  migrationNote?: string
+  /** 发布后观察配置；缺省关闭 */
+  observation?: ReleaseObservationConfig
 }
 
 export interface ReleaseApplication extends ReleaseApplicationInput {
   id: string
   /** 是否已保存仓库密码；密码本身不回传渲染层 */
   hasRegistrySecret: boolean
+  migrationNote: string
+  observation: ReleaseObservationConfig
   createdAt: string
   updatedAt: string
 }
@@ -1344,6 +1422,8 @@ export interface ReleasePreview {
   ticketId: string | null
   /** 开启制品校验时的镜像检查结果 */
   artifactChecks: ReleaseArtifactCheck[]
+  /** OPS-11：发布前检查门禁；回滚预览为固定恢复通过项 */
+  precheck?: ReleasePrecheckResult
   deployPreview: DeployPreview
 }
 
@@ -1388,6 +1468,10 @@ export interface ReleaseRecord {
   ticketId: string | null
   /** 发布前记录到的镜像 digest */
   imageDigests: { image: string; digest: string }[]
+  /** OPS-11：发布前检查结果（旧记录可能为空） */
+  precheck?: ReleasePrecheckResult
+  /** OPS-11：发布后观察结果；未启用或未成功发布时为 null */
+  observation?: ReleaseObservationResult | null
   trigger: ReleaseTrigger
   /** 该记录由失败自动回滚触发 */
   autoRollback: boolean

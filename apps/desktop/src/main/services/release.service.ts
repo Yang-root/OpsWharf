@@ -12,6 +12,7 @@ import type {
   ReleaseExecuteInput,
   ReleaseFreezeWindow,
   ReleaseFreezeWindowInput,
+  ReleasePrecheckResult,
   ReleasePreview,
   ReleasePreviewInput,
   ReleasePromotionInput,
@@ -44,6 +45,11 @@ import {
   writeReleaseFreezeWindows
 } from '../models/release.repository'
 import { assertImageDigestsUnchanged, hasRegistrySecret, registrySecretId, verifyReleaseImages } from './release.artifact'
+import { buildRecoveryPrecheck, runReleasePrecheck } from './release.precheck'
+import {
+  reconcileRunningObservations,
+  startReleaseObservation
+} from './release.observation'
 import {
   executeDeploy,
   getDeployComposeVersion,
@@ -58,6 +64,7 @@ import {
   assertTagAllowed,
   assertTicketUsable,
   calculateReleaseBatches,
+  defaultReleaseObservationConfig,
   describeFreezeWindow,
   effectiveTicketStatus,
   findActiveFreezeWindow,
@@ -83,6 +90,7 @@ interface PendingRelease {
   promotionOf: string | null
   ticketId: string | null
   artifactChecks: ReleaseArtifactCheck[]
+  precheck: ReleasePrecheckResult
   expiresAtMs: number
 }
 
@@ -115,6 +123,7 @@ export async function initializeReleaseService(): Promise<void> {
       await initializeDeployService()
       await reconcileRunningReleases()
       await reconcileRunningBatches()
+      await reconcileRunningObservations()
     })()
   }
   await recoveryPromise
@@ -254,6 +263,8 @@ async function saveReleaseApplicationNow(
     ...fields,
     id: applicationId,
     hasRegistrySecret: fields.registry ? await hasRegistrySecret(applicationId) : false,
+    migrationNote: fields.migrationNote ?? '',
+    observation: fields.observation ?? defaultReleaseObservationConfig(),
     createdAt: existing?.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString()
   }
@@ -281,7 +292,8 @@ function buildPreview(
   deployPreview: ReleasePreview['deployPreview'],
   expiresAt: string,
   ticketId: string | null,
-  artifactChecks: ReleaseArtifactCheck[]
+  artifactChecks: ReleaseArtifactCheck[],
+  precheck: ReleasePrecheckResult
 ): ReleasePreview {
   return {
     previewId: randomUUID(),
@@ -299,6 +311,7 @@ function buildPreview(
     warnings: deployPreview.warnings,
     ticketId,
     artifactChecks,
+    precheck,
     deployPreview
   }
 }
@@ -480,6 +493,12 @@ export async function prepareRelease(
   if (missing.length > 0) {
     throw new Error(`镜像校验未通过：${missing.map((item) => item.image).join('、')}`)
   }
+  const precheck = await runReleasePrecheck({
+    application,
+    project: application.project,
+    images: deployPreview.images,
+    ports: deployPreview.ports
+  })
   const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
   const preview = buildPreview(
     application,
@@ -487,7 +506,8 @@ export async function prepareRelease(
     deployPreview,
     new Date(expiresAtMs).toISOString(),
     ticket?.id ?? null,
-    artifactChecks
+    artifactChecks,
+    precheck
   )
   prunePending()
   pendingReleases.set(preview.previewId, {
@@ -499,6 +519,7 @@ export async function prepareRelease(
     promotionOf: null,
     ticketId: ticket?.id ?? null,
     artifactChecks,
+    precheck,
     expiresAtMs
   })
   return preview
@@ -521,6 +542,7 @@ export async function prepareRollback(
 
   const deployPreview = await createDeployPreview(application, last.imageTag, composeContent)
   const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
+  const precheck = buildRecoveryPrecheck()
   // 回滚是故障恢复动作：不要求工单，也不因镜像校验阻塞
   const preview: ReleaseRollbackPreview = {
     ...buildPreview(
@@ -529,7 +551,8 @@ export async function prepareRollback(
       deployPreview,
       new Date(expiresAtMs).toISOString(),
       null,
-      []
+      [],
+      precheck
     ),
     rollbackOf: last.id,
     targetDeployVersion: last.deployVersion
@@ -544,6 +567,7 @@ export async function prepareRollback(
     promotionOf: null,
     ticketId: null,
     artifactChecks: [],
+    precheck,
     expiresAtMs
   })
   return preview
@@ -607,6 +631,12 @@ export async function preparePromotion(
   if (missing.length > 0) {
     throw new Error(`镜像校验未通过：${missing.map((item) => item.image).join('、')}`)
   }
+  const precheck = await runReleasePrecheck({
+    application: targetApplication,
+    project: targetApplication.project,
+    images: deployPreview.images,
+    ports: deployPreview.ports
+  })
   const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
   const preview: ReleasePromotionPreview = {
     ...buildPreview(
@@ -615,7 +645,8 @@ export async function preparePromotion(
       deployPreview,
       new Date(expiresAtMs).toISOString(),
       ticket?.id ?? null,
-      artifactChecks
+      artifactChecks,
+      precheck
     ),
     promotionOf: sourceRelease.id,
     sourceApplicationName: sourceApplication.name,
@@ -631,6 +662,7 @@ export async function preparePromotion(
     promotionOf: sourceRelease.id,
     ticketId: ticket?.id ?? null,
     artifactChecks,
+    precheck,
     expiresAtMs
   })
   return preview
@@ -1015,6 +1047,14 @@ async function finalizeRelease(record: ReleaseRecord, origin: ReleaseOrigin): Pr
   await upsertReleaseRecord(record)
   if (!succeeded) await autoRollbackAfterFailure(record)
   await appendReleaseAudit(record, origin, succeeded)
+  if (succeeded) {
+    const application = (await readReleaseApplications()).find(
+      (item) => item.id === record.applicationId
+    )
+    if (application?.observation.enabled) {
+      startReleaseObservation(record.id, application)
+    }
+  }
 }
 
 async function executePending(
@@ -1040,6 +1080,13 @@ async function executePending(
   }
   // 预览到执行之间可能进入冻结窗口，这里二次校验
   await assertReleaseNotFrozen(pending.application.env)
+  if (expectedKind === 'release' && pending.precheck.gate === 'stop') {
+    const blocked = pending.precheck.items
+      .filter((item) => item.status === 'blocked')
+      .map((item) => `${item.label}：${item.detail}`)
+      .join('；')
+    throw new Error(`发布前检查未通过，已停止：${blocked || '存在阻塞检查项'}`)
+  }
 
   const connection = (await readConnections()).find(
     (item) => item.id === pending.preview.connectionId
@@ -1089,6 +1136,8 @@ async function executePending(
     imageDigests: pending.artifactChecks
       .filter((item): item is ReleaseArtifactCheck & { digest: string } => Boolean(item.digest))
       .map((item) => ({ image: item.image, digest: item.digest })),
+    precheck: pending.precheck,
+    observation: null,
     trigger: options.trigger ?? (pending.origin === 'agent' ? 'agent' : pending.origin),
     autoRollback: options.trigger === 'auto',
     message: '发布中',

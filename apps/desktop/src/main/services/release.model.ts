@@ -7,6 +7,11 @@ import type {
   ReleaseBatchInput,
   ReleaseFreezeWindow,
   ReleaseFreezeWindowInput,
+  ReleaseObservationConfig,
+  ReleaseObservationResult,
+  ReleasePrecheckGate,
+  ReleasePrecheckItem,
+  ReleasePrecheckResult,
   ReleaseRegistryConfig,
   ReleaseTicket,
   ReleaseTicketDecisionInput,
@@ -99,6 +104,308 @@ export function assertReleaseRegistry(value: unknown): ReleaseRegistryConfig | n
   return { url, username, pull: item.pull === true }
 }
 
+const OBSERVATION_DEFAULT_KEYWORDS = ['ERROR', 'panic', 'Exception', 'OutOfMemory']
+const OBSERVATION_WINDOW = { min: 60, max: 1800, default: 300 }
+const OBSERVATION_INTERVAL = { min: 5, max: 120, default: 15 }
+const OBSERVATION_MAX_KEYWORDS = 20
+const OBSERVATION_MAX_KEYWORD_LENGTH = 50
+
+export function defaultReleaseObservationConfig(): ReleaseObservationConfig {
+  return {
+    enabled: false,
+    windowSec: OBSERVATION_WINDOW.default,
+    intervalSec: OBSERVATION_INTERVAL.default,
+    httpUrl: '',
+    maxErrorRatePercent: 5,
+    maxLatencyMs: 2000,
+    errorKeywords: [...OBSERVATION_DEFAULT_KEYWORDS]
+  }
+}
+
+/** 旧数据或缺省字段归一为可执行配置；非法值回退默认值而非抛错。 */
+export function normalizeReleaseObservationConfig(
+  value: unknown
+): ReleaseObservationConfig {
+  const base = defaultReleaseObservationConfig()
+  if (!value || typeof value !== 'object') return base
+  const item = value as Partial<ReleaseObservationConfig>
+  const windowSec =
+    Number.isInteger(item.windowSec) &&
+    (item.windowSec as number) >= OBSERVATION_WINDOW.min &&
+    (item.windowSec as number) <= OBSERVATION_WINDOW.max
+      ? (item.windowSec as number)
+      : base.windowSec
+  const intervalSec =
+    Number.isInteger(item.intervalSec) &&
+    (item.intervalSec as number) >= OBSERVATION_INTERVAL.min &&
+    (item.intervalSec as number) <= Math.min(OBSERVATION_INTERVAL.max, windowSec)
+      ? (item.intervalSec as number)
+      : Math.min(base.intervalSec, windowSec)
+  const httpUrl = typeof item.httpUrl === 'string' ? item.httpUrl.trim() : ''
+  const errorKeywords = Array.isArray(item.errorKeywords)
+    ? [
+        ...new Set(
+          item.errorKeywords
+            .filter((keyword): keyword is string => typeof keyword === 'string')
+            .map((keyword) => keyword.trim())
+            .filter(Boolean)
+            .slice(0, OBSERVATION_MAX_KEYWORDS)
+        )
+      ]
+    : base.errorKeywords
+  return {
+    enabled: item.enabled === true,
+    windowSec,
+    intervalSec,
+    httpUrl: isHttpUrl(httpUrl) ? httpUrl : '',
+    maxErrorRatePercent:
+      typeof item.maxErrorRatePercent === 'number' &&
+      Number.isFinite(item.maxErrorRatePercent) &&
+      item.maxErrorRatePercent >= 0 &&
+      item.maxErrorRatePercent <= 100
+        ? item.maxErrorRatePercent
+        : base.maxErrorRatePercent,
+    maxLatencyMs:
+      Number.isInteger(item.maxLatencyMs) &&
+      (item.maxLatencyMs as number) >= 100 &&
+      (item.maxLatencyMs as number) <= 60_000
+        ? (item.maxLatencyMs as number)
+        : base.maxLatencyMs,
+    errorKeywords
+  }
+}
+
+function isHttpUrl(value: string): boolean {
+  if (!value) return true
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/** 观察配置严格校验；界面与 Agent 保存时都必须通过。 */
+export function assertReleaseObservationConfig(value: unknown): ReleaseObservationConfig {
+  if (value === undefined || value === null) return defaultReleaseObservationConfig()
+  if (typeof value !== 'object') throw new Error('发布后观察配置无效')
+  const item = value as Partial<ReleaseObservationConfig>
+  const windowSec = item.windowSec ?? OBSERVATION_WINDOW.default
+  if (
+    !Number.isInteger(windowSec) ||
+    windowSec < OBSERVATION_WINDOW.min ||
+    windowSec > OBSERVATION_WINDOW.max
+  ) {
+    throw new Error('观察窗口需在 60–1800 秒之间')
+  }
+  const intervalSec = item.intervalSec ?? OBSERVATION_INTERVAL.default
+  if (
+    !Number.isInteger(intervalSec) ||
+    intervalSec < OBSERVATION_INTERVAL.min ||
+    intervalSec > OBSERVATION_INTERVAL.max
+  ) {
+    throw new Error('观察间隔需在 5–120 秒之间')
+  }
+  if (intervalSec > windowSec) throw new Error('观察间隔不能大于观察窗口')
+
+  const httpUrl = typeof item.httpUrl === 'string' ? item.httpUrl.trim() : ''
+  if (httpUrl) {
+    if (httpUrl.length > 2048) throw new Error('观察 HTTP 探针 URL 过长')
+    if (/[\u0000\r\n]/.test(httpUrl)) throw new Error('观察 HTTP 探针 URL 包含非法字符')
+    let parsed: URL
+    try {
+      parsed = new URL(httpUrl)
+    } catch {
+      throw new Error('观察 HTTP 探针 URL 格式无效')
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('观察 HTTP 探针 URL 只支持 http / https')
+    }
+  }
+
+  const maxErrorRatePercent = item.maxErrorRatePercent ?? 5
+  if (
+    typeof maxErrorRatePercent !== 'number' ||
+    !Number.isFinite(maxErrorRatePercent) ||
+    maxErrorRatePercent < 0 ||
+    maxErrorRatePercent > 100
+  ) {
+    throw new Error('观察错误率阈值需在 0–100 之间')
+  }
+  const maxLatencyMs = item.maxLatencyMs ?? 2000
+  if (!Number.isInteger(maxLatencyMs) || maxLatencyMs < 100 || maxLatencyMs > 60_000) {
+    throw new Error('观察延迟阈值需在 100–60000 毫秒之间')
+  }
+
+  const rawKeywords = item.errorKeywords ?? OBSERVATION_DEFAULT_KEYWORDS
+  if (!Array.isArray(rawKeywords)) throw new Error('错误日志关键字必须是数组')
+  const errorKeywords = [
+    ...new Set(
+      rawKeywords
+        .filter((keyword): keyword is string => typeof keyword === 'string')
+        .map((keyword) => keyword.trim())
+        .filter(Boolean)
+    )
+  ]
+  if (errorKeywords.length > OBSERVATION_MAX_KEYWORDS) {
+    throw new Error(`错误日志关键字最多 ${OBSERVATION_MAX_KEYWORDS} 个`)
+  }
+  for (const keyword of errorKeywords) {
+    if (keyword.length > OBSERVATION_MAX_KEYWORD_LENGTH) {
+      throw new Error(`错误日志关键字「${keyword.slice(0, 12)}…」过长`)
+    }
+    if (/[\u0000-\u001f]/.test(keyword)) throw new Error('错误日志关键字包含控制字符')
+  }
+
+  return {
+    enabled: item.enabled === true,
+    windowSec,
+    intervalSec,
+    httpUrl,
+    maxErrorRatePercent,
+    maxLatencyMs,
+    errorKeywords
+  }
+}
+
+export function assertMigrationNote(value: unknown): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string') throw new Error('迁移步骤说明必须是文本')
+  const note = value.trim()
+  if (note.length > 500) throw new Error('迁移步骤说明不能超过 500 字')
+  return note
+}
+
+/** 检查项汇总为门禁：任一项阻塞即停止，否则人工项优先于放行。 */
+export function resolvePrecheckGate(
+  items: Pick<ReleasePrecheckItem, 'status'>[]
+): ReleasePrecheckGate {
+  if (items.some((item) => item.status === 'blocked')) return 'stop'
+  if (items.some((item) => item.status === 'manual')) return 'manual'
+  return 'allow'
+}
+
+const PRECHECK_STATUS: ReleasePrecheckItem['status'][] = [
+  'pass',
+  'warn',
+  'blocked',
+  'manual'
+]
+
+/** 旧记录/损坏数据归一：缺字段返回 undefined，不影响发布历史读取。 */
+export function normalizeReleasePrecheckResult(
+  value: unknown
+): ReleasePrecheckResult | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const item = value as Partial<ReleasePrecheckResult>
+  if (item.gate !== 'allow' && item.gate !== 'stop' && item.gate !== 'manual') {
+    return undefined
+  }
+  if (!Array.isArray(item.items)) return undefined
+  const items = item.items
+    .filter(
+      (entry): entry is ReleasePrecheckItem =>
+        !!entry &&
+        typeof entry === 'object' &&
+        typeof (entry as ReleasePrecheckItem).id === 'string' &&
+        typeof (entry as ReleasePrecheckItem).label === 'string' &&
+        PRECHECK_STATUS.includes((entry as ReleasePrecheckItem).status) &&
+        typeof (entry as ReleasePrecheckItem).detail === 'string'
+    )
+    .map((entry) => ({ ...entry }))
+  const baseline =
+    item.baseline && typeof item.baseline === 'object'
+      ? {
+          httpStatus:
+            typeof item.baseline.httpStatus === 'number' ? item.baseline.httpStatus : null,
+          latencyMs:
+            typeof item.baseline.latencyMs === 'number' ? item.baseline.latencyMs : null
+        }
+      : null
+  return {
+    gate: item.gate,
+    items,
+    baseline,
+    checkedAt: typeof item.checkedAt === 'string' ? item.checkedAt : '',
+    durationMs:
+      typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)
+        ? item.durationMs
+        : 0
+  }
+}
+
+const OBSERVATION_STATUS: ReleaseObservationResult['status'][] = [
+  'running',
+  'passed',
+  'failed',
+  'interrupted'
+]
+
+export function normalizeReleaseObservationResult(
+  value: unknown
+): ReleaseObservationResult | null {
+  if (!value || typeof value !== 'object') return null
+  const item = value as Partial<ReleaseObservationResult>
+  if (!OBSERVATION_STATUS.includes(item.status as ReleaseObservationResult['status'])) {
+    return null
+  }
+  const samples = Array.isArray(item.samples)
+    ? item.samples
+        .filter(
+          (sample): sample is ReleaseObservationResult['samples'][number] =>
+            !!sample &&
+            typeof sample === 'object' &&
+            typeof (sample as ReleaseObservationResult['samples'][number]).at === 'string'
+        )
+        .slice(0, 60)
+        .map((sample) => ({
+          at: sample.at,
+          containersTotal:
+            typeof sample.containersTotal === 'number' ? sample.containersTotal : 0,
+          containersRunning:
+            typeof sample.containersRunning === 'number' ? sample.containersRunning : 0,
+          containersUnhealthy:
+            typeof sample.containersUnhealthy === 'number' ? sample.containersUnhealthy : 0,
+          containersOk: sample.containersOk === true,
+          httpAttempted: sample.httpAttempted === true,
+          httpStatus: typeof sample.httpStatus === 'number' ? sample.httpStatus : null,
+          latencyMs: typeof sample.latencyMs === 'number' ? sample.latencyMs : null,
+          detail: typeof sample.detail === 'string' ? sample.detail : ''
+        }))
+    : []
+  return {
+    status: item.status as ReleaseObservationResult['status'],
+    config: normalizeReleaseObservationConfig(item.config),
+    startedAt: typeof item.startedAt === 'string' ? item.startedAt : null,
+    finishedAt: typeof item.finishedAt === 'string' ? item.finishedAt : null,
+    samples,
+    errorRatePercent:
+      typeof item.errorRatePercent === 'number' ? item.errorRatePercent : null,
+    latencyAvgMs: typeof item.latencyAvgMs === 'number' ? item.latencyAvgMs : null,
+    latencyMaxMs: typeof item.latencyMaxMs === 'number' ? item.latencyMaxMs : null,
+    errorLogHits: typeof item.errorLogHits === 'number' ? item.errorLogHits : 0,
+    errorLogMatches: Array.isArray(item.errorLogMatches)
+      ? item.errorLogMatches
+          .filter(
+            (match) =>
+              !!match &&
+              typeof match.container === 'string' &&
+              typeof match.keyword === 'string' &&
+              typeof match.excerpt === 'string'
+          )
+          .slice(0, 20)
+      : [],
+    warnings: Array.isArray(item.warnings)
+      ? item.warnings.filter((warning): warning is string => typeof warning === 'string')
+      : [],
+    recommendation:
+      item.recommendation === 'rollback' || item.recommendation === 'manual'
+        ? item.recommendation
+        : 'none',
+    message: typeof item.message === 'string' ? item.message : ''
+  }
+}
+
 export function validateReleaseApplication(input: ReleaseApplicationInput): ReleaseApplicationInput {
   if (!input || typeof input !== 'object') throw new Error('应用参数无效')
   const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined
@@ -130,7 +437,9 @@ export function validateReleaseApplication(input: ReleaseApplicationInput): Rele
     tagPatterns: assertTagPatterns(input.tagPatterns),
     registry: assertReleaseRegistry(input.registry),
     ...(registryPassword ? { registryPassword } : {}),
-    verifyImages: input.verifyImages === true
+    verifyImages: input.verifyImages === true,
+    migrationNote: assertMigrationNote(input.migrationNote),
+    observation: assertReleaseObservationConfig(input.observation)
   }
 }
 

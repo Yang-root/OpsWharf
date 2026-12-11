@@ -9,6 +9,11 @@ import type {
   ReleaseWebhookConfig,
   ReleaseWebhookLogEntry
 } from '../../shared/api'
+import {
+  normalizeReleaseObservationConfig,
+  normalizeReleaseObservationResult,
+  normalizeReleasePrecheckResult
+} from '../services/release.model'
 import { readJsonFile, writeJsonFile } from './json-file'
 
 function appsPath(): string {
@@ -59,7 +64,9 @@ export async function readReleaseApplications(): Promise<ReleaseApplication[]> {
               }
             : null,
         verifyImages: item.verifyImages === true,
-        hasRegistrySecret: item.hasRegistrySecret === true
+        hasRegistrySecret: item.hasRegistrySecret === true,
+        migrationNote: typeof item.migrationNote === 'string' ? item.migrationNote : '',
+        observation: normalizeReleaseObservationConfig(item.observation)
       }))
     : []
 }
@@ -188,6 +195,8 @@ function normalizeRecord(record: ReleaseRecord): ReleaseRecord {
             !!item && typeof item.image === 'string' && typeof item.digest === 'string'
         )
       : [],
+    precheck: normalizeReleasePrecheckResult(record.precheck),
+    observation: normalizeReleaseObservationResult(record.observation),
     trigger,
     autoRollback: record.autoRollback === true
   }

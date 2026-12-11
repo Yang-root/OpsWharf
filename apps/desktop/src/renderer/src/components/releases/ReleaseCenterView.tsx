@@ -74,6 +74,14 @@ interface Draft {
   registryPassword: string
   registryPull: boolean
   verifyImages: boolean
+  migrationNote: string
+  observationEnabled: boolean
+  observationWindowSec: string
+  observationIntervalSec: string
+  observationHttpUrl: string
+  observationMaxErrorRate: string
+  observationMaxLatencyMs: string
+  observationKeywordsText: string
 }
 
 interface FreezeDraft {
@@ -149,7 +157,15 @@ function toDraft(app: ReleaseApplication | null): Draft {
       registryUsername: '',
       registryPassword: '',
       registryPull: false,
-      verifyImages: false
+      verifyImages: false,
+      migrationNote: '',
+      observationEnabled: false,
+      observationWindowSec: '300',
+      observationIntervalSec: '15',
+      observationHttpUrl: '',
+      observationMaxErrorRate: '5',
+      observationMaxLatencyMs: '2000',
+      observationKeywordsText: 'ERROR, panic, Exception, OutOfMemory'
     }
   }
   return {
@@ -173,7 +189,15 @@ function toDraft(app: ReleaseApplication | null): Draft {
     registryUsername: app.registry?.username ?? '',
     registryPassword: '',
     registryPull: app.registry?.pull === true,
-    verifyImages: app.verifyImages === true
+    verifyImages: app.verifyImages === true,
+    migrationNote: app.migrationNote ?? '',
+    observationEnabled: app.observation?.enabled === true,
+    observationWindowSec: String(app.observation?.windowSec ?? 300),
+    observationIntervalSec: String(app.observation?.intervalSec ?? 15),
+    observationHttpUrl: app.observation?.httpUrl ?? '',
+    observationMaxErrorRate: String(app.observation?.maxErrorRatePercent ?? 5),
+    observationMaxLatencyMs: String(app.observation?.maxLatencyMs ?? 2000),
+    observationKeywordsText: (app.observation?.errorKeywords ?? []).join(', ')
   }
 }
 
@@ -364,7 +388,9 @@ export function ReleaseCenterView() {
     }
   }, [selectedId, refreshTick])
 
-  const running = releases.some((item) => item.status === 'running')
+  const running = releases.some(
+    (item) => item.status === 'running' || item.observation?.status === 'running'
+  )
   useEffect(() => {
     if (!running) return
     const timer = window.setInterval(() => setRefreshTick((value) => value + 1), 2500)
@@ -422,6 +448,16 @@ export function ReleaseCenterView() {
           : null,
         ...(draft.registryPassword ? { registryPassword: draft.registryPassword } : {}),
         verifyImages: draft.verifyImages,
+        migrationNote: draft.migrationNote,
+        observation: {
+          enabled: draft.observationEnabled,
+          windowSec: Number(draft.observationWindowSec),
+          intervalSec: Number(draft.observationIntervalSec),
+          httpUrl: draft.observationHttpUrl.trim(),
+          maxErrorRatePercent: Number(draft.observationMaxErrorRate),
+          maxLatencyMs: Number(draft.observationMaxLatencyMs),
+          errorKeywords: splitPatterns(draft.observationKeywordsText)
+        },
         health:
           draft.healthType === 'http'
             ? {
@@ -1389,6 +1425,124 @@ export function ReleaseCenterView() {
                   </span>
                 </label>
               </div>
+              <span className="self-start pt-1 text-muted">迁移步骤</span>
+              <textarea
+                value={draft.migrationNote}
+                onChange={(event) =>
+                  setDraft((current) =>
+                    current ? { ...current, migrationNote: event.target.value } : current
+                  )
+                }
+                placeholder="登记需要人工确认的迁移/回滚步骤；留空表示无需迁移"
+                className="h-16 w-full rounded border border-line bg-panel px-2 py-1 text-[12px]"
+                aria-label="迁移步骤说明"
+              />
+              <span className="self-start pt-1 text-muted">发布后观察</span>
+              <div className="flex flex-col gap-1.5 text-[12px]">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={draft.observationEnabled}
+                    onChange={(event) =>
+                      setDraft((current) =>
+                        current
+                          ? { ...current, observationEnabled: event.target.checked }
+                          : current
+                      )
+                    }
+                    aria-label="启用发布后观察"
+                  />
+                  <span>发布成功后观察容器、HTTP 成功率/延迟与错误日志关键字</span>
+                </label>
+                {draft.observationEnabled && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted">窗口</span>
+                      <input
+                        value={draft.observationWindowSec}
+                        onChange={(event) =>
+                          setDraft((current) =>
+                            current
+                              ? { ...current, observationWindowSec: event.target.value }
+                              : current
+                          )
+                        }
+                        className="h-7 w-20 rounded border border-line bg-panel px-2"
+                        aria-label="观察窗口秒"
+                      />
+                      <span className="text-muted">秒 / 间隔</span>
+                      <input
+                        value={draft.observationIntervalSec}
+                        onChange={(event) =>
+                          setDraft((current) =>
+                            current
+                              ? { ...current, observationIntervalSec: event.target.value }
+                              : current
+                          )
+                        }
+                        className="h-7 w-16 rounded border border-line bg-panel px-2"
+                        aria-label="观察间隔秒"
+                      />
+                      <span className="text-muted">秒</span>
+                    </div>
+                    <input
+                      value={draft.observationHttpUrl}
+                      onChange={(event) =>
+                        setDraft((current) =>
+                          current
+                            ? { ...current, observationHttpUrl: event.target.value }
+                            : current
+                        )
+                      }
+                      placeholder="HTTP 观察地址（留空使用健康检查 URL）"
+                      className="h-7 rounded border border-line bg-panel px-2"
+                      aria-label="观察 HTTP 地址"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted">错误率上限</span>
+                      <input
+                        value={draft.observationMaxErrorRate}
+                        onChange={(event) =>
+                          setDraft((current) =>
+                            current
+                              ? { ...current, observationMaxErrorRate: event.target.value }
+                              : current
+                          )
+                        }
+                        className="h-7 w-16 rounded border border-line bg-panel px-2"
+                        aria-label="观察错误率上限"
+                      />
+                      <span className="text-muted">% / 平均延迟上限</span>
+                      <input
+                        value={draft.observationMaxLatencyMs}
+                        onChange={(event) =>
+                          setDraft((current) =>
+                            current
+                              ? { ...current, observationMaxLatencyMs: event.target.value }
+                              : current
+                          )
+                        }
+                        className="h-7 w-20 rounded border border-line bg-panel px-2"
+                        aria-label="观察延迟上限"
+                      />
+                      <span className="text-muted">ms</span>
+                    </div>
+                    <input
+                      value={draft.observationKeywordsText}
+                      onChange={(event) =>
+                        setDraft((current) =>
+                          current
+                            ? { ...current, observationKeywordsText: event.target.value }
+                            : current
+                        )
+                      }
+                      placeholder="错误日志关键字，逗号分隔"
+                      className="h-7 rounded border border-line bg-panel px-2"
+                      aria-label="错误日志关键字"
+                    />
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="mt-3 flex items-center gap-2">
@@ -1435,6 +1589,10 @@ export function ReleaseCenterView() {
                       ? ` · 仓库 ${selected.registry.url}${selected.registry.pull ? '（自动拉取）' : ''}`
                       : ''}
                     {selected.verifyImages ? ' · 发布前校验镜像 digest' : ''}
+                    {selected.observation?.enabled
+                      ? ` · 发布后观察 ${Math.round(selected.observation.windowSec / 60)} 分钟`
+                      : ''}
+                    {selected.migrationNote ? ' · 已登记迁移步骤' : ''}
                   </p>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -1616,6 +1774,71 @@ export function ReleaseCenterView() {
                       ))}
                     </div>
                   )}
+                  {activePreview.precheck && (
+                    <div className="mt-2 rounded border border-line bg-canvas/60 p-2 text-[11px]">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-ink">发布前检查</span>
+                        <span
+                          className={
+                            activePreview.precheck.gate === 'allow'
+                              ? 'rounded bg-success/10 px-1 text-success'
+                              : activePreview.precheck.gate === 'stop'
+                                ? 'rounded bg-danger/10 px-1 text-danger'
+                                : 'rounded bg-warn/10 px-1 text-warn'
+                          }
+                        >
+                          {activePreview.precheck.gate === 'allow'
+                            ? '放行'
+                            : activePreview.precheck.gate === 'stop'
+                              ? '停止'
+                              : '需人工判断'}
+                        </span>
+                        {activePreview.precheck.baseline?.latencyMs != null && (
+                          <span className="text-muted">
+                            HTTP 基线 {activePreview.precheck.baseline.httpStatus ?? '-'} ·{' '}
+                            {activePreview.precheck.baseline.latencyMs}ms
+                          </span>
+                        )}
+                        <span className="ml-auto text-muted">
+                          {activePreview.precheck.durationMs}ms
+                        </span>
+                      </div>
+                      <ul className="mt-1 space-y-0.5">
+                        {activePreview.precheck.items.map((item) => (
+                          <li key={item.id} className="flex items-start gap-1.5">
+                            <span
+                              className={
+                                item.status === 'blocked'
+                                  ? 'text-danger'
+                                  : item.status === 'manual'
+                                    ? 'text-warn'
+                                    : item.status === 'warn'
+                                      ? 'text-warn'
+                                      : 'text-success'
+                              }
+                            >
+                              {item.status === 'pass'
+                                ? '通过'
+                                : item.status === 'warn'
+                                  ? '警告'
+                                  : item.status === 'blocked'
+                                    ? '停止'
+                                    : '人工'}
+                            </span>
+                            <span className="text-muted">{item.label}</span>
+                            <span className="min-w-0 break-all">{item.detail}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {activePreview.precheck.gate !== 'allow' && (
+                        <p className="mt-1 text-muted">
+                          {activePreview.precheck.gate === 'stop'
+                            ? '存在停止项，确认发布已禁用；请先处理目标机容量或端口冲突。'
+                            : '存在需人工判断项，确认后将记录检查结果并继续发布。'}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {activePreview.warnings.length > 0 && (
                     <ul className="mt-2 space-y-0.5 text-[11px] text-warn">
                       {activePreview.warnings.map((warning) => (
@@ -1642,7 +1865,16 @@ export function ReleaseCenterView() {
                             ? executeRollback()
                             : execute())
                       }
-                      disabled={busy !== null || !prodReady}
+                      disabled={
+                        busy !== null ||
+                        !prodReady ||
+                        activePreview.precheck?.gate === 'stop'
+                      }
+                      title={
+                        activePreview.precheck?.gate === 'stop'
+                          ? '发布前检查存在停止项，不能执行'
+                          : undefined
+                      }
                       className="btn btn-primary h-7 px-3 text-[12px]"
                     >
                       {busy === 'execute' ? (
@@ -1749,6 +1981,52 @@ export function ReleaseCenterView() {
                             .join('\n')}
                         >
                           digest
+                        </span>
+                      )}
+                      {item.precheck && (
+                        <span
+                          className={
+                            item.precheck.gate === 'allow'
+                              ? 'rounded bg-success/10 px-1 text-[11px] text-success'
+                              : item.precheck.gate === 'stop'
+                                ? 'rounded bg-danger/10 px-1 text-[11px] text-danger'
+                                : 'rounded bg-warn/10 px-1 text-[11px] text-warn'
+                          }
+                          title={item.precheck.items
+                            .map((entry) => `${entry.label}：${entry.detail}`)
+                            .join('\n')}
+                        >
+                          {item.precheck.gate === 'allow'
+                            ? '检查通过'
+                            : item.precheck.gate === 'stop'
+                              ? '检查停止'
+                              : '检查待确认'}
+                        </span>
+                      )}
+                      {item.observation && (
+                        <span
+                          className={
+                            item.observation.status === 'passed'
+                              ? 'rounded bg-success/10 px-1 text-[11px] text-success'
+                              : item.observation.status === 'failed'
+                                ? 'rounded bg-danger/10 px-1 text-[11px] text-danger'
+                                : item.observation.status === 'interrupted'
+                                  ? 'rounded bg-warn/10 px-1 text-[11px] text-warn'
+                                  : 'rounded bg-canvas px-1 text-[11px] text-muted'
+                          }
+                          title={item.observation.message}
+                        >
+                          {item.observation.status === 'passed'
+                            ? '观察通过'
+                            : item.observation.status === 'failed'
+                              ? `观察失败${
+                                  item.observation.recommendation === 'rollback'
+                                    ? '·建议回滚'
+                                    : '·转人工'
+                                }`
+                              : item.observation.status === 'interrupted'
+                                ? '观察中断'
+                                : '观察中'}
                         </span>
                       )}
                       <span className="ml-auto shrink-0 text-[11px] text-muted">

@@ -113,6 +113,16 @@ function application(overrides: Partial<ReleaseApplication> = {}): ReleaseApplic
     registry: null,
     verifyImages: false,
     hasRegistrySecret: false,
+    migrationNote: '',
+    observation: {
+      enabled: false,
+      windowSec: 300,
+      intervalSec: 15,
+      httpUrl: '',
+      maxErrorRatePercent: 5,
+      maxLatencyMs: 2000,
+      errorKeywords: ['ERROR']
+    },
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     ...overrides

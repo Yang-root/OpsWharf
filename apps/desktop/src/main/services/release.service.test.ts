@@ -108,6 +108,35 @@ vi.mock('../ai/audit', () => ({
   })
 }))
 
+vi.mock('./release.precheck', () => ({
+  runReleasePrecheck: vi.fn(async () => ({
+    gate: 'allow',
+    items: [{ id: 'disk', label: '目标机磁盘', status: 'pass', detail: '可用空间 2 GB' }],
+    baseline: null,
+    checkedAt: new Date().toISOString(),
+    durationMs: 0
+  })),
+  buildRecoveryPrecheck: vi.fn(() => ({
+    gate: 'allow',
+    items: [
+      {
+        id: 'recovery',
+        label: '回滚恢复',
+        status: 'pass',
+        detail: '回滚为故障恢复动作，跳过发布前检查'
+      }
+    ],
+    baseline: null,
+    checkedAt: new Date().toISOString(),
+    durationMs: 0
+  }))
+}))
+
+vi.mock('./release.observation', () => ({
+  reconcileRunningObservations: vi.fn(async () => {}),
+  startReleaseObservation: vi.fn()
+}))
+
 vi.mock('./release.artifact', () => ({
   hasRegistrySecret: vi.fn(async () => false),
   registrySecretId: vi.fn((id: string) => `release-registry:${id}`),
@@ -134,6 +163,8 @@ import {
   writeReleaseTickets
 } from '../models/release.repository'
 import { saveDeployRecord } from '../models/deploy.repository'
+import { runReleasePrecheck } from './release.precheck'
+import { startReleaseObservation } from './release.observation'
 import {
   approveReleaseTicket,
   cancelReleaseTicket,
@@ -329,6 +360,52 @@ describe('发布预览与执行', () => {
     expect(preview.deployPreview.previewId).toBe('deploy-preview-1')
   })
 
+  it('成功发布且应用启用观察时启动发布后观察', async () => {
+    const app = await saveReleaseApplication(
+      appInput({
+        observation: {
+          enabled: true,
+          windowSec: 120,
+          intervalSec: 15,
+          httpUrl: '',
+          maxErrorRatePercent: 5,
+          maxLatencyMs: 2000,
+          errorKeywords: ['ERROR']
+        }
+      })
+    )
+    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    const started = await executeRelease({ previewId: preview.previewId })
+    await waitForRelease(started.id)
+    expect(startReleaseObservation).toHaveBeenCalledWith(
+      started.id,
+      expect.objectContaining({ id: app.id })
+    )
+  })
+
+  it('发布前检查停止项写入预览并拒绝执行', async () => {
+    const app = await saveReleaseApplication(appInput())
+    vi.mocked(runReleasePrecheck).mockResolvedValueOnce({
+      gate: 'stop',
+      items: [
+        {
+          id: 'disk',
+          label: '目标机磁盘',
+          status: 'blocked',
+          detail: '可用空间 400 MB，低于 512 MB 停止阈值'
+        }
+      ],
+      baseline: null,
+      checkedAt: '2026-01-01T00:00:00.000Z',
+      durationMs: 12
+    })
+    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    expect(preview.precheck?.gate).toBe('stop')
+    await expect(executeRelease({ previewId: preview.previewId })).rejects.toThrow(
+      '发布前检查未通过'
+    )
+  })
+
   it('非法镜像 tag 与应用不存在时拒绝预览', async () => {
     const app = await saveReleaseApplication(appInput())
     await expect(
@@ -346,6 +423,7 @@ describe('发布预览与执行', () => {
 
     expect(started.status).toBe('running')
     expect(started.deployVersion).toBe(1)
+    expect(started.precheck?.gate).toBe('allow')
     expect(state.executeInputs[0].previewId).toBe(preview.deployPreview.previewId)
 
     const final = await waitForRelease(started.id)
