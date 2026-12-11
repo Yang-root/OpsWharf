@@ -157,6 +157,9 @@ function appInput(overrides: Partial<ReleaseApplicationInput> = {}): ReleaseAppl
     artifactEnvKey: 'IMAGE_TAG',
     autoRollback: true,
     webhookProd: false,
+    tagPatterns: [],
+    registry: null,
+    verifyImages: false,
     ...overrides
   }
 }

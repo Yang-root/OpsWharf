@@ -1,24 +1,37 @@
 import type { IpcMain } from 'electron'
 import type {
   ReleaseApplicationInput,
+  ReleaseBatchExecuteInput,
+  ReleaseBatchInput,
   ReleaseExecuteInput,
   ReleaseFreezeWindowInput,
   ReleasePreviewInput,
   ReleasePromotionInput,
+  ReleaseTicketDecisionInput,
+  ReleaseTicketInput,
   ReleaseWebhookConfigInput
 } from '../../shared/api'
 import {
+  approveReleaseTicket,
+  cancelReleaseTicket,
+  createReleaseTicket,
   executeRelease,
+  executeReleaseBatch,
   executeRollback,
   getRelease,
+  getReleaseBatch,
   initializeReleaseService,
   listReleaseApplications,
+  listReleaseBatches,
   listReleaseFreezeWindows,
+  listReleaseTickets,
   listReleases,
   prepareRelease,
+  prepareReleaseBatch,
   preparePromotion,
   prepareRollback,
   listPromotionTargets,
+  rejectReleaseTicket,
   removeReleaseApplication,
   removeReleaseFreezeWindow,
   saveReleaseApplication,
@@ -64,6 +77,32 @@ export function registerReleaseController(ipc: IpcMain): void {
   )
   ipc.handle('releases:preparePromotion', (_event, input: ReleasePromotionInput) =>
     preparePromotion(input)
+  )
+  ipc.handle('releases:prepareBatch', (_event, input: ReleaseBatchInput) =>
+    prepareReleaseBatch(input)
+  )
+  ipc.handle('releases:executeBatch', (_event, input: ReleaseBatchExecuteInput) =>
+    executeReleaseBatch(input)
+  )
+  ipc.handle('releases:batchList', (_event, limit?: number) => listReleaseBatches(limit))
+  ipc.handle('releases:batchDetail', (_event, planId: unknown) =>
+    getReleaseBatch(requireId(planId, '计划 ID'))
+  )
+
+  ipc.handle('releases:tickets', (_event, applicationId?: string) =>
+    listReleaseTickets(applicationId)
+  )
+  ipc.handle('releases:createTicket', (_event, input: ReleaseTicketInput) =>
+    createReleaseTicket(input)
+  )
+  ipc.handle('releases:approveTicket', (_event, input: ReleaseTicketDecisionInput) =>
+    approveReleaseTicket(input)
+  )
+  ipc.handle('releases:rejectTicket', (_event, input: ReleaseTicketDecisionInput) =>
+    rejectReleaseTicket(input)
+  )
+  ipc.handle('releases:cancelTicket', (_event, ticketId: unknown) =>
+    cancelReleaseTicket(requireId(ticketId, '工单 ID'))
   )
 
   ipc.handle('releases:freezeWindows', () => listReleaseFreezeWindows())

@@ -7,6 +7,7 @@ import type {
   DeployDetail,
   DeployPreview,
   ReleaseApplicationInput,
+  ReleaseBatchRecord,
   ReleaseRecord
 } from '../../shared/api'
 import type { StoredConnection } from '../models/connection.repository'
@@ -25,7 +26,13 @@ const state = vi.hoisted(() => ({
   detailOverrides: {} as Record<
     string,
     { status: DeployDetail['status']; healthStatus: DeployDetail['healthStatus'] }
-  >
+  >,
+  artifactChecks: null as null | Array<{
+    image: string
+    digest: string | null
+    status: 'found' | 'pulled' | 'missing' | 'skipped'
+    detail: string
+  }>
 }))
 
 vi.mock('electron', () => ({
@@ -101,24 +108,50 @@ vi.mock('../ai/audit', () => ({
   })
 }))
 
+vi.mock('./release.artifact', () => ({
+  hasRegistrySecret: vi.fn(async () => false),
+  registrySecretId: vi.fn((id: string) => `release-registry:${id}`),
+  verifyReleaseImages: vi.fn(
+    async (_application: unknown, images: string[]) =>
+      state.artifactChecks ??
+      images.map((image) => ({
+        image,
+        digest: null,
+        status: 'skipped' as const,
+        detail: '未开启制品校验'
+      }))
+  ),
+  assertImageDigestsUnchanged: vi.fn(async () => {})
+}))
+
 import {
   readReleaseRecords,
   upsertReleaseRecord,
+  upsertReleaseTicket,
   writeReleaseApplications,
   writeReleaseFreezeWindows,
-  writeReleaseRecords
+  writeReleaseRecords,
+  writeReleaseTickets
 } from '../models/release.repository'
 import { saveDeployRecord } from '../models/deploy.repository'
 import {
+  approveReleaseTicket,
+  cancelReleaseTicket,
+  createReleaseTicket,
   executeRelease,
+  executeReleaseBatch,
   executeRollback,
   getRelease,
+  getReleaseBatch,
   initializeReleaseService,
   listPromotionTargets,
   listReleaseApplications,
+  listReleaseTickets,
   preparePromotion,
   prepareRelease,
+  prepareReleaseBatch,
   prepareRollback,
+  rejectReleaseTicket,
   removeReleaseApplication,
   saveReleaseApplication,
   saveReleaseFreezeWindow,
@@ -155,6 +188,9 @@ function appInput(overrides: Partial<ReleaseApplicationInput> = {}): ReleaseAppl
     artifactEnvKey: 'IMAGE_TAG',
     autoRollback: false,
     webhookProd: false,
+    tagPatterns: [],
+    registry: null,
+    verifyImages: false,
     ...overrides
   }
 }
@@ -175,6 +211,10 @@ function record(overrides: Partial<ReleaseRecord> = {}): ReleaseRecord {
     healthStatus: 'passed',
     rollbackOf: null,
     promotionOf: null,
+    planId: null,
+    planBatchIndex: null,
+    ticketId: null,
+    imageDigests: [],
     trigger: 'ui',
     autoRollback: false,
     message: '发布成功',
@@ -201,9 +241,11 @@ beforeEach(async () => {
   state.version = 1
   state.audits.length = 0
   state.detailOverrides = {}
+  state.artifactChecks = null
   await writeReleaseApplications([])
   await writeReleaseRecords([])
   await writeReleaseFreezeWindows([])
+  await writeReleaseTickets([])
 })
 
 describe('发布应用管理', () => {
@@ -342,7 +384,17 @@ describe('发布预览与执行', () => {
     const app = await saveReleaseApplication(
       appInput({ connectionId: 'conn-prod', env: 'prod' })
     )
-    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    const ticket = await createReleaseTicket({
+      applicationId: app.id,
+      imageTag: 'v2',
+      reason: '生产发布'
+    })
+    await approveReleaseTicket({ ticketId: ticket.id })
+    const preview = await prepareRelease({
+      applicationId: app.id,
+      imageTag: 'v2',
+      ticketId: ticket.id
+    })
     await expect(executeRelease({ previewId: preview.previewId })).rejects.toThrow(
       '生产连接需输入连接名确认'
     )
@@ -651,5 +703,366 @@ describe('发布冻结窗口', () => {
     await expect(
       prepareRelease({ applicationId: app.id, imageTag: 'v2' })
     ).resolves.toMatchObject({ imageTag: 'v2' })
+  })
+})
+
+async function waitPlan(id: string): Promise<ReleaseBatchRecord> {
+  const started = Date.now()
+  while (Date.now() - started < 10_000) {
+    const record = await getReleaseBatch(id)
+    if (record.status !== 'running') return record
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error('批量计划执行超时')
+}
+
+describe('审批工单', () => {
+  it('创建、批准、列表与执行核销', async () => {
+    state.connections = [connection({ id: 'conn-prod', name: '生产机', env: 'prod' })]
+    const app = await saveReleaseApplication(
+      appInput({ connectionId: 'conn-prod', env: 'prod' })
+    )
+    const ticket = await createReleaseTicket({
+      applicationId: app.id,
+      imageTag: 'v2',
+      reason: '修复订单超时',
+      requester: '张三'
+    })
+    expect(ticket.status).toBe('pending')
+    expect(ticket.validHours).toBe(24)
+
+    const approved = await approveReleaseTicket({
+      ticketId: ticket.id,
+      approver: '李四',
+      note: '同意'
+    })
+    expect(approved.status).toBe('approved')
+    expect(approved.approver).toBe('李四')
+    expect(approved.expiresAt).toBeTruthy()
+
+    const preview = await prepareRelease({
+      applicationId: app.id,
+      imageTag: 'v2',
+      ticketId: ticket.id
+    })
+    const record = await executeRelease({
+      previewId: preview.previewId,
+      confirmedName: '生产机'
+    })
+    const final = await waitForRelease(record.id)
+    expect(final.status).toBe('succeeded')
+    expect(final.ticketId).toBe(ticket.id)
+
+    const tickets = await listReleaseTickets(app.id)
+    expect(tickets[0]?.status).toBe('used')
+    expect(tickets[0]?.releaseId).toBe(final.id)
+  })
+
+  it('生产缺工单、未批准或 tag 不匹配均拒绝', async () => {
+    state.connections = [connection({ id: 'conn-prod', name: '生产机', env: 'prod' })]
+    const app = await saveReleaseApplication(
+      appInput({ connectionId: 'conn-prod', env: 'prod' })
+    )
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    ).rejects.toThrow('生产发布必须关联已通过的审批工单')
+
+    const pending = await createReleaseTicket({
+      applicationId: app.id,
+      imageTag: 'v2',
+      reason: '待审批'
+    })
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'v2', ticketId: pending.id })
+    ).rejects.toThrow('工单尚未审批通过')
+
+    await approveReleaseTicket({ ticketId: pending.id })
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'v3', ticketId: pending.id })
+    ).rejects.toThrow('工单与发布镜像 tag 不一致')
+  })
+
+  it('批准后过期与撤回状态', async () => {
+    const app = await saveReleaseApplication(appInput())
+    const ticket = await createReleaseTicket({
+      applicationId: app.id,
+      imageTag: 'v2',
+      reason: '过期测试'
+    })
+    const approved = await approveReleaseTicket({ ticketId: ticket.id })
+    await upsertReleaseTicket({
+      ...approved,
+      expiresAt: new Date(Date.now() - 1000).toISOString()
+    })
+    const tickets = await listReleaseTickets(app.id)
+    expect(tickets[0]?.status).toBe('expired')
+
+    const pending = await createReleaseTicket({
+      applicationId: app.id,
+      imageTag: 'v3',
+      reason: '撤回测试'
+    })
+    const cancelled = await cancelReleaseTicket(pending.id)
+    expect(cancelled.status).toBe('cancelled')
+
+    const another = await createReleaseTicket({
+      applicationId: app.id,
+      imageTag: 'v4',
+      reason: '驳回测试'
+    })
+    const rejected = await rejectReleaseTicket({
+      ticketId: another.id,
+      approver: '王五',
+      note: '风险过高'
+    })
+    expect(rejected.status).toBe('rejected')
+    expect(rejected.reviewNote).toBe('风险过高')
+  })
+
+  it('回滚不要求工单', async () => {
+    state.connections = [connection({ id: 'conn-prod', name: '生产机', env: 'prod' })]
+    const app = await saveReleaseApplication(
+      appInput({ connectionId: 'conn-prod', env: 'prod' })
+    )
+    await saveDeployRecord({
+      id: 'deploy-old',
+      connectionId: 'conn-prod',
+      connectionName: '生产机',
+      env: 'prod',
+      project: 'shop',
+      version: 3,
+      contentHash: 'a'.repeat(64),
+      status: 'succeeded',
+      healthStatus: 'passed',
+      steps: [],
+      origin: 'ui',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: '2026-01-01T00:00:10.000Z',
+      durationMs: 10_000,
+      approvalId: null,
+      logs: ''
+    })
+    await upsertReleaseRecord(
+      record({
+        applicationId: app.id,
+        env: 'prod',
+        connectionId: 'conn-prod',
+        connectionName: '生产机',
+        deployId: 'deploy-old',
+        deployVersion: 3
+      })
+    )
+    const preview = await prepareRollback(app.id)
+    const started = await executeRollback({
+      previewId: preview.previewId,
+      confirmedName: '生产机'
+    })
+    const final = await waitForRelease(started.id)
+    expect(final.status).toBe('succeeded')
+    expect(final.ticketId).toBeNull()
+  })
+})
+
+describe('制品校验与 tag 白名单', () => {
+  it('tag 不在白名单时拒绝预检与建单', async () => {
+    const app = await saveReleaseApplication(appInput({ tagPatterns: ['v*'] }))
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'release-1' })
+    ).rejects.toThrow('不在白名单')
+    await expect(
+      createReleaseTicket({ applicationId: app.id, imageTag: 'release-1', reason: '测试' })
+    ).rejects.toThrow('不在白名单')
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'v1' })
+    ).resolves.toMatchObject({ imageTag: 'v1' })
+  })
+
+  it('记录镜像 digest 到预览与发布记录', async () => {
+    const digest = `sha256:${'b'.repeat(64)}`
+    state.artifactChecks = [
+      { image: 'nginx:test', digest, status: 'found', detail: '镜像已存在' }
+    ]
+    const app = await saveReleaseApplication(appInput({ verifyImages: true }))
+    const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    expect(preview.artifactChecks[0]?.digest).toBe(digest)
+    const record = await executeRelease({ previewId: preview.previewId })
+    const final = await waitForRelease(record.id)
+    expect(final.imageDigests).toEqual([{ image: 'nginx:test', digest }])
+  })
+
+  it('镜像缺失时拒绝预检', async () => {
+    state.artifactChecks = [
+      { image: 'nginx:test', digest: null, status: 'missing', detail: '目标机不存在该镜像' }
+    ]
+    const app = await saveReleaseApplication(appInput({ verifyImages: true }))
+    await expect(
+      prepareRelease({ applicationId: app.id, imageTag: 'v2' })
+    ).rejects.toThrow('镜像校验未通过')
+  })
+})
+
+describe('批量/灰度发布', () => {
+  it('按批次数分组并生成预览', async () => {
+    const apps = await Promise.all([
+      saveReleaseApplication(appInput({ name: '应用 A', project: 'a' })),
+      saveReleaseApplication(appInput({ name: '应用 B', project: 'b' })),
+      saveReleaseApplication(appInput({ name: '应用 C', project: 'c' }))
+    ])
+    const preview = await prepareReleaseBatch({
+      name: '批量一',
+      items: apps.map((item) => ({ applicationId: item.id, imageTag: 'v2' })),
+      batchMode: 'count',
+      batchCount: 2,
+      batchPercent: 50,
+      intervalMs: 0,
+      stopOnFailure: true
+    })
+    expect(preview.batches.map((group) => group.itemIndexes.length)).toEqual([2, 1])
+    expect(preview.items.map((item) => item.batchIndex)).toEqual([1, 1, 2])
+  })
+
+  it('拒绝跨环境、重复应用与进行中的发布', async () => {
+    const testApp = await saveReleaseApplication(appInput({ name: '测试应用' }))
+    state.connections.push(connection({ id: 'conn-prod', name: '生产机', env: 'prod' }))
+    const prodApp = await saveReleaseApplication(
+      appInput({ name: '生产应用', connectionId: 'conn-prod', env: 'prod', project: 'prod' })
+    )
+    await expect(
+      prepareReleaseBatch({
+        name: '跨环境',
+        items: [
+          { applicationId: testApp.id, imageTag: 'v2' },
+          { applicationId: prodApp.id, imageTag: 'v2' }
+        ],
+        batchMode: 'count',
+        batchCount: 1,
+        batchPercent: 100,
+        intervalMs: 0,
+        stopOnFailure: true
+      })
+    ).rejects.toThrow('同一环境')
+
+    await expect(
+      prepareReleaseBatch({
+        name: '重复',
+        items: [
+          { applicationId: testApp.id, imageTag: 'v2' },
+          { applicationId: testApp.id, imageTag: 'v2' }
+        ],
+        batchMode: 'count',
+        batchCount: 1,
+        batchPercent: 100,
+        intervalMs: 0,
+        stopOnFailure: true
+      })
+    ).rejects.toThrow('不能重复')
+
+    await upsertReleaseRecord(
+      record({ applicationId: testApp.id, status: 'running', finishedAt: null })
+    )
+    await expect(
+      prepareReleaseBatch({
+        name: '占用中',
+        items: [{ applicationId: testApp.id, imageTag: 'v2' }],
+        batchMode: 'count',
+        batchCount: 1,
+        batchPercent: 100,
+        intervalMs: 0,
+        stopOnFailure: true
+      })
+    ).rejects.toThrow('进行中的发布')
+  })
+
+  it('顺序执行全部成功并记录批次', async () => {
+    const apps = await Promise.all([
+      saveReleaseApplication(appInput({ name: '应用 A', project: 'a' })),
+      saveReleaseApplication(appInput({ name: '应用 B', project: 'b' }))
+    ])
+    const plan = await prepareReleaseBatch({
+      name: '成功计划',
+      items: apps.map((item) => ({ applicationId: item.id, imageTag: 'v2' })),
+      batchMode: 'count',
+      batchCount: 1,
+      batchPercent: 100,
+      intervalMs: 0,
+      stopOnFailure: true
+    })
+    const started = await executeReleaseBatch({ previewId: plan.previewId })
+    const final = await waitPlan(started.id)
+    expect(final.status).toBe('succeeded')
+    expect(final.items.every((item) => item.status === 'succeeded')).toBe(true)
+    expect(final.items.every((item) => item.releaseId)).toBe(true)
+
+    const records = await readReleaseRecords()
+    expect(records.every((item) => item.planId === final.id)).toBe(true)
+    expect(records.map((item) => item.planBatchIndex).sort()).toEqual([1, 1])
+  })
+
+  it('失败后停止后续批次，未开始项标记跳过', async () => {
+    const apps = await Promise.all([
+      saveReleaseApplication(appInput({ name: '应用 A', project: 'a' })),
+      saveReleaseApplication(appInput({ name: '应用 B', project: 'b' })),
+      saveReleaseApplication(appInput({ name: '应用 C', project: 'c' }))
+    ])
+    state.detailOverrides['deploy-2'] = { status: 'failed', healthStatus: 'failed' }
+    const plan = await prepareReleaseBatch({
+      name: '失败计划',
+      items: apps.map((item) => ({ applicationId: item.id, imageTag: 'v2' })),
+      batchMode: 'count',
+      batchCount: 3,
+      batchPercent: 100,
+      intervalMs: 0,
+      stopOnFailure: true
+    })
+    const started = await executeReleaseBatch({ previewId: plan.previewId })
+    const final = await waitPlan(started.id)
+    expect(final.status).toBe('failed')
+    expect(final.items.map((item) => item.status)).toEqual(['succeeded', 'failed', 'skipped'])
+  })
+
+  it('关闭失败停止后继续执行，计划最终标记失败', async () => {
+    const apps = await Promise.all([
+      saveReleaseApplication(appInput({ name: '应用 A', project: 'a' })),
+      saveReleaseApplication(appInput({ name: '应用 B', project: 'b' }))
+    ])
+    state.detailOverrides['deploy-2'] = { status: 'failed', healthStatus: 'failed' }
+    const plan = await prepareReleaseBatch({
+      name: '继续计划',
+      items: apps.map((item) => ({ applicationId: item.id, imageTag: 'v2' })),
+      batchMode: 'count',
+      batchCount: 2,
+      batchPercent: 100,
+      intervalMs: 0,
+      stopOnFailure: false
+    })
+    const started = await executeReleaseBatch({ previewId: plan.previewId })
+    const final = await waitPlan(started.id)
+    expect(final.status).toBe('failed')
+    expect(final.items.map((item) => item.status)).toEqual(['succeeded', 'failed'])
+  })
+
+  it('生产批量执行要求逐项输入连接名', async () => {
+    state.connections = [connection({ id: 'conn-prod', name: '生产机', env: 'prod' })]
+    const app = await saveReleaseApplication(
+      appInput({ name: '生产应用', connectionId: 'conn-prod', env: 'prod' })
+    )
+    const ticket = await createReleaseTicket({
+      applicationId: app.id,
+      imageTag: 'v2',
+      reason: '批量生产'
+    })
+    await approveReleaseTicket({ ticketId: ticket.id })
+    const plan = await prepareReleaseBatch({
+      name: '生产计划',
+      items: [{ applicationId: app.id, imageTag: 'v2', ticketId: ticket.id }],
+      batchMode: 'count',
+      batchCount: 1,
+      batchPercent: 100,
+      intervalMs: 0,
+      stopOnFailure: true
+    })
+    await expect(executeReleaseBatch({ previewId: plan.previewId })).rejects.toThrow(
+      '需输入连接名确认'
+    )
   })
 })

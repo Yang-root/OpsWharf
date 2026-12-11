@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type {
   ReleaseApplication,
+  ReleaseBatchRecord,
   ReleaseFreezeWindow,
   ReleaseRecord,
+  ReleaseTicket,
   ReleaseWebhookConfig
 } from '../../shared/api'
 
@@ -21,13 +23,18 @@ import {
   appendReleaseWebhookLog,
   defaultReleaseWebhookConfig,
   findLastSuccessfulRelease,
+  getReleaseBatchRecord,
   getReleaseRecord,
   readReleaseApplications,
+  readReleaseBatchRecords,
   readReleaseFreezeWindows,
   readReleaseRecords,
+  readReleaseTickets,
   readReleaseWebhookConfig,
   readReleaseWebhookLogs,
+  upsertReleaseBatchRecord,
   upsertReleaseRecord,
+  upsertReleaseTicket,
   writeReleaseApplications,
   writeReleaseFreezeWindows,
   writeReleaseRecords,
@@ -48,6 +55,10 @@ function application(id: string): ReleaseApplication {
     artifactEnvKey: 'IMAGE_TAG',
     autoRollback: false,
     webhookProd: false,
+    tagPatterns: [],
+    registry: null,
+    verifyImages: false,
+    hasRegistrySecret: false,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z'
   }
@@ -72,6 +83,10 @@ function record(
     healthStatus: 'passed',
     rollbackOf: null,
     promotionOf: null,
+    planId: null,
+    planBatchIndex: null,
+    ticketId: null,
+    imageDigests: [],
     trigger: 'ui',
     autoRollback: false,
     message: '发布成功',
@@ -171,6 +186,8 @@ describe('发布应用与发布记录仓储', () => {
       enabled: true,
       port: 3211,
       token: 'token-abc',
+      remoteEnabled: false,
+      hasHmacSecret: false,
       updatedAt: '2026-01-01T00:00:00.000Z'
     }
     await writeReleaseWebhookConfig(config)
@@ -183,6 +200,7 @@ describe('发布应用与发布记录仓储', () => {
         applicationName: '应用 app-1',
         env: 'test',
         imageTag: `v${index}`,
+        action: 'deploy',
         result: 'success',
         message: `第 ${index} 次`
       })
@@ -190,5 +208,100 @@ describe('发布应用与发布记录仓储', () => {
     const logs = await readReleaseWebhookLogs(200)
     expect(logs).toHaveLength(100)
     expect(logs[0].imageTag).toBe('v101')
+  })
+
+  it('工单与批量计划持久化、旧数据归一', async () => {
+    const ticket: ReleaseTicket = {
+      id: 'ticket-1',
+      applicationId: 'app-1',
+      applicationName: '订单服务',
+      env: 'prod',
+      connectionId: 'conn-prod',
+      imageTag: 'v2',
+      reason: '修复',
+      requester: '张三',
+      status: 'approved',
+      approver: '李四',
+      reviewNote: '',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      decidedAt: '2026-01-01T00:00:00.000Z',
+      expiresAt: '2026-01-02T00:00:00.000Z',
+      validHours: 24,
+      releaseId: null
+    }
+    await upsertReleaseTicket(ticket)
+    await upsertReleaseTicket({ ...ticket, id: 'ticket-2', status: 'pending' })
+    const tickets = await readReleaseTickets()
+    expect(tickets.map((item) => item.id)).toEqual(['ticket-2', 'ticket-1'])
+
+    const batch: ReleaseBatchRecord = {
+      id: 'plan-1',
+      name: '批量一',
+      env: 'test',
+      trigger: 'ui',
+      status: 'running',
+      stopOnFailure: true,
+      intervalMs: 0,
+      batches: [{ index: 1, itemIndexes: [0] }],
+      items: [
+        {
+          applicationId: 'app-1',
+          applicationName: '订单服务',
+          env: 'test',
+          connectionId: 'conn-1',
+          imageTag: 'v2',
+          batchIndex: 1,
+          releaseId: null,
+          status: 'pending',
+          message: ''
+        }
+      ],
+      message: '批量发布中',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: null
+    }
+    await upsertReleaseBatchRecord(batch)
+    batch.status = 'succeeded'
+    await upsertReleaseBatchRecord(batch)
+    const plans = await readReleaseBatchRecords()
+    expect(plans).toHaveLength(1)
+    expect(plans[0].status).toBe('succeeded')
+    expect((await getReleaseBatchRecord('plan-1')).name).toBe('批量一')
+    await expect(getReleaseBatchRecord('missing')).rejects.toThrow('不存在')
+
+    await writeReleaseApplications([
+      {
+        ...application('app-1'),
+        tagPatterns: undefined,
+        registry: undefined,
+        verifyImages: undefined,
+        hasRegistrySecret: undefined
+      } as unknown as ReleaseApplication
+    ])
+    const apps = await readReleaseApplications()
+    expect(apps[0]).toMatchObject({
+      tagPatterns: [],
+      registry: null,
+      verifyImages: false,
+      hasRegistrySecret: false
+    })
+
+    await writeReleaseRecords([
+      {
+        ...record('rel-old'),
+        planId: undefined,
+        planBatchIndex: undefined,
+        ticketId: undefined,
+        imageDigests: undefined
+      } as unknown as ReleaseRecord
+    ])
+    const records = await readReleaseRecords()
+    expect(records[0]).toMatchObject({
+      planId: null,
+      planBatchIndex: null,
+      ticketId: null,
+      imageDigests: []
+    })
   })
 })

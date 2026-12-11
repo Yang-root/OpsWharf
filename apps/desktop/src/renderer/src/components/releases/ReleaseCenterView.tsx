@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Copy,
   History,
+  Layers,
   Loader2,
   Pencil,
   Play,
@@ -11,7 +12,9 @@ import {
   Rocket,
   RotateCcw,
   Search,
+  ShieldCheck,
   Snowflake,
+  Ticket,
   Trash2,
   Webhook,
   XCircle
@@ -21,6 +24,9 @@ import type {
   DeployHealthType,
   Environment,
   ReleaseApplication,
+  ReleaseBatchInput,
+  ReleaseBatchPreview,
+  ReleaseBatchRecord,
   ReleaseFreezeWindow,
   ReleaseFreezeWindowInput,
   ReleasePreview,
@@ -28,6 +34,7 @@ import type {
   ReleasePromotionTarget,
   ReleaseRecord,
   ReleaseRollbackPreview,
+  ReleaseTicket,
   ReleaseWebhookConfig,
   ReleaseWebhookLogEntry
 } from '@shared/api'
@@ -61,6 +68,12 @@ interface Draft {
   healthIntervalSec: string
   autoRollback: boolean
   webhookProd: boolean
+  tagPatternsText: string
+  registryUrl: string
+  registryUsername: string
+  registryPassword: string
+  registryPull: boolean
+  verifyImages: boolean
 }
 
 interface FreezeDraft {
@@ -130,7 +143,13 @@ function toDraft(app: ReleaseApplication | null): Draft {
       healthWindowSec: '60',
       healthIntervalSec: '3',
       autoRollback: false,
-      webhookProd: false
+      webhookProd: false,
+      tagPatternsText: '',
+      registryUrl: '',
+      registryUsername: '',
+      registryPassword: '',
+      registryPull: false,
+      verifyImages: false
     }
   }
   return {
@@ -148,14 +167,36 @@ function toDraft(app: ReleaseApplication | null): Draft {
     healthWindowSec: String(Math.round(app.health.windowMs / 1000)),
     healthIntervalSec: String(Math.round(app.health.intervalMs / 1000)),
     autoRollback: app.autoRollback === true,
-    webhookProd: app.webhookProd === true
+    webhookProd: app.webhookProd === true,
+    tagPatternsText: app.tagPatterns.join(', '),
+    registryUrl: app.registry?.url ?? '',
+    registryUsername: app.registry?.username ?? '',
+    registryPassword: '',
+    registryPull: app.registry?.pull === true,
+    verifyImages: app.verifyImages === true
   }
+}
+
+function splitPatterns(text: string): string[] {
+  return text
+    .split(/[,，\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
 }
 
 function statusIcon(status: ReleaseRecord['status']) {
   if (status === 'succeeded') return <CheckCircle2 size={13} className="text-success" />
   if (status === 'failed') return <XCircle size={13} className="text-danger" />
   return <Loader2 size={13} className="animate-spin text-brand" />
+}
+
+const TICKET_STATUS_LABEL: Record<ReleaseTicket['status'], string> = {
+  pending: '待审批',
+  approved: '已通过',
+  rejected: '已驳回',
+  used: '已核销',
+  expired: '已过期',
+  cancelled: '已撤回'
 }
 
 function formatTime(value: string | null): string {
@@ -193,7 +234,32 @@ export function ReleaseCenterView() {
   const [webhookConfig, setWebhookConfig] = useState<ReleaseWebhookConfig | null>(null)
   const [webhookEnabled, setWebhookEnabled] = useState(false)
   const [webhookPort, setWebhookPort] = useState('3210')
+  const [webhookRemote, setWebhookRemote] = useState(false)
+  const [webhookHmacSecret, setWebhookHmacSecret] = useState('')
+  const [webhookClearHmac, setWebhookClearHmac] = useState(false)
   const [webhookLogs, setWebhookLogs] = useState<ReleaseWebhookLogEntry[]>([])
+  const [tickets, setTickets] = useState<ReleaseTicket[]>([])
+  const [showTickets, setShowTickets] = useState(false)
+  const [ticketApplicationId, setTicketApplicationId] = useState('')
+  const [ticketImageTag, setTicketImageTag] = useState('')
+  const [ticketReason, setTicketReason] = useState('')
+  const [ticketValidHours, setTicketValidHours] = useState('24')
+  const [ticketApprover, setTicketApprover] = useState('')
+  const [selectedTicketId, setSelectedTicketId] = useState('')
+  const [showBatch, setShowBatch] = useState(false)
+  const [batchName, setBatchName] = useState('')
+  const [batchEnv, setBatchEnv] = useState<Environment>('test')
+  const [batchSelected, setBatchSelected] = useState<Record<string, boolean>>({})
+  const [batchTags, setBatchTags] = useState<Record<string, string>>({})
+  const [batchTickets, setBatchTickets] = useState<Record<string, string>>({})
+  const [batchMode, setBatchMode] = useState<'count' | 'percent'>('count')
+  const [batchCount, setBatchCount] = useState('2')
+  const [batchPercent, setBatchPercent] = useState('50')
+  const [batchIntervalSec, setBatchIntervalSec] = useState('30')
+  const [batchStopOnFailure, setBatchStopOnFailure] = useState(true)
+  const [batchPreview, setBatchPreview] = useState<ReleaseBatchPreview | null>(null)
+  const [batchPlan, setBatchPlan] = useState<ReleaseBatchRecord | null>(null)
+  const [batchConfirmNames, setBatchConfirmNames] = useState<Record<string, string>>({})
 
   const selected = useMemo(
     () => apps.find((item) => item.id === selectedId) ?? null,
@@ -222,11 +288,42 @@ export function ReleaseCenterView() {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
+    void window.api.releases
+      .tickets()
+      .then((list) => {
+        if (!cancelled) setTickets(list)
+      })
+      .catch(() => {
+        if (!cancelled) setTickets([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, refreshTick])
+
+  const batchPlanRunning = batchPlan?.status === 'running'
+  useEffect(() => {
+    if (!batchPlan || !batchPlanRunning) return
+    const timer = window.setInterval(() => {
+      void window.api.releases
+        .batchDetail(batchPlan.id)
+        .then((record) => {
+          setBatchPlan(record)
+          if (record.status !== 'running') setRefreshTick((value) => value + 1)
+        })
+        .catch(() => {})
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [batchPlan?.id, batchPlanRunning])
+
+  useEffect(() => {
     setPreview(null)
     setRollback(null)
     setPromotion(null)
     setProdName('')
     setImageTag('')
+    setSelectedTicketId('')
   }, [selectedId])
 
   useEffect(() => {
@@ -315,6 +412,16 @@ export function ReleaseCenterView() {
         artifactEnvKey: draft.artifactEnvKey,
         autoRollback: draft.autoRollback,
         webhookProd: draft.env === 'prod' ? draft.webhookProd : false,
+        tagPatterns: splitPatterns(draft.tagPatternsText),
+        registry: draft.registryUrl.trim()
+          ? {
+              url: draft.registryUrl.trim(),
+              username: draft.registryUsername.trim(),
+              pull: draft.registryPull
+            }
+          : null,
+        ...(draft.registryPassword ? { registryPassword: draft.registryPassword } : {}),
+        verifyImages: draft.verifyImages,
         health:
           draft.healthType === 'http'
             ? {
@@ -357,8 +464,19 @@ export function ReleaseCenterView() {
 
   const prepare = async (): Promise<void> => {
     if (!selected) return
-    if (!imageTag.trim()) {
+    const tag = imageTag.trim()
+    if (!tag) {
       setError('请填写镜像 tag')
+      return
+    }
+    const candidates = tickets.filter(
+      (item) =>
+        item.applicationId === selected.id && item.status === 'approved' && item.imageTag === tag
+    )
+    const ticket =
+      candidates.find((item) => item.id === selectedTicketId) ?? candidates[0]
+    if (selected.env === 'prod' && !ticket) {
+      setError('生产发布需要先创建并批准与该应用、镜像 tag 匹配的审批工单')
       return
     }
     setBusy('preview')
@@ -367,7 +485,8 @@ export function ReleaseCenterView() {
     try {
       const result = await window.api.releases.prepare({
         applicationId: selected.id,
-        imageTag: imageTag.trim()
+        imageTag: tag,
+        ...(ticket ? { ticketId: ticket.id } : {})
       })
       setPreview(result)
       setRollback(null)
@@ -448,13 +567,24 @@ export function ReleaseCenterView() {
       setError('源应用还没有成功发布，无法晋升')
       return
     }
+    const ticket = tickets.find(
+      (item) =>
+        item.applicationId === target.application.id &&
+        item.status === 'approved' &&
+        item.imageTag === target.sourceRelease?.imageTag
+    )
+    if (target.application.env === 'prod' && !ticket) {
+      setError('晋升到生产需要先为同名生产应用创建并批准匹配镜像 tag 的审批工单')
+      return
+    }
     setBusy('promote')
     setError(null)
     setNotice(null)
     try {
       const result = await window.api.releases.preparePromotion({
         sourceReleaseId: target.sourceRelease.id,
-        targetApplicationId: target.application.id
+        targetApplicationId: target.application.id,
+        ...(ticket ? { ticketId: ticket.id } : {})
       })
       setPromotion(result)
       setPreview(null)
@@ -572,6 +702,9 @@ export function ReleaseCenterView() {
       setWebhookConfig(config)
       setWebhookEnabled(config.enabled)
       setWebhookPort(String(config.port))
+      setWebhookRemote(config.remoteEnabled)
+      setWebhookHmacSecret('')
+      setWebhookClearHmac(false)
       setWebhookLogs(await window.api.releases.webhookLogs(20))
     } catch (webhookError) {
       setError(toMessage(webhookError))
@@ -586,12 +719,22 @@ export function ReleaseCenterView() {
     try {
       const config = await window.api.releases.saveWebhookConfig({
         enabled: webhookEnabled,
-        port: Number(webhookPort)
+        port: Number(webhookPort),
+        remoteEnabled: webhookRemote,
+        ...(webhookHmacSecret ? { hmacSecret: webhookHmacSecret } : {}),
+        ...(webhookClearHmac ? { clearHmacSecret: true } : {})
       })
       setWebhookConfig(config)
       setWebhookEnabled(config.enabled)
       setWebhookPort(String(config.port))
-      setNotice(config.enabled ? `Webhook 已启用：127.0.0.1:${config.port}` : 'Webhook 已停用')
+      setWebhookRemote(config.remoteEnabled)
+      setWebhookHmacSecret('')
+      setWebhookClearHmac(false)
+      setNotice(
+        config.enabled
+          ? `Webhook 已启用：${config.remoteEnabled ? '0.0.0.0' : '127.0.0.1'}:${config.port}`
+          : 'Webhook 已停用'
+      )
     } catch (webhookError) {
       setError(toMessage(webhookError))
     } finally {
@@ -624,10 +767,233 @@ export function ReleaseCenterView() {
     }
   }
 
+  const refreshTickets = async (): Promise<void> => {
+    setTickets(await window.api.releases.tickets())
+  }
+
+  const openTickets = async (applicationId?: string): Promise<void> => {
+    setShowTickets(true)
+    setError(null)
+    setTicketApplicationId(applicationId ?? selected?.id ?? apps[0]?.id ?? '')
+    setTicketImageTag(imageTag)
+    setTicketReason('')
+    setTicketValidHours('24')
+    setTicketApprover('')
+    setBusy('tickets')
+    try {
+      await refreshTickets()
+    } catch (ticketError) {
+      setError(toMessage(ticketError))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const createTicket = async (): Promise<void> => {
+    setBusy('ticket-create')
+    setError(null)
+    try {
+      const hours = Number(ticketValidHours)
+      await window.api.releases.createTicket({
+        applicationId: ticketApplicationId,
+        imageTag: ticketImageTag.trim(),
+        reason: ticketReason,
+        ...(ticketApprover.trim() ? { requester: ticketApprover.trim() } : {}),
+        ...(Number.isFinite(hours) ? { validHours: hours } : {})
+      })
+      await refreshTickets()
+      setTicketReason('')
+      setNotice('工单已提交，待审批')
+    } catch (ticketError) {
+      setError(toMessage(ticketError))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const decideTicket = async (
+    ticket: ReleaseTicket,
+    action: 'approve' | 'reject'
+  ): Promise<void> => {
+    if (
+      !window.confirm(
+        action === 'approve'
+          ? `确认批准工单「${ticket.applicationName} · ${ticket.imageTag}」？`
+          : `确认驳回工单「${ticket.applicationName} · ${ticket.imageTag}」？`
+      )
+    ) {
+      return
+    }
+    setBusy(`ticket-${action}`)
+    setError(null)
+    try {
+      const input = {
+        ticketId: ticket.id,
+        ...(ticketApprover.trim() ? { approver: ticketApprover.trim() } : {})
+      }
+      if (action === 'approve') await window.api.releases.approveTicket(input)
+      else await window.api.releases.rejectTicket(input)
+      await refreshTickets()
+      setNotice(action === 'approve' ? '工单已批准' : '工单已驳回')
+    } catch (ticketError) {
+      setError(toMessage(ticketError))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const cancelTicket = async (ticket: ReleaseTicket): Promise<void> => {
+    if (!window.confirm(`确认撤回工单「${ticket.applicationName} · ${ticket.imageTag}」？`)) return
+    setBusy('ticket-cancel')
+    setError(null)
+    try {
+      await window.api.releases.cancelTicket(ticket.id)
+      await refreshTickets()
+      setNotice('工单已撤回')
+    } catch (ticketError) {
+      setError(toMessage(ticketError))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const openBatch = (): void => {
+    const env = selected?.env ?? 'test'
+    setShowBatch(true)
+    setError(null)
+    setNotice(null)
+    setBatchName(`${ENV_LABEL[env]}批量发布`)
+    setBatchEnv(env)
+    setBatchSelected(
+      selected ? { [selected.id]: true } : {}
+    )
+    setBatchTags(selected ? { [selected.id]: imageTag } : {})
+    setBatchTickets({})
+    setBatchMode('count')
+    setBatchCount('2')
+    setBatchPercent('50')
+    setBatchIntervalSec('30')
+    setBatchStopOnFailure(true)
+    setBatchPreview(null)
+    setBatchPlan(null)
+    setBatchConfirmNames({})
+  }
+
+  const toggleBatchApp = (app: ReleaseApplication): void => {
+    setBatchSelected((current) => {
+      const next = { ...current }
+      if (next[app.id]) delete next[app.id]
+      else next[app.id] = true
+      return next
+    })
+    setBatchPreview(null)
+  }
+
+  const prepareBatch = async (): Promise<void> => {
+    const chosen = apps.filter((item) => item.env === batchEnv && batchSelected[item.id])
+    if (chosen.length === 0) {
+      setError('请至少选择一个应用')
+      return
+    }
+    const items: ReleaseBatchInput['items'] = []
+    for (const app of chosen) {
+      const tag = (batchTags[app.id] ?? '').trim()
+      if (!tag) {
+        setError(`请填写「${app.name}」的镜像 tag`)
+        return
+      }
+      let ticketId = batchTickets[app.id] ?? ''
+      if (app.env === 'prod') {
+        const candidates = tickets.filter(
+          (item) =>
+            item.applicationId === app.id && item.status === 'approved' && item.imageTag === tag
+        )
+        const ticket =
+          candidates.find((item) => item.id === batchTickets[app.id]) ?? candidates[0]
+        if (!ticket) {
+          setError(`生产应用「${app.name}」需要先批准匹配镜像 tag 的审批工单`)
+          return
+        }
+        ticketId = ticket.id
+      }
+      items.push({
+        applicationId: app.id,
+        imageTag: tag,
+        ...(ticketId ? { ticketId } : {})
+      })
+    }
+    setBusy('batch-preview')
+    setError(null)
+    try {
+      const preview = await window.api.releases.prepareBatch({
+        name: batchName.trim() || `${ENV_LABEL[batchEnv]}批量发布`,
+        items,
+        batchMode,
+        batchCount: Number(batchCount),
+        batchPercent: Number(batchPercent),
+        intervalMs: Math.max(0, Number(batchIntervalSec)) * 1000,
+        stopOnFailure: batchStopOnFailure
+      })
+      setBatchPreview(preview)
+      setBatchConfirmNames({})
+    } catch (batchError) {
+      setError(toMessage(batchError))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const executeBatch = async (): Promise<void> => {
+    if (!batchPreview) return
+    for (const item of batchPreview.items) {
+      if (item.env !== 'prod') continue
+      if ((batchConfirmNames[item.applicationId] ?? '') !== item.connectionName) {
+        setError(`生产应用「${item.applicationName}」需输入连接名确认`)
+        return
+      }
+    }
+    setBusy('batch-execute')
+    setError(null)
+    try {
+      const record = await window.api.releases.executeBatch({
+        previewId: batchPreview.previewId,
+        ...(Object.keys(batchConfirmNames).length > 0
+          ? { confirmedNames: batchConfirmNames }
+          : {})
+      })
+      setBatchPreview(null)
+      setBatchPlan(record)
+      setNotice(`批量发布已启动：${record.items.length} 个应用，${record.batches.length} 个批次`)
+      setRefreshTick((value) => value + 1)
+    } catch (batchError) {
+      setError(toMessage(batchError))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const closeBatch = (): void => {
+    setShowBatch(false)
+    setBatchPreview(null)
+    setBatchPlan(null)
+    setBatchConfirmNames({})
+  }
+
   const activePreview: ReleasePreview | ReleaseRollbackPreview | ReleasePromotionPreview | null =
     promotion ?? rollback ?? preview
   const prodReady =
     activePreview?.env !== 'prod' || prodName === activePreview?.connectionName
+  const approvedTicketsForSelected = tickets.filter(
+    (item) =>
+      item.applicationId === selectedId &&
+      item.status === 'approved' &&
+      (!imageTag.trim() || item.imageTag === imageTag.trim())
+  )
+  const effectiveTicketId = approvedTicketsForSelected.some(
+    (item) => item.id === selectedTicketId
+  )
+    ? selectedTicketId
+    : (approvedTicketsForSelected[0]?.id ?? '')
   const draftConnections = draft
     ? connections.filter((item) => item.env === draft.env)
     : []
@@ -683,25 +1049,47 @@ export function ReleaseCenterView() {
           ))}
           {apps.length === 0 && <p className="p-3 text-[12px] text-muted">暂无发布应用</p>}
         </div>
-        <div className="flex gap-1 border-t border-line p-1.5">
-          <button
-            type="button"
-            onClick={() => void openFreeze()}
-            disabled={busy !== null}
-            className="btn btn-ghost h-7 flex-1 justify-center px-2 text-[11px]"
-          >
-            <Snowflake size={11} />
-            冻结窗口
-          </button>
-          <button
-            type="button"
-            onClick={() => void openWebhook()}
-            disabled={busy !== null}
-            className="btn btn-ghost h-7 flex-1 justify-center px-2 text-[11px]"
-          >
-            <Webhook size={11} />
-            CI/CD
-          </button>
+        <div className="flex flex-col gap-1 border-t border-line p-1.5">
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => void openTickets()}
+              disabled={busy !== null}
+              className="btn btn-ghost h-7 flex-1 justify-center px-2 text-[11px]"
+            >
+              <Ticket size={11} />
+              工单
+            </button>
+            <button
+              type="button"
+              onClick={openBatch}
+              disabled={busy !== null}
+              className="btn btn-ghost h-7 flex-1 justify-center px-2 text-[11px]"
+            >
+              <Layers size={11} />
+              批量发布
+            </button>
+          </div>
+          <div className="flex gap-1">
+            <button
+              type="button"
+              onClick={() => void openFreeze()}
+              disabled={busy !== null}
+              className="btn btn-ghost h-7 flex-1 justify-center px-2 text-[11px]"
+            >
+              <Snowflake size={11} />
+              冻结窗口
+            </button>
+            <button
+              type="button"
+              onClick={() => void openWebhook()}
+              disabled={busy !== null}
+              className="btn btn-ghost h-7 flex-1 justify-center px-2 text-[11px]"
+            >
+              <Webhook size={11} />
+              CI/CD
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -919,6 +1307,87 @@ export function ReleaseCenterView() {
                     <span>允许 CI/CD Webhook 触发生产发布</span>
                   </label>
                 )}
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={draft.verifyImages}
+                    onChange={(event) =>
+                      setDraft((current) =>
+                        current ? { ...current, verifyImages: event.target.checked } : current
+                      )
+                    }
+                    aria-label="发布前校验镜像"
+                  />
+                  <span>发布前校验镜像存在与 digest，执行前再次比对</span>
+                </label>
+              </div>
+              <span className="self-start pt-1 text-muted">制品策略</span>
+              <div className="flex flex-col gap-1.5 text-[12px]">
+                <input
+                  value={draft.tagPatternsText}
+                  onChange={(event) =>
+                    setDraft((current) =>
+                      current ? { ...current, tagPatternsText: event.target.value } : current
+                    )
+                  }
+                  placeholder="tag 白名单 glob，逗号分隔，如 v*、release-?；留空不限制"
+                  className="h-7 rounded border border-line bg-panel px-2"
+                  aria-label="镜像 tag 白名单"
+                />
+                <div className="grid grid-cols-[120px_1fr_1fr] items-center gap-1.5">
+                  <input
+                    value={draft.registryUrl}
+                    onChange={(event) =>
+                      setDraft((current) =>
+                        current ? { ...current, registryUrl: event.target.value } : current
+                      )
+                    }
+                    placeholder="仓库地址（可选）"
+                    className="h-7 rounded border border-line bg-panel px-2"
+                    aria-label="镜像仓库地址"
+                  />
+                  <input
+                    value={draft.registryUsername}
+                    onChange={(event) =>
+                      setDraft((current) =>
+                        current ? { ...current, registryUsername: event.target.value } : current
+                      )
+                    }
+                    placeholder="仓库用户名"
+                    className="h-7 rounded border border-line bg-panel px-2"
+                    aria-label="镜像仓库用户名"
+                  />
+                  <input
+                    type="password"
+                    value={draft.registryPassword}
+                    onChange={(event) =>
+                      setDraft((current) =>
+                        current ? { ...current, registryPassword: event.target.value } : current
+                      )
+                    }
+                    placeholder={
+                      draft.id ? '仓库密码（留空保持已保存）' : '仓库密码（仅写入）'
+                    }
+                    className="h-7 rounded border border-line bg-panel px-2"
+                    aria-label="镜像仓库密码"
+                  />
+                </div>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={draft.registryPull}
+                    onChange={(event) =>
+                      setDraft((current) =>
+                        current ? { ...current, registryPull: event.target.checked } : current
+                      )
+                    }
+                    aria-label="发布前自动拉取镜像"
+                  />
+                  <span className="text-muted">
+                    开启制品校验时，缺失镜像先从仓库登录并拉取
+                    {draft.id && selected?.hasRegistrySecret ? '（已保存密码）' : ''}
+                  </span>
+                </label>
               </div>
             </div>
 
@@ -959,6 +1428,13 @@ export function ReleaseCenterView() {
                       : 'Compose 服务状态'}
                     {selected.autoRollback ? ' · 失败自动回滚' : ''}
                     {selected.webhookProd ? ' · Webhook 生产已授权' : ''}
+                    {selected.tagPatterns.length > 0
+                      ? ` · tag 白名单 ${selected.tagPatterns.join('、')}`
+                      : ''}
+                    {selected.registry
+                      ? ` · 仓库 ${selected.registry.url}${selected.registry.pull ? '（自动拉取）' : ''}`
+                      : ''}
+                    {selected.verifyImages ? ' · 发布前校验镜像 digest' : ''}
                   </p>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -1020,6 +1496,32 @@ export function ReleaseCenterView() {
                   className="h-7 w-56 rounded border border-line bg-panel px-2"
                   aria-label="镜像 tag"
                 />
+                {selected.env === 'prod' && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={effectiveTicketId}
+                      onChange={(event) => setSelectedTicketId(event.target.value)}
+                      className="h-7 max-w-[240px] rounded border border-line bg-panel px-2"
+                      aria-label="审批工单"
+                    >
+                      <option value="">选择已通过工单</option>
+                      {approvedTicketsForSelected.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.imageTag} · {item.approver || '本机用户'} ·{' '}
+                          {item.expiresAt ? new Date(item.expiresAt).toLocaleString() : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void openTickets(selected.id)}
+                      className="btn btn-ghost h-7 px-2 text-[11px]"
+                    >
+                      <Ticket size={11} />
+                      申请工单
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => void prepare()}
@@ -1084,7 +1586,36 @@ export function ReleaseCenterView() {
                     <span>{activePreview.ports.join(', ') || '-'}</span>
                     <span className="text-muted">变量键</span>
                     <span className="break-all">{activePreview.envKeys.join(', ') || '-'}</span>
+                    {activePreview.ticketId && (
+                      <>
+                        <span className="text-muted">审批工单</span>
+                        <span className="font-mono text-[11px]">
+                          {activePreview.ticketId.slice(0, 8)}
+                        </span>
+                      </>
+                    )}
                   </div>
+                  {activePreview.artifactChecks.length > 0 && (
+                    <div className="mt-2 space-y-0.5 text-[11px]">
+                      {activePreview.artifactChecks.map((item) => (
+                        <div key={item.image} className="flex items-center gap-2">
+                          <ShieldCheck
+                            size={11}
+                            className={
+                              item.status === 'missing' ? 'text-danger' : 'text-success'
+                            }
+                          />
+                          <span className="break-all">{item.image}</span>
+                          <span className="text-muted">{item.detail}</span>
+                          {item.digest && (
+                            <span className="font-mono text-muted">
+                              {item.digest.slice(0, 19)}…
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {activePreview.warnings.length > 0 && (
                     <ul className="mt-2 space-y-0.5 text-[11px] text-warn">
                       {activePreview.warnings.map((warning) => (
@@ -1198,6 +1729,26 @@ export function ReleaseCenterView() {
                       {item.trigger === 'agent' && (
                         <span className="rounded bg-canvas px-1 text-[11px] text-muted">
                           Agent
+                        </span>
+                      )}
+                      {item.planId && (
+                        <span className="rounded bg-brand-soft px-1 text-[11px] text-brand">
+                          批次 {item.planBatchIndex ?? '-'}
+                        </span>
+                      )}
+                      {item.ticketId && (
+                        <span className="rounded bg-canvas px-1 text-[11px] text-muted">
+                          工单
+                        </span>
+                      )}
+                      {item.imageDigests.length > 0 && (
+                        <span
+                          className="rounded bg-success/10 px-1 text-[11px] text-success"
+                          title={item.imageDigests
+                            .map((digest) => `${digest.image} ${digest.digest}`)
+                            .join('\n')}
+                        >
+                          digest
                         </span>
                       )}
                       <span className="ml-auto shrink-0 text-[11px] text-muted">
@@ -1419,9 +1970,12 @@ export function ReleaseCenterView() {
               </button>
             </div>
             <p className="mt-1 text-[11px] text-muted">
-              仅监听 127.0.0.1，`POST /api/release/webhook`，请求头 `x-release-token`；body 为{' '}
-              {'{ "applicationId": "...", "imageTag": "..." }'} 或 {'{ "name": "...", "env": "...", "imageTag": "..." }'}。
-              默认只允许非生产应用；生产应用需在应用编辑中开启「允许 Webhook 生产发布」，且仍受冻结窗口约束。
+              默认仅监听 127.0.0.1；开启远程访问后监听 0.0.0.0，且必须配置 HMAC 密钥。请求头{' '}
+              `x-release-token`；配置 HMAC 后还需 `x-release-signature: sha256=...` 与
+              `x-release-timestamp`（±5 分钟）。`POST /api/release/webhook` body 为{' '}
+              {'{ "applicationId": "...", "imageTag": "...", "action": "deploy|rollback", "ticketId": "..." }'}；
+              `GET /api/release/status?releaseId=...` 查询结果。生产应用需开启「允许 Webhook
+              生产发布」，部署还需已通过工单，并仍受冻结窗口约束。
             </p>
 
             <div className="mt-3 grid grid-cols-[80px_1fr] items-center gap-x-3 gap-y-2 text-[12px]">
@@ -1433,7 +1987,9 @@ export function ReleaseCenterView() {
                   onChange={(event) => setWebhookEnabled(event.target.checked)}
                   aria-label="启用 Webhook"
                 />
-                <span className="text-muted">本地回环监听</span>
+                <span className="text-muted">
+                  {webhookRemote ? '监听 0.0.0.0（远程）' : '监听 127.0.0.1（本机）'}
+                </span>
               </label>
               <span className="text-muted">端口</span>
               <input
@@ -1442,6 +1998,50 @@ export function ReleaseCenterView() {
                 className="h-7 w-28 rounded border border-line bg-panel px-2"
                 aria-label="Webhook 端口"
               />
+              <span className="text-muted">远程访问</span>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={webhookRemote}
+                  onChange={(event) => setWebhookRemote(event.target.checked)}
+                  aria-label="允许远程访问"
+                />
+                <span className="text-warn">
+                  监听 0.0.0.0，必须配置 HMAC 密钥；请确认网络边界与防火墙
+                </span>
+              </label>
+              <span className="text-muted">HMAC 密钥</span>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <input
+                  type="password"
+                  value={webhookHmacSecret}
+                  onChange={(event) => {
+                    setWebhookHmacSecret(event.target.value)
+                    setWebhookClearHmac(false)
+                  }}
+                  placeholder={
+                    webhookConfig?.hasHmacSecret
+                      ? '已配置，留空保持；输入新值可轮换'
+                      : '至少 16 个字符'
+                  }
+                  className="h-7 min-w-0 flex-1 rounded border border-line bg-panel px-2"
+                  aria-label="HMAC 密钥"
+                />
+                {webhookConfig?.hasHmacSecret && (
+                  <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted">
+                    <input
+                      type="checkbox"
+                      checked={webhookClearHmac}
+                      onChange={(event) => {
+                        setWebhookClearHmac(event.target.checked)
+                        if (event.target.checked) setWebhookHmacSecret('')
+                      }}
+                      aria-label="清除 HMAC 密钥"
+                    />
+                    清除
+                  </label>
+                )}
+              </div>
               <span className="text-muted">令牌</span>
               <div className="flex min-w-0 items-center gap-1.5">
                 <input
@@ -1503,6 +2103,9 @@ export function ReleaseCenterView() {
                       <span className="w-32 shrink-0 truncate">
                         {item.applicationName}（{ENV_LABEL[item.env]}）
                       </span>
+                      <span className="w-12 shrink-0 text-muted">
+                        {item.action === 'rollback' ? '回滚' : '发布'}
+                      </span>
                       <span className="w-20 shrink-0 truncate">{item.imageTag}</span>
                       <span
                         className={`w-12 shrink-0 ${
@@ -1525,6 +2128,513 @@ export function ReleaseCenterView() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {showTickets && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
+          <div className="max-h-[85vh] w-[780px] overflow-auto rounded-lg border border-line bg-panel p-4 shadow-xl">
+            <div className="flex items-center gap-2">
+              <Ticket size={14} className="text-brand" />
+              <h2 className="text-[13px] font-semibold text-ink">发布审批工单</h2>
+              <button
+                type="button"
+                onClick={() => setShowTickets(false)}
+                className="btn btn-ghost ml-auto h-7 px-2 text-[12px]"
+              >
+                关闭
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-muted">
+              生产环境发布、晋升与 Webhook 部署必须关联已通过且未过期的工单；工单按应用与镜像
+              tag 绑定，批准后默认 24 小时有效。回滚不消耗工单。
+            </p>
+
+            <div className="mt-3 grid grid-cols-[90px_1fr_90px_1fr] items-center gap-x-3 gap-y-2 rounded border border-line bg-canvas p-3 text-[12px]">
+              <span className="text-muted">应用</span>
+              <select
+                value={ticketApplicationId}
+                onChange={(event) => setTicketApplicationId(event.target.value)}
+                className="h-7 rounded border border-line bg-panel px-2"
+                aria-label="工单应用"
+              >
+                <option value="">请选择</option>
+                {apps.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}（{ENV_LABEL[item.env]}）
+                  </option>
+                ))}
+              </select>
+              <span className="text-muted">镜像 tag</span>
+              <input
+                value={ticketImageTag}
+                onChange={(event) => setTicketImageTag(event.target.value)}
+                placeholder="必须与发布 tag 一致"
+                className="h-7 rounded border border-line bg-panel px-2"
+                aria-label="工单镜像 tag"
+              />
+              <span className="text-muted">原因</span>
+              <input
+                value={ticketReason}
+                onChange={(event) => setTicketReason(event.target.value)}
+                placeholder="如 修复订单超时缺陷"
+                className="h-7 rounded border border-line bg-panel px-2"
+                aria-label="工单原因"
+              />
+              <span className="text-muted">有效期（小时）</span>
+              <input
+                value={ticketValidHours}
+                onChange={(event) => setTicketValidHours(event.target.value)}
+                className="h-7 w-24 rounded border border-line bg-panel px-2"
+                aria-label="工单有效期"
+              />
+              <span />
+              <button
+                type="button"
+                onClick={() => void createTicket()}
+                disabled={busy !== null}
+                className="btn btn-primary h-7 w-28 px-3 text-[12px]"
+              >
+                {busy === 'ticket-create' ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : (
+                  <Plus size={12} />
+                )}
+                提交工单
+              </button>
+              <span className="text-muted">审批人</span>
+              <input
+                value={ticketApprover}
+                onChange={(event) => setTicketApprover(event.target.value)}
+                placeholder="本机用户（用于批准/驳回留痕）"
+                className="h-7 rounded border border-line bg-panel px-2"
+                aria-label="工单审批人"
+              />
+            </div>
+
+            <div className="mt-3">
+              <div className="mb-1 flex items-center gap-2 text-[12px] font-medium text-ink">
+                工单列表
+                <span className="text-[11px] font-normal text-muted">{tickets.length}</span>
+                <button
+                  type="button"
+                  onClick={() => void refreshTickets()}
+                  disabled={busy !== null}
+                  className="btn btn-ghost ml-auto h-6 px-2 text-[11px]"
+                >
+                  <RefreshCw size={11} />
+                  刷新
+                </button>
+              </div>
+              {tickets.length === 0 ? (
+                <p className="text-[12px] text-muted">暂无工单</p>
+              ) : (
+                <div className="space-y-1">
+                  {tickets.map((ticket) => (
+                    <div
+                      key={ticket.id}
+                      className="flex items-center gap-2 rounded border border-line px-2 py-1.5 text-[11px]"
+                    >
+                      <span
+                        className={`w-14 shrink-0 ${
+                          ticket.status === 'approved'
+                            ? 'text-success'
+                            : ticket.status === 'pending'
+                              ? 'text-warn'
+                              : ticket.status === 'used'
+                                ? 'text-brand'
+                                : 'text-muted'
+                        }`}
+                      >
+                        {TICKET_STATUS_LABEL[ticket.status]}
+                      </span>
+                      <span className="w-28 shrink-0 truncate">{ticket.applicationName}</span>
+                      <span className="w-24 shrink-0 truncate font-mono">{ticket.imageTag}</span>
+                      <span className="min-w-0 flex-1 truncate text-muted">
+                        {ticket.reason || '无原因'}
+                        {ticket.approver ? ` · ${ticket.approver}` : ''}
+                      </span>
+                      <span className="w-28 shrink-0 text-muted">
+                        {ticket.expiresAt
+                          ? new Date(ticket.expiresAt).toLocaleString()
+                          : formatTime(ticket.createdAt)}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {ticket.status === 'pending' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void decideTicket(ticket, 'approve')}
+                              disabled={busy !== null}
+                              className="btn btn-ghost h-6 px-1.5 text-[11px] text-success"
+                            >
+                              批准
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void decideTicket(ticket, 'reject')}
+                              disabled={busy !== null}
+                              className="btn btn-ghost h-6 px-1.5 text-[11px] text-danger"
+                            >
+                              驳回
+                            </button>
+                          </>
+                        )}
+                        {(ticket.status === 'pending' || ticket.status === 'approved') && (
+                          <button
+                            type="button"
+                            onClick={() => void cancelTicket(ticket)}
+                            disabled={busy !== null}
+                            className="btn btn-ghost h-6 px-1.5 text-[11px]"
+                          >
+                            撤回
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showBatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
+          <div className="max-h-[85vh] w-[860px] overflow-auto rounded-lg border border-line bg-panel p-4 shadow-xl">
+            <div className="flex items-center gap-2">
+              <Layers size={14} className="text-brand" />
+              <h2 className="text-[13px] font-semibold text-ink">批量/灰度发布</h2>
+              <button
+                type="button"
+                onClick={closeBatch}
+                className="btn btn-ghost ml-auto h-7 px-2 text-[12px]"
+              >
+                关闭
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-muted">
+              只允许同一环境的应用；按批次顺序逐个发布，失败时默认停止后续批次。每项仍复用单应用
+              预检、冻结窗口、工单、生产连接名确认与自动回滚。
+            </p>
+
+            {!batchPlan && (
+              <>
+                <div className="mt-3 grid grid-cols-[100px_1fr] items-start gap-x-3 gap-y-2 text-[12px]">
+                  <span className="pt-1 text-muted">计划名称</span>
+                  <input
+                    value={batchName}
+                    onChange={(event) => setBatchName(event.target.value)}
+                    className="h-7 w-64 rounded border border-line bg-panel px-2"
+                    aria-label="批量计划名称"
+                  />
+                  <span className="pt-1 text-muted">环境</span>
+                  <select
+                    value={batchEnv}
+                    onChange={(event) => {
+                      setBatchEnv(event.target.value as Environment)
+                      setBatchSelected({})
+                      setBatchPreview(null)
+                    }}
+                    className="h-7 w-32 rounded border border-line bg-panel px-2"
+                    aria-label="批量环境"
+                  >
+                    {ENV_ORDER.map((env) => (
+                      <option key={env} value={env}>
+                        {ENV_LABEL[env]}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="pt-1 text-muted">应用</span>
+                  <div className="max-h-44 space-y-1 overflow-auto rounded border border-line bg-canvas p-2">
+                    {apps.filter((item) => item.env === batchEnv).length === 0 && (
+                      <p className="text-[11px] text-muted">该环境暂无发布应用</p>
+                    )}
+                    {apps
+                      .filter((item) => item.env === batchEnv)
+                      .map((item) => (
+                        <div key={item.id} className="flex items-center gap-2">
+                          <label className="flex w-40 shrink-0 items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={batchSelected[item.id] === true}
+                              onChange={() => toggleBatchApp(item)}
+                              aria-label={`选择应用 ${item.name}`}
+                            />
+                            <span className="truncate">{item.name}</span>
+                          </label>
+                          <input
+                            value={batchTags[item.id] ?? ''}
+                            onChange={(event) =>
+                              setBatchTags((current) => ({
+                                ...current,
+                                [item.id]: event.target.value
+                              }))
+                            }
+                            placeholder="镜像 tag"
+                            className="h-6 w-36 rounded border border-line bg-panel px-2 text-[11px]"
+                            aria-label={`${item.name} 镜像 tag`}
+                          />
+                          {batchEnv === 'prod' && batchSelected[item.id] && (
+                            <select
+                              value={batchTickets[item.id] ?? ''}
+                              onChange={(event) =>
+                                setBatchTickets((current) => ({
+                                  ...current,
+                                  [item.id]: event.target.value
+                                }))
+                              }
+                              className="h-6 min-w-0 flex-1 rounded border border-line bg-panel px-2 text-[11px]"
+                              aria-label={`${item.name} 审批工单`}
+                            >
+                              <option value="">选择已通过工单</option>
+                              {tickets
+                                .filter(
+                                  (ticket) =>
+                                    ticket.applicationId === item.id &&
+                                    ticket.status === 'approved'
+                                )
+                                .map((ticket) => (
+                                  <option key={ticket.id} value={ticket.id}>
+                                    {ticket.imageTag}
+                                  </option>
+                                ))}
+                            </select>
+                          )}
+                          {item.verifyImages && (
+                            <ShieldCheck size={11} className="shrink-0 text-success" />
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                  <span className="pt-1 text-muted">分批方式</span>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={batchMode}
+                      onChange={(event) =>
+                        setBatchMode(event.target.value === 'percent' ? 'percent' : 'count')
+                      }
+                      className="h-7 w-24 rounded border border-line bg-panel px-2"
+                      aria-label="分批方式"
+                    >
+                      <option value="count">按批次</option>
+                      <option value="percent">按百分比</option>
+                    </select>
+                    {batchMode === 'count' ? (
+                      <>
+                        <span className="text-muted">批次数</span>
+                        <input
+                          value={batchCount}
+                          onChange={(event) => setBatchCount(event.target.value)}
+                          className="h-7 w-16 rounded border border-line bg-panel px-2"
+                          aria-label="批次数"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-muted">每批占比</span>
+                        <input
+                          value={batchPercent}
+                          onChange={(event) => setBatchPercent(event.target.value)}
+                          className="h-7 w-16 rounded border border-line bg-panel px-2"
+                          aria-label="批次百分比"
+                        />
+                        <span className="text-muted">%</span>
+                      </>
+                    )}
+                    <span className="ml-2 text-muted">批次间隔</span>
+                    <input
+                      value={batchIntervalSec}
+                      onChange={(event) => setBatchIntervalSec(event.target.value)}
+                      className="h-7 w-20 rounded border border-line bg-panel px-2"
+                      aria-label="批次间隔秒"
+                    />
+                    <span className="text-muted">秒</span>
+                  </div>
+                  <span className="pt-1 text-muted">失败策略</span>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={batchStopOnFailure}
+                      onChange={(event) => setBatchStopOnFailure(event.target.checked)}
+                      aria-label="失败停止后续批次"
+                    />
+                    <span>失败后停止后续批次（关闭则继续执行，最终标记失败）</span>
+                  </label>
+                </div>
+
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void prepareBatch()}
+                    disabled={busy !== null}
+                    className="btn btn-primary h-7 px-3 text-[12px]"
+                  >
+                    {busy === 'batch-preview' ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Search size={12} />
+                    )}
+                    预检计划
+                  </button>
+                  <span className="text-[11px] text-muted">
+                    预检结果 60 秒内有效；执行时每项重新预检。
+                  </span>
+                </div>
+              </>
+            )}
+
+            {batchPreview && (
+              <div className="mt-3 rounded border border-brand/30 bg-brand-soft/40 p-3">
+                <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                  <Layers size={13} className="text-brand" />
+                  批量预览 · {batchPreview.name}
+                  <span className="text-[11px] font-normal text-muted">
+                    {ENV_LABEL[batchPreview.env]} · {batchPreview.items.length} 个应用 ·{' '}
+                    {batchPreview.batches.length} 个批次
+                  </span>
+                  <span className="ml-auto text-[11px] font-normal text-muted">
+                    {new Date(batchPreview.expiresAt).toLocaleTimeString()} 过期
+                  </span>
+                </div>
+                <div className="mt-2 space-y-1.5">
+                  {batchPreview.batches.map((group) => (
+                    <div key={group.index} className="rounded border border-line bg-panel px-2 py-1.5">
+                      <div className="text-[11px] font-medium text-muted">批次 {group.index}</div>
+                      <div className="mt-1 space-y-1">
+                        {group.itemIndexes.map((index) => {
+                          const item = batchPreview.items[index]
+                          if (!item) return null
+                          return (
+                            <div key={item.applicationId} className="flex items-center gap-2 text-[12px]">
+                              <span className="w-32 shrink-0 truncate">{item.applicationName}</span>
+                              <span className="w-28 shrink-0 truncate font-mono">
+                                {item.imageTag}
+                              </span>
+                              <span className="text-muted">
+                                {item.connectionName} · {item.project}
+                              </span>
+                              {item.ticketId && (
+                                <span className="rounded bg-canvas px-1 text-[11px] text-muted">
+                                  工单 {item.ticketId.slice(0, 8)}
+                                </span>
+                              )}
+                              {item.env === 'prod' && (
+                                <input
+                                  value={batchConfirmNames[item.applicationId] ?? ''}
+                                  onChange={(event) =>
+                                    setBatchConfirmNames((current) => ({
+                                      ...current,
+                                      [item.applicationId]: event.target.value
+                                    }))
+                                  }
+                                  placeholder={`输入连接名 ${item.connectionName}`}
+                                  className="ml-auto h-6 w-48 rounded border border-line bg-panel px-2 text-[11px]"
+                                  aria-label={`${item.applicationName} 生产连接名确认`}
+                                />
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void executeBatch()}
+                    disabled={busy !== null}
+                    className="btn btn-primary h-7 px-3 text-[12px]"
+                  >
+                    {busy === 'batch-execute' ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Play size={12} />
+                    )}
+                    确认执行
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchPreview(null)}
+                    className="btn btn-ghost h-7 px-2 text-[12px]"
+                  >
+                    取消预览
+                  </button>
+                  <span className="text-[11px] text-muted">
+                    批次间隔 {Math.round(batchPreview.intervalMs / 1000)} 秒
+                    {batchPreview.stopOnFailure ? ' · 失败停止后续批次' : ' · 失败继续'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {batchPlan && (
+              <div className="mt-3 rounded border border-line bg-canvas p-3">
+                <div className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                  {batchPlan.status === 'succeeded' ? (
+                    <CheckCircle2 size={13} className="text-success" />
+                  ) : batchPlan.status === 'failed' ? (
+                    <XCircle size={13} className="text-danger" />
+                  ) : (
+                    <Loader2 size={13} className="animate-spin text-brand" />
+                  )}
+                  计划执行 · {batchPlan.name}
+                  <span className="text-[11px] font-normal text-muted">{batchPlan.message}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void window.api.releases
+                        .batchDetail(batchPlan.id)
+                        .then(setBatchPlan)
+                        .catch((planError) => setError(toMessage(planError)))
+                    }
+                    className="btn btn-ghost ml-auto h-6 px-2 text-[11px]"
+                  >
+                    <RefreshCw size={11} />
+                    刷新
+                  </button>
+                </div>
+                <div className="mt-2 space-y-1">
+                  {batchPlan.items.map((item) => (
+                    <div key={item.applicationId} className="flex items-center gap-2 text-[11px]">
+                      <span className="w-12 shrink-0 text-muted">批次 {item.batchIndex}</span>
+                      <span className="w-32 shrink-0 truncate">{item.applicationName}</span>
+                      <span className="w-24 shrink-0 truncate font-mono">{item.imageTag}</span>
+                      <span
+                        className={`w-14 shrink-0 ${
+                          item.status === 'succeeded'
+                            ? 'text-success'
+                            : item.status === 'failed'
+                              ? 'text-danger'
+                              : 'text-muted'
+                        }`}
+                      >
+                        {item.status === 'succeeded'
+                          ? '成功'
+                          : item.status === 'failed'
+                            ? '失败'
+                            : item.status === 'running'
+                              ? '发布中'
+                              : item.status === 'skipped'
+                                ? '已跳过'
+                                : '等待'}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-muted">
+                        {item.message || '-'}
+                      </span>
+                      {item.releaseId && (
+                        <span className="shrink-0 font-mono text-muted">
+                          {item.releaseId.slice(0, 8)}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

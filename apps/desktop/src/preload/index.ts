@@ -57,10 +57,14 @@ import type {
   RedisScanInput,
   RedisWriteInput,
   ReleaseApplicationInput,
+  ReleaseBatchExecuteInput,
+  ReleaseBatchInput,
   ReleaseExecuteInput,
   ReleaseFreezeWindowInput,
   ReleasePreviewInput,
   ReleasePromotionInput,
+  ReleaseTicketDecisionInput,
+  ReleaseTicketInput,
   ReleaseWebhookConfigInput,
   RunbookInput,
   RunbookRunInput,
@@ -304,6 +308,18 @@ const api: DesktopApi = {
       invoke('releases:promotionTargets', applicationId),
     preparePromotion: (input: ReleasePromotionInput) =>
       invoke('releases:preparePromotion', input),
+    prepareBatch: (input: ReleaseBatchInput) => invoke('releases:prepareBatch', input),
+    executeBatch: (input: ReleaseBatchExecuteInput) =>
+      invoke('releases:executeBatch', input),
+    batchList: (limit?: number) => invoke('releases:batchList', limit),
+    batchDetail: (planId: string) => invoke('releases:batchDetail', planId),
+    tickets: (applicationId?: string) => invoke('releases:tickets', applicationId),
+    createTicket: (input: ReleaseTicketInput) => invoke('releases:createTicket', input),
+    approveTicket: (input: ReleaseTicketDecisionInput) =>
+      invoke('releases:approveTicket', input),
+    rejectTicket: (input: ReleaseTicketDecisionInput) =>
+      invoke('releases:rejectTicket', input),
+    cancelTicket: (ticketId: string) => invoke('releases:cancelTicket', ticketId),
     freezeWindows: () => invoke('releases:freezeWindows'),
     saveFreezeWindow: (input: ReleaseFreezeWindowInput) =>
       invoke('releases:saveFreezeWindow', input),

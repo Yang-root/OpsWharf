@@ -2,8 +2,10 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import type {
   ReleaseApplication,
+  ReleaseBatchRecord,
   ReleaseFreezeWindow,
   ReleaseRecord,
+  ReleaseTicket,
   ReleaseWebhookConfig,
   ReleaseWebhookLogEntry
 } from '../../shared/api'
@@ -29,13 +31,35 @@ function webhookLogsPath(): string {
   return join(app.getPath('userData'), 'release-webhook-logs.json')
 }
 
+function ticketsPath(): string {
+  return join(app.getPath('userData'), 'release-tickets.json')
+}
+
+function plansPath(): string {
+  return join(app.getPath('userData'), 'release-plans.json')
+}
+
 export async function readReleaseApplications(): Promise<ReleaseApplication[]> {
   const value = await readJsonFile<unknown>(appsPath(), [])
   return Array.isArray(value)
     ? value.filter(isApplication).map((item) => ({
         ...item,
         autoRollback: item.autoRollback === true,
-        webhookProd: item.webhookProd === true
+        webhookProd: item.webhookProd === true,
+        tagPatterns: Array.isArray(item.tagPatterns)
+          ? item.tagPatterns.filter((pattern): pattern is string => typeof pattern === 'string')
+          : [],
+        registry:
+          item.registry && typeof item.registry === 'object'
+            ? {
+                url: typeof item.registry.url === 'string' ? item.registry.url : '',
+                username:
+                  typeof item.registry.username === 'string' ? item.registry.username : '',
+                pull: item.registry.pull === true
+              }
+            : null,
+        verifyImages: item.verifyImages === true,
+        hasRegistrySecret: item.hasRegistrySecret === true
       }))
     : []
 }
@@ -95,7 +119,7 @@ export async function writeReleaseFreezeWindows(
 }
 
 export function defaultReleaseWebhookConfig(): ReleaseWebhookConfig {
-  return { enabled: false, port: 3210, token: '', updatedAt: '' }
+  return { enabled: false, port: 3210, token: '', remoteEnabled: false, hasHmacSecret: false, updatedAt: '' }
 }
 
 export async function readReleaseWebhookConfig(): Promise<ReleaseWebhookConfig> {
@@ -106,6 +130,9 @@ export async function readReleaseWebhookConfig(): Promise<ReleaseWebhookConfig> 
     enabled: item.enabled === true,
     port: typeof item.port === 'number' ? item.port : 3210,
     token: typeof item.token === 'string' ? item.token : '',
+    remoteEnabled: item.remoteEnabled === true,
+    // 密钥存 secret.store，配置文件只记录是否曾配置；实际值由 Webhook 服务补齐
+    hasHmacSecret: item.hasHmacSecret === true,
     updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : ''
   }
 }
@@ -149,9 +176,77 @@ function normalizeRecord(record: ReleaseRecord): ReleaseRecord {
   return {
     ...record,
     promotionOf: typeof record.promotionOf === 'string' ? record.promotionOf : null,
+    planId: typeof record.planId === 'string' ? record.planId : null,
+    planBatchIndex:
+      typeof record.planBatchIndex === 'number' && Number.isFinite(record.planBatchIndex)
+        ? record.planBatchIndex
+        : null,
+    ticketId: typeof record.ticketId === 'string' ? record.ticketId : null,
+    imageDigests: Array.isArray(record.imageDigests)
+      ? record.imageDigests.filter(
+          (item): item is { image: string; digest: string } =>
+            !!item && typeof item.image === 'string' && typeof item.digest === 'string'
+        )
+      : [],
     trigger,
     autoRollback: record.autoRollback === true
   }
+}
+
+/* ----------------------------- 审批工单 ----------------------------- */
+
+export async function readReleaseTickets(): Promise<ReleaseTicket[]> {
+  const value = await readJsonFile<unknown>(ticketsPath(), [])
+  return Array.isArray(value) ? value.filter(isTicket) : []
+}
+
+export async function writeReleaseTickets(items: ReleaseTicket[]): Promise<void> {
+  await writeJsonFile(ticketsPath(), items.slice(0, 200))
+}
+
+let ticketWriteQueue: Promise<void> = Promise.resolve()
+
+/** 串行读改写，避免审批与核销并发覆盖。 */
+export async function upsertReleaseTicket(ticket: ReleaseTicket): Promise<void> {
+  const task = ticketWriteQueue.catch(() => {}).then(async () => {
+    const items = await readReleaseTickets()
+    const next = items.filter((item) => item.id !== ticket.id)
+    next.unshift(ticket)
+    await writeReleaseTickets(next)
+  })
+  ticketWriteQueue = task
+  return task
+}
+
+/* ----------------------------- 批量发布计划 ----------------------------- */
+
+export async function readReleaseBatchRecords(): Promise<ReleaseBatchRecord[]> {
+  const value = await readJsonFile<unknown>(plansPath(), [])
+  return Array.isArray(value) ? value.filter(isBatchRecord) : []
+}
+
+export async function writeReleaseBatchRecords(items: ReleaseBatchRecord[]): Promise<void> {
+  await writeJsonFile(plansPath(), items.slice(0, 100))
+}
+
+let batchWriteQueue: Promise<void> = Promise.resolve()
+
+/** 串行读改写，避免后台执行与计划恢复并发写导致记录丢失。 */
+export async function upsertReleaseBatchRecord(record: ReleaseBatchRecord): Promise<void> {
+  const task = batchWriteQueue.catch(() => {}).then(async () => {
+    const items = await readReleaseBatchRecords()
+    const next = items.filter((item) => item.id !== record.id)
+    next.unshift(JSON.parse(JSON.stringify(record)) as ReleaseBatchRecord)
+    await writeReleaseBatchRecords(next)
+  })
+  batchWriteQueue = task
+  return task
+}
+
+export async function getReleaseBatchRecord(id: string): Promise<ReleaseBatchRecord> {
+  const record = (await readReleaseBatchRecords()).find((item) => item.id === id)
+  if (!record) throw new Error('批量发布计划不存在')
+  return record
 }
 
 function isApplication(value: unknown): value is ReleaseApplication {
@@ -199,5 +294,33 @@ function isWebhookLog(value: unknown): value is ReleaseWebhookLogEntry {
     typeof item.applicationId === 'string' &&
     typeof item.imageTag === 'string' &&
     (item.result === 'success' || item.result === 'failed' || item.result === 'rejected')
+  )
+}
+
+function isTicket(value: unknown): value is ReleaseTicket {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Partial<ReleaseTicket>
+  return (
+    typeof item.id === 'string' &&
+    typeof item.applicationId === 'string' &&
+    typeof item.imageTag === 'string' &&
+    (item.status === 'pending' ||
+      item.status === 'approved' ||
+      item.status === 'rejected' ||
+      item.status === 'used' ||
+      item.status === 'expired' ||
+      item.status === 'cancelled')
+  )
+}
+
+function isBatchRecord(value: unknown): value is ReleaseBatchRecord {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Partial<ReleaseBatchRecord>
+  return (
+    typeof item.id === 'string' &&
+    typeof item.name === 'string' &&
+    (item.status === 'running' || item.status === 'succeeded' || item.status === 'failed') &&
+    Array.isArray(item.items) &&
+    typeof item.startedAt === 'string'
   )
 }

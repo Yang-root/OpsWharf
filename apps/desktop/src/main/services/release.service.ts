@@ -4,6 +4,11 @@ import type {
   Environment,
   ReleaseApplication,
   ReleaseApplicationInput,
+  ReleaseArtifactCheck,
+  ReleaseBatchExecuteInput,
+  ReleaseBatchInput,
+  ReleaseBatchPreview,
+  ReleaseBatchRecord,
   ReleaseExecuteInput,
   ReleaseFreezeWindow,
   ReleaseFreezeWindowInput,
@@ -14,21 +19,31 @@ import type {
   ReleasePromotionTarget,
   ReleaseRecord,
   ReleaseRollbackPreview,
+  ReleaseTicket,
+  ReleaseTicketDecisionInput,
+  ReleaseTicketInput,
   ReleaseTrigger
 } from '../../shared/api'
 import { appendAiAudit } from '../ai/audit'
 import { readConnections } from '../models/connection.repository'
 import { listDeployRecords } from '../models/deploy.repository'
+import { removeSecret, setSecret } from '../models/secret.store'
 import {
   findLastSuccessfulRelease,
+  getReleaseBatchRecord,
   getReleaseRecord,
   readReleaseApplications,
+  readReleaseBatchRecords,
   readReleaseFreezeWindows,
   readReleaseRecords,
+  readReleaseTickets,
+  upsertReleaseBatchRecord,
   upsertReleaseRecord,
+  upsertReleaseTicket,
   writeReleaseApplications,
   writeReleaseFreezeWindows
 } from '../models/release.repository'
+import { assertImageDigestsUnchanged, hasRegistrySecret, registrySecretId, verifyReleaseImages } from './release.artifact'
 import {
   executeDeploy,
   getDeployComposeVersion,
@@ -40,12 +55,19 @@ import {
 import {
   assertImageTag,
   assertPromotionDirection,
+  assertTagAllowed,
+  assertTicketUsable,
+  calculateReleaseBatches,
   describeFreezeWindow,
+  effectiveTicketStatus,
   findActiveFreezeWindow,
   isHigherEnvironment,
   mergeImageTag,
   validateFreezeWindow,
-  validateReleaseApplication
+  validateReleaseApplication,
+  validateReleaseBatchInput,
+  validateReleaseTicketInput,
+  validateTicketDecision
 } from './release.model'
 
 export const RELEASE_PREVIEW_TTL_MS = 60_000
@@ -59,10 +81,27 @@ interface PendingRelease {
   imageTag: string
   rollbackOf: string | null
   promotionOf: string | null
+  ticketId: string | null
+  artifactChecks: ReleaseArtifactCheck[]
+  expiresAtMs: number
+}
+
+interface PendingBatchItem {
+  applicationId: string
+  imageTag: string
+  ticketId: string | null
+}
+
+interface PendingBatch {
+  preview: ReleaseBatchPreview
+  origin: ReleaseOrigin
+  items: PendingBatchItem[]
+  applications: ReleaseApplication[]
   expiresAtMs: number
 }
 
 const pendingReleases = new Map<string, PendingRelease>()
+const pendingBatches = new Map<string, PendingBatch>()
 const releaseTasks = new Map<string, Promise<void>>()
 let recoveryPromise: Promise<void> | null = null
 
@@ -75,6 +114,7 @@ export async function initializeReleaseService(): Promise<void> {
     recoveryPromise = (async () => {
       await initializeDeployService()
       await reconcileRunningReleases()
+      await reconcileRunningBatches()
     })()
   }
   await recoveryPromise
@@ -116,6 +156,26 @@ function prunePending(): void {
   for (const [id, item] of pendingReleases) {
     if (item.expiresAtMs <= now) pendingReleases.delete(id)
   }
+  for (const [id, item] of pendingBatches) {
+    if (item.expiresAtMs <= now) pendingBatches.delete(id)
+  }
+}
+
+/** 进程重启后批量计划不会续跑：running 置 failed，未完成项标记 skipped。 */
+async function reconcileRunningBatches(): Promise<void> {
+  const running = (await readReleaseBatchRecords()).filter((item) => item.status === 'running')
+  if (running.length === 0) return
+  for (const record of running) {
+    record.status = 'failed'
+    record.message = '应用重启，批量发布状态未知'
+    record.finishedAt = new Date().toISOString()
+    record.items = record.items.map((item) =>
+      item.status === 'pending' || item.status === 'running'
+        ? { ...item, status: 'skipped', message: '应用重启，未完成项已跳过' }
+        : item
+    )
+    await upsertReleaseBatchRecord(record)
+  }
 }
 
 async function assertReleaseNotFrozen(env: Environment): Promise<void> {
@@ -124,7 +184,14 @@ async function assertReleaseNotFrozen(env: Environment): Promise<void> {
 }
 
 export async function listReleaseApplications(): Promise<ReleaseApplication[]> {
-  return (await readReleaseApplications()).sort(
+  const items = await readReleaseApplications()
+  const enriched = await Promise.all(
+    items.map(async (item) => ({
+      ...item,
+      hasRegistrySecret: item.registry ? await hasRegistrySecret(item.id) : false
+    }))
+  )
+  return enriched.sort(
     (a, b) => a.env.localeCompare(b.env) || a.name.localeCompare(b.name, 'zh-CN')
   )
 }
@@ -132,10 +199,26 @@ export async function listReleaseApplications(): Promise<ReleaseApplication[]> {
 async function getApplication(id: string): Promise<ReleaseApplication> {
   const application = (await readReleaseApplications()).find((item) => item.id === id)
   if (!application) throw new Error('发布应用不存在')
-  return application
+  return {
+    ...application,
+    hasRegistrySecret: application.registry ? await hasRegistrySecret(application.id) : false
+  }
 }
 
-export async function saveReleaseApplication(
+let applicationWriteQueue: Promise<unknown> = Promise.resolve()
+
+/** 串行保存，避免并发读改写覆盖其他应用。 */
+export function saveReleaseApplication(
+  input: ReleaseApplicationInput
+): Promise<ReleaseApplication> {
+  const task = applicationWriteQueue
+    .catch(() => {})
+    .then(() => saveReleaseApplicationNow(input))
+  applicationWriteQueue = task
+  return task
+}
+
+async function saveReleaseApplicationNow(
   input: ReleaseApplicationInput
 ): Promise<ReleaseApplication> {
   const valid = validateReleaseApplication(input)
@@ -160,12 +243,19 @@ export async function saveReleaseApplication(
   )
   if (conflict) throw new Error('同一环境下已存在同名应用')
 
-  const now = new Date().toISOString()
+  const applicationId = existing?.id ?? randomUUID()
+  const { registryPassword, ...fields } = valid
+  if (!fields.registry) {
+    await removeSecret(registrySecretId(applicationId))
+  } else if (registryPassword) {
+    await setSecret(registrySecretId(applicationId), registryPassword)
+  }
   const application: ReleaseApplication = {
-    ...valid,
-    id: existing?.id ?? randomUUID(),
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now
+    ...fields,
+    id: applicationId,
+    hasRegistrySecret: fields.registry ? await hasRegistrySecret(applicationId) : false,
+    createdAt: existing?.createdAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString()
   }
   const next = items.filter((item) => item.id !== application.id)
   next.push(application)
@@ -182,13 +272,16 @@ export async function removeReleaseApplication(id: string): Promise<void> {
   await writeReleaseApplications(
     (await readReleaseApplications()).filter((item) => item.id !== application.id)
   )
+  await removeSecret(registrySecretId(application.id))
 }
 
 function buildPreview(
   application: ReleaseApplication,
   imageTag: string,
   deployPreview: ReleasePreview['deployPreview'],
-  expiresAt: string
+  expiresAt: string,
+  ticketId: string | null,
+  artifactChecks: ReleaseArtifactCheck[]
 ): ReleasePreview {
   return {
     previewId: randomUUID(),
@@ -204,6 +297,8 @@ function buildPreview(
     ports: deployPreview.ports,
     envKeys: deployPreview.envKeys,
     warnings: deployPreview.warnings,
+    ticketId,
+    artifactChecks,
     deployPreview
   }
 }
@@ -227,6 +322,142 @@ async function createDeployPreview(
   )
 }
 
+/* ----------------------------- 审批工单 ----------------------------- */
+
+/** 读取时惰性过期，并把状态变化落盘。 */
+async function loadTickets(): Promise<ReleaseTicket[]> {
+  const items = await readReleaseTickets()
+  const now = Date.now()
+  let changed = false
+  const next = items.map((ticket) => {
+    const status = effectiveTicketStatus(ticket, now)
+    if (status !== ticket.status) {
+      changed = true
+      return { ...ticket, status }
+    }
+    return ticket
+  })
+  if (changed) {
+    await Promise.all(next.map((ticket) => upsertReleaseTicket(ticket)))
+  }
+  return next
+}
+
+export async function listReleaseTickets(applicationId?: string): Promise<ReleaseTicket[]> {
+  const items = await loadTickets()
+  return items
+    .filter((item) => !applicationId || item.applicationId === applicationId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+export async function createReleaseTicket(input: ReleaseTicketInput): Promise<ReleaseTicket> {
+  const valid = validateReleaseTicketInput(input)
+  const application = await getApplication(valid.applicationId)
+  assertTagAllowed(valid.imageTag, application.tagPatterns)
+  const ticket: ReleaseTicket = {
+    id: randomUUID(),
+    applicationId: application.id,
+    applicationName: application.name,
+    env: application.env,
+    connectionId: application.connectionId,
+    imageTag: valid.imageTag,
+    reason: valid.reason,
+    requester: valid.requester,
+    status: 'pending',
+    approver: '',
+    reviewNote: '',
+    createdAt: new Date().toISOString(),
+    decidedAt: null,
+    expiresAt: null,
+    releaseId: null,
+    validHours: valid.validHours
+  }
+  await upsertReleaseTicket(ticket)
+  return ticket
+}
+
+export async function approveReleaseTicket(
+  input: ReleaseTicketDecisionInput
+): Promise<ReleaseTicket> {
+  const valid = validateTicketDecision(input)
+  const ticket = (await loadTickets()).find((item) => item.id === valid.ticketId)
+  if (!ticket) throw new Error('工单不存在')
+  if (effectiveTicketStatus(ticket) !== 'pending') throw new Error('只有待审批工单可以批准')
+  const now = Date.now()
+  const next: ReleaseTicket = {
+    ...ticket,
+    status: 'approved',
+    approver: valid.approver,
+    reviewNote: valid.note,
+    decidedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ticket.validHours * 3_600_000).toISOString()
+  }
+  await upsertReleaseTicket(next)
+  return next
+}
+
+export async function rejectReleaseTicket(
+  input: ReleaseTicketDecisionInput
+): Promise<ReleaseTicket> {
+  const valid = validateTicketDecision(input)
+  const ticket = (await loadTickets()).find((item) => item.id === valid.ticketId)
+  if (!ticket) throw new Error('工单不存在')
+  if (effectiveTicketStatus(ticket) !== 'pending') throw new Error('只有待审批工单可以驳回')
+  const next: ReleaseTicket = {
+    ...ticket,
+    status: 'rejected',
+    approver: valid.approver,
+    reviewNote: valid.note,
+    decidedAt: new Date().toISOString()
+  }
+  await upsertReleaseTicket(next)
+  return next
+}
+
+export async function cancelReleaseTicket(ticketId: string): Promise<ReleaseTicket> {
+  const id = typeof ticketId === 'string' ? ticketId.trim() : ''
+  if (!id) throw new Error('工单 ID 不能为空')
+  const ticket = (await loadTickets()).find((item) => item.id === id)
+  if (!ticket) throw new Error('工单不存在')
+  const status = effectiveTicketStatus(ticket)
+  if (status !== 'pending' && status !== 'approved') {
+    throw new Error('当前工单状态不能撤回')
+  }
+  const next: ReleaseTicket = {
+    ...ticket,
+    status: 'cancelled',
+    decidedAt: new Date().toISOString()
+  }
+  await upsertReleaseTicket(next)
+  return next
+}
+
+/** 生产发布门禁；非生产环境忽略工单。 */
+async function resolveReleaseTicket(
+  application: ReleaseApplication,
+  imageTag: string,
+  ticketId: string | null | undefined
+): Promise<ReleaseTicket | null> {
+  if (application.env !== 'prod') return null
+  const id = typeof ticketId === 'string' ? ticketId.trim() : ''
+  if (!id) throw new Error('生产发布必须关联已通过的审批工单')
+  const ticket = (await loadTickets()).find((item) => item.id === id) ?? null
+  assertTicketUsable(ticket, application.id, imageTag)
+  return ticket
+}
+
+async function consumeReleaseTicket(release: ReleaseRecord): Promise<void> {
+  if (!release.ticketId) return
+  const ticket = (await readReleaseTickets()).find((item) => item.id === release.ticketId)
+  if (!ticket) return
+  await upsertReleaseTicket({
+    ...ticket,
+    status: 'used',
+    releaseId: release.id,
+    decidedAt: ticket.decidedAt ?? new Date().toISOString()
+  })
+}
+
 export async function prepareRelease(
   input: ReleasePreviewInput,
   options: { origin?: ReleaseOrigin } = {}
@@ -237,17 +468,26 @@ export async function prepareRelease(
   )
   await assertReleaseNotFrozen(application.env)
   const imageTag = assertImageTag(input.imageTag)
+  assertTagAllowed(imageTag, application.tagPatterns)
+  const ticket = await resolveReleaseTicket(application, imageTag, input.ticketId)
   const deployPreview = await createDeployPreview(
     application,
     imageTag,
     application.composeContent
   )
+  const artifactChecks = await verifyReleaseImages(application, deployPreview.images)
+  const missing = artifactChecks.filter((item) => item.status === 'missing')
+  if (missing.length > 0) {
+    throw new Error(`镜像校验未通过：${missing.map((item) => item.image).join('、')}`)
+  }
   const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
   const preview = buildPreview(
     application,
     imageTag,
     deployPreview,
-    new Date(expiresAtMs).toISOString()
+    new Date(expiresAtMs).toISOString(),
+    ticket?.id ?? null,
+    artifactChecks
   )
   prunePending()
   pendingReleases.set(preview.previewId, {
@@ -257,6 +497,8 @@ export async function prepareRelease(
     imageTag,
     rollbackOf: null,
     promotionOf: null,
+    ticketId: ticket?.id ?? null,
+    artifactChecks,
     expiresAtMs
   })
   return preview
@@ -279,8 +521,16 @@ export async function prepareRollback(
 
   const deployPreview = await createDeployPreview(application, last.imageTag, composeContent)
   const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
+  // 回滚是故障恢复动作：不要求工单，也不因镜像校验阻塞
   const preview: ReleaseRollbackPreview = {
-    ...buildPreview(application, last.imageTag, deployPreview, new Date(expiresAtMs).toISOString()),
+    ...buildPreview(
+      application,
+      last.imageTag,
+      deployPreview,
+      new Date(expiresAtMs).toISOString(),
+      null,
+      []
+    ),
     rollbackOf: last.id,
     targetDeployVersion: last.deployVersion
   }
@@ -292,6 +542,8 @@ export async function prepareRollback(
     imageTag: last.imageTag,
     rollbackOf: last.id,
     promotionOf: null,
+    ticketId: null,
+    artifactChecks: [],
     expiresAtMs
   })
   return preview
@@ -338,19 +590,32 @@ export async function preparePromotion(
   }
   assertPromotionDirection(sourceApplication.env, targetApplication.env)
   await assertReleaseNotFrozen(targetApplication.env)
+  assertTagAllowed(sourceRelease.imageTag, targetApplication.tagPatterns)
+  const ticket = await resolveReleaseTicket(
+    targetApplication,
+    sourceRelease.imageTag,
+    input.ticketId
+  )
 
   const deployPreview = await createDeployPreview(
     targetApplication,
     sourceRelease.imageTag,
     targetApplication.composeContent
   )
+  const artifactChecks = await verifyReleaseImages(targetApplication, deployPreview.images)
+  const missing = artifactChecks.filter((item) => item.status === 'missing')
+  if (missing.length > 0) {
+    throw new Error(`镜像校验未通过：${missing.map((item) => item.image).join('、')}`)
+  }
   const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
   const preview: ReleasePromotionPreview = {
     ...buildPreview(
       targetApplication,
       sourceRelease.imageTag,
       deployPreview,
-      new Date(expiresAtMs).toISOString()
+      new Date(expiresAtMs).toISOString(),
+      ticket?.id ?? null,
+      artifactChecks
     ),
     promotionOf: sourceRelease.id,
     sourceApplicationName: sourceApplication.name,
@@ -364,9 +629,259 @@ export async function preparePromotion(
     imageTag: sourceRelease.imageTag,
     rollbackOf: null,
     promotionOf: sourceRelease.id,
+    ticketId: ticket?.id ?? null,
+    artifactChecks,
     expiresAtMs
   })
   return preview
+}
+
+/* ----------------------------- 批量/灰度发布 ----------------------------- */
+
+export async function prepareReleaseBatch(
+  input: ReleaseBatchInput,
+  options: { origin?: ReleaseOrigin } = {}
+): Promise<ReleaseBatchPreview> {
+  const valid = validateReleaseBatchInput(input)
+  const applications = (await readReleaseApplications()).filter((item) =>
+    valid.items.some((entry) => entry.applicationId === item.id)
+  )
+  const resolved = valid.items.map((entry) => {
+    const application = applications.find((item) => item.id === entry.applicationId)
+    if (!application) throw new Error(`发布应用不存在：${entry.applicationId}`)
+    return { ...entry, application }
+  })
+  const env = resolved[0].application.env
+  if (resolved.some((entry) => entry.application.env !== env)) {
+    throw new Error('批量发布只允许同一环境的应用')
+  }
+  await assertReleaseNotFrozen(env)
+
+  const running = new Set(
+    (await readReleaseRecords())
+      .filter((item) => item.status === 'running')
+      .map((item) => item.applicationId)
+  )
+  const busy = resolved.find((entry) => running.has(entry.application.id))
+  if (busy) throw new Error(`应用「${busy.application.name}」有进行中的发布`)
+
+  const ticketIds: (string | null)[] = []
+  for (const entry of resolved) {
+    assertTagAllowed(entry.imageTag, entry.application.tagPatterns)
+    const ticket = await resolveReleaseTicket(entry.application, entry.imageTag, entry.ticketId)
+    ticketIds.push(ticket?.id ?? null)
+  }
+
+  const batches = calculateReleaseBatches(
+    resolved.length,
+    valid.batchMode,
+    valid.batchCount,
+    valid.batchPercent
+  )
+  const batchIndexOf = new Map<number, number>()
+  for (const group of batches) {
+    for (const index of group.itemIndexes) batchIndexOf.set(index, group.index)
+  }
+  const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
+  const connections = await readConnections()
+  const preview: ReleaseBatchPreview = {
+    previewId: randomUUID(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    name: valid.name,
+    env,
+    items: resolved.map((entry, index) => {
+      const connection = connections.find((item) => item.id === entry.application.connectionId)
+      return {
+        applicationId: entry.application.id,
+        applicationName: entry.application.name,
+        env: entry.application.env,
+        connectionId: entry.application.connectionId,
+        connectionName: connection?.name ?? entry.application.connectionId,
+        project: entry.application.project,
+        imageTag: entry.imageTag,
+        batchIndex: batchIndexOf.get(index) ?? 1,
+        ticketId: ticketIds[index]
+      }
+    }),
+    batches,
+    intervalMs: valid.intervalMs,
+    stopOnFailure: valid.stopOnFailure,
+    warnings: []
+  }
+
+  prunePending()
+  pendingBatches.set(preview.previewId, {
+    preview,
+    origin: options.origin ?? 'ui',
+    items: resolved.map((entry, index) => ({
+      applicationId: entry.application.id,
+      imageTag: entry.imageTag,
+      ticketId: ticketIds[index]
+    })),
+    applications: resolved.map((entry) => entry.application),
+    expiresAtMs
+  })
+  return preview
+}
+
+export async function executeReleaseBatch(
+  input: ReleaseBatchExecuteInput
+): Promise<ReleaseBatchRecord> {
+  if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
+    throw new Error('执行参数无效')
+  }
+  const pending = pendingBatches.get(input.previewId)
+  if (!pending) throw new Error('批量预览不存在或已执行，请重新确认')
+  if (Date.now() > pending.expiresAtMs) {
+    pendingBatches.delete(input.previewId)
+    throw new Error('批量预览已过期，请重新确认')
+  }
+  pendingBatches.delete(input.previewId)
+  if (pending.origin === 'agent' && !input.approvalId) {
+    throw new Error('Agent 批量发布缺少审批标识')
+  }
+  await assertReleaseNotFrozen(pending.preview.env)
+
+  const connections = await readConnections()
+  for (const item of pending.preview.items) {
+    if (item.env !== 'prod') continue
+    const connection = connections.find((entry) => entry.id === item.connectionId)
+    if (!connection) throw new Error(`连接不存在：${item.connectionName}`)
+    if (input.confirmedNames?.[item.applicationId] !== connection.name) {
+      throw new Error(`生产应用「${item.applicationName}」需输入连接名确认`)
+    }
+  }
+
+  const now = new Date().toISOString()
+  const record: ReleaseBatchRecord = {
+    id: randomUUID(),
+    name: pending.preview.name,
+    env: pending.preview.env,
+    trigger: pending.origin === 'agent' ? 'agent' : pending.origin,
+    status: 'running',
+    stopOnFailure: pending.preview.stopOnFailure,
+    intervalMs: pending.preview.intervalMs,
+    batches: pending.preview.batches.map((group) => ({ ...group, itemIndexes: [...group.itemIndexes] })),
+    items: pending.preview.items.map((item) => ({
+      applicationId: item.applicationId,
+      applicationName: item.applicationName,
+      env: item.env,
+      connectionId: item.connectionId,
+      imageTag: item.imageTag,
+      batchIndex: item.batchIndex,
+      releaseId: null,
+      status: 'pending',
+      message: ''
+    })),
+    message: '批量发布中',
+    createdAt: now,
+    startedAt: now,
+    finishedAt: null
+  }
+  await upsertReleaseBatchRecord(record)
+  void runReleaseBatch(record, pending, input).catch((error) => {
+    console.error('批量发布执行失败', error instanceof Error ? error.message : String(error))
+  })
+  return cloneBatchRecord(record)
+}
+
+function cloneBatchRecord(record: ReleaseBatchRecord): ReleaseBatchRecord {
+  return JSON.parse(JSON.stringify(record)) as ReleaseBatchRecord
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function runReleaseBatch(
+  record: ReleaseBatchRecord,
+  pending: PendingBatch,
+  input: ReleaseBatchExecuteInput
+): Promise<void> {
+  let stopped = false
+  const persist = async (): Promise<void> => {
+    await upsertReleaseBatchRecord(record)
+  }
+
+  for (const group of record.batches) {
+    if (stopped) break
+    for (const index of group.itemIndexes) {
+      const item = record.items[index]
+      const source = pending.items[index]
+      if (!item || !source) continue
+      if (stopped) {
+        item.status = 'skipped'
+        item.message = '前序批次失败，已跳过'
+        continue
+      }
+      item.status = 'running'
+      item.message = '发布中'
+      await persist()
+      try {
+        const preview = await prepareRelease(
+          {
+            applicationId: item.applicationId,
+            imageTag: item.imageTag,
+            ...(source.ticketId ? { ticketId: source.ticketId } : {})
+          },
+          { origin: pending.origin }
+        )
+        const started = await executePending(
+          {
+            previewId: preview.previewId,
+            ...(input.confirmedNames?.[item.applicationId]
+              ? { confirmedName: input.confirmedNames[item.applicationId] }
+              : {}),
+            ...(input.approvalId ? { approvalId: input.approvalId } : {})
+          },
+          'release',
+          { planId: record.id, planBatchIndex: group.index }
+        )
+        item.releaseId = started.id
+        const final = await waitForRelease(started.id)
+        item.status = final.status === 'succeeded' ? 'succeeded' : 'failed'
+        item.message = final.message
+        if (item.status === 'failed' && record.stopOnFailure) stopped = true
+      } catch (error) {
+        item.status = 'failed'
+        item.message = error instanceof Error ? error.message : String(error)
+        if (record.stopOnFailure) stopped = true
+      }
+      await persist()
+    }
+    const isLast = group.index === record.batches[record.batches.length - 1]?.index
+    if (!stopped && !isLast && record.intervalMs > 0) {
+      await sleep(record.intervalMs)
+    }
+  }
+
+  if (stopped) {
+    record.items = record.items.map((item) =>
+      item.status === 'pending'
+        ? { ...item, status: 'skipped', message: '前序批次失败，已跳过' }
+        : item
+    )
+  }
+  const failed = record.items.filter((item) => item.status === 'failed').length
+  const skipped = record.items.filter((item) => item.status === 'skipped').length
+  record.status = record.items.every((item) => item.status === 'succeeded')
+    ? 'succeeded'
+    : 'failed'
+  record.message =
+    record.status === 'succeeded'
+      ? `批量发布完成：${record.items.length} 个应用全部成功`
+      : `批量发布结束：${failed} 个失败，${skipped} 个跳过`
+  record.finishedAt = new Date().toISOString()
+  await persist()
+}
+
+export async function listReleaseBatches(limit = 20): Promise<ReleaseBatchRecord[]> {
+  const items = await readReleaseBatchRecords()
+  return items.slice(0, Math.max(1, Math.min(100, limit)))
+}
+
+export async function getReleaseBatch(planId: string): Promise<ReleaseBatchRecord> {
+  return getReleaseBatchRecord(planId)
 }
 
 export async function listReleaseFreezeWindows(): Promise<ReleaseFreezeWindow[]> {
@@ -429,6 +944,9 @@ async function appendReleaseAudit(
       deployVersion: record.deployVersion,
       rollbackOf: record.rollbackOf,
       promotionOf: record.promotionOf,
+      planId: record.planId,
+      planBatchIndex: record.planBatchIndex,
+      ticketId: record.ticketId,
       trigger: record.trigger,
       autoRollback: record.autoRollback
     }),
@@ -502,7 +1020,7 @@ async function finalizeRelease(record: ReleaseRecord, origin: ReleaseOrigin): Pr
 async function executePending(
   input: ReleaseExecuteInput,
   expectedKind: 'release' | 'rollback',
-  options: { trigger?: ReleaseTrigger } = {}
+  options: { trigger?: ReleaseTrigger; planId?: string; planBatchIndex?: number } = {}
 ): Promise<ReleaseRecord> {
   if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
     throw new Error('执行参数无效')
@@ -531,6 +1049,19 @@ async function executePending(
     throw new Error('生产连接需输入连接名确认')
   }
 
+  // 生产工单在执行前再次校验，避免预览后工单被撤回或过期
+  if (pending.ticketId) {
+    const ticket = (await loadTickets()).find((item) => item.id === pending.ticketId) ?? null
+    assertTicketUsable(ticket, pending.application.id, pending.imageTag)
+  }
+  // 制品 digest 与预检不一致时拒绝执行
+  await assertImageDigestsUnchanged(
+    pending.application,
+    pending.artifactChecks.filter(
+      (item): item is ReleaseArtifactCheck & { digest: string } => Boolean(item.digest)
+    )
+  )
+
   const { deployId } = await executeDeploy({
     previewId: pending.preview.deployPreview.previewId,
     ...(input.confirmedName ? { confirmedName: input.confirmedName } : {}),
@@ -552,6 +1083,12 @@ async function executePending(
     healthStatus: 'skipped',
     rollbackOf: pending.rollbackOf,
     promotionOf: pending.promotionOf,
+    planId: options.planId ?? null,
+    planBatchIndex: options.planBatchIndex ?? null,
+    ticketId: pending.ticketId,
+    imageDigests: pending.artifactChecks
+      .filter((item): item is ReleaseArtifactCheck & { digest: string } => Boolean(item.digest))
+      .map((item) => ({ image: item.image, digest: item.digest })),
     trigger: options.trigger ?? (pending.origin === 'agent' ? 'agent' : pending.origin),
     autoRollback: options.trigger === 'auto',
     message: '发布中',
@@ -559,6 +1096,7 @@ async function executePending(
     finishedAt: null
   }
   await upsertReleaseRecord(record)
+  if (record.ticketId) await consumeReleaseTicket(record)
 
   const task = finalizeRelease(record, pending.origin).catch((error) => {
     console.error('发布收尾失败', error instanceof Error ? error.message : error)

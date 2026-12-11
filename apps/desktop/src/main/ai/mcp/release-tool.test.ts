@@ -72,6 +72,10 @@ const application: ReleaseApplication = {
   artifactEnvKey: 'IMAGE_TAG',
   autoRollback: false,
   webhookProd: false,
+  tagPatterns: [],
+  registry: null,
+  verifyImages: false,
+  hasRegistrySecret: false,
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z'
 }
@@ -108,6 +112,8 @@ const preview: ReleasePreview = {
   ports: ['8080:80/tcp'],
   envKeys: ['IMAGE_TAG'],
   warnings: ['端口 8080 已被现有容器占用'],
+  ticketId: null,
+  artifactChecks: [],
   deployPreview
 }
 
@@ -141,6 +147,10 @@ const running: ReleaseRecord = {
   healthStatus: 'skipped',
   rollbackOf: null,
   promotionOf: null,
+  planId: null,
+  planBatchIndex: null,
+  ticketId: null,
+  imageDigests: [],
   trigger: 'ui',
   autoRollback: false,
   message: '发布中',
