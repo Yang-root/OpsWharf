@@ -449,6 +449,69 @@ function execCommand(
   })
 }
 
+export interface SshCommandResult {
+  stdout: string
+  stderr: string
+  exitCode: number | null
+}
+
+const MAX_COMMAND_OUTPUT = 256 * 1024
+
+/** 执行固定模板命令并保留 stderr 与退出码；超时不销毁共享连接。 */
+export function execSshCommand(
+  client: Client,
+  command: string,
+  timeoutMs = 15000
+): Promise<SshCommandResult> {
+  return new Promise((resolve, reject) => {
+    let done = false
+    let stdout = ''
+    let stderr = ''
+    let exitCode: number | null = null
+    let streamRef: { close: () => void } | null = null
+
+    const fail = (error: Error) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try {
+        streamRef?.close()
+      } catch {
+        // 已关闭
+      }
+      reject(error)
+    }
+
+    const timer = setTimeout(() => fail(new Error('命令执行超时')), timeoutMs)
+
+    client.exec(command, (error, stream) => {
+      if (error) {
+        fail(new Error(toFriendlySshMessage(error)))
+        return
+      }
+      streamRef = stream
+      stream.on('data', (chunk: Buffer) => {
+        if (stdout.length < MAX_COMMAND_OUTPUT) stdout += chunk.toString('utf8')
+      })
+      stream.stderr.on('data', (chunk: Buffer) => {
+        if (stderr.length < MAX_COMMAND_OUTPUT) stderr += chunk.toString('utf8')
+      })
+      stream.on('exit', (code: number | null) => {
+        exitCode = typeof code === 'number' ? code : null
+      })
+      stream.on('close', () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve({ stdout, stderr, exitCode })
+      })
+      stream.on('error', (streamError: Error) => {
+        fail(new Error(toFriendlySshMessage(streamError)))
+      })
+    })
+  })
+}
+
 function section(raw: string, name: string): string[] {
   const lines = raw.split(/\r?\n/)
   const start = lines.findIndex((line) => line.trim() === name)

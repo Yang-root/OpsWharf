@@ -1099,6 +1099,174 @@ export interface SshMetricsHistory {
   samples: SshMetricsSample[]
 }
 
+/** INF-01：Linux 服务状态查询与审批后动作。 */
+export type ServiceBackend = 'systemd' | 'process'
+export type ServiceAction = 'start' | 'stop' | 'restart' | 'reload'
+export type ServiceState = 'active' | 'inactive' | 'failed' | 'unknown'
+
+export interface ServiceStatusInput {
+  connectionId: string
+  unit: string
+  backend?: ServiceBackend
+  pattern?: string
+  port?: number
+}
+
+export interface ServiceProcessInfo {
+  pid: number
+  user: string
+  command: string
+}
+
+export interface ServiceStatus {
+  connectionId: string
+  unit: string
+  backend: ServiceBackend
+  state: ServiceState
+  subState: string
+  loadState: string
+  unitFileState: string
+  mainPid: number | null
+  ports: number[]
+  processes: ServiceProcessInfo[]
+  detail: string
+  checkedAt: string
+}
+
+export interface ServiceLogsInput {
+  connectionId: string
+  unit: string
+  /** 默认 200，范围 1–2000 */
+  lines?: number
+  /** 仅允许 /var/log/ 下的文件；为空时读 journal */
+  file?: string
+}
+
+export interface ServiceLogsResult {
+  text: string
+  truncated: boolean
+  source: 'journal' | 'file'
+}
+
+export interface ServiceActionPrepareInput {
+  connectionId: string
+  unit: string
+  action: ServiceAction
+}
+
+export interface ServiceActionPreview {
+  previewId: string
+  expiresAt: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  unit: string
+  action: ServiceAction
+  currentState: ServiceState
+}
+
+export interface ServiceActionExecuteInput {
+  previewId: string
+  /** Agent 审批请求 id；界面本地执行为空 */
+  approvalId?: string
+  /** 生产连接必须由界面让用户输入连接名，服务端逐字比对 */
+  confirmedName?: string
+}
+
+export interface ServiceActionResult {
+  ok: boolean
+  message: string
+  status?: ServiceStatus
+}
+
+/** BASE-08：版本化处理手册与工具注册表。 */
+export type RunbookToolId =
+  | 'service.status'
+  | 'service.logs'
+  | 'service.action'
+  | 'ssh.metrics'
+  | 'docker.ps'
+
+export type RunbookStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+
+export interface RunbookParameter {
+  name: string
+  label: string
+  type: 'string' | 'number' | 'boolean'
+  required: boolean
+  default?: string | number | boolean
+  description?: string
+}
+
+export interface RunbookStep {
+  id: string
+  title: string
+  tool: RunbookToolId
+  params: Record<string, unknown>
+  timeoutMs?: number
+}
+
+export interface RunbookDefinition {
+  id: string
+  name: string
+  version: number
+  description: string
+  parameters: RunbookParameter[]
+  steps: RunbookStep[]
+  verification?: RunbookStep[]
+  recovery?: RunbookStep[]
+  builtin: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RunbookInput {
+  id?: string
+  name: string
+  description: string
+  parameters: RunbookParameter[]
+  steps: RunbookStep[]
+  verification?: RunbookStep[]
+  recovery?: RunbookStep[]
+}
+
+export interface RunbookRunInput {
+  runbookId: string
+  connectionId: string
+  values: Record<string, string | number | boolean>
+  /** 界面确认包含写步骤后置为 true；Agent 由审批链路另行控制 */
+  approvedWrite?: boolean
+  /** 生产连接写步骤需逐字输入连接名 */
+  confirmedName?: string
+}
+
+export interface RunbookStepResult {
+  stepId: string
+  title: string
+  tool: RunbookToolId
+  status: RunbookStepStatus
+  summary?: string
+  error?: string
+  durationMs?: number
+}
+
+export interface RunbookRunSummary {
+  id: string
+  runbookId: string
+  runbookName: string
+  runbookVersion: number
+  connectionId: string
+  connectionName: string
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled'
+  steps: RunbookStepResult[]
+  startedAt: string
+  finishedAt?: string
+}
+
+export interface RunbookRunDetail extends RunbookRunSummary {
+  values: Record<string, string | number | boolean>
+}
+
 /** AI 双模式：Copilot 只给建议，Agent 可调工具；写操作与脚本执行必须审批。 */
 export type AiMode = 'copilot' | 'agent'
 
@@ -2057,6 +2225,21 @@ export interface DesktopApi {
     logs: (input: DockerLogsInput) => Promise<DockerLogsResult>
     prepareAction: (input: DockerActionPrepareInput) => Promise<DockerActionPreview>
     executeAction: (input: DockerActionExecuteInput) => Promise<DockerActionExecuteResult>
+  }
+  service: {
+    status: (input: ServiceStatusInput) => Promise<ServiceStatus>
+    logs: (input: ServiceLogsInput) => Promise<ServiceLogsResult>
+    prepareAction: (input: ServiceActionPrepareInput) => Promise<ServiceActionPreview>
+    executeAction: (input: ServiceActionExecuteInput) => Promise<ServiceActionResult>
+  }
+  runbooks: {
+    list: () => Promise<RunbookDefinition[]>
+    detail: (id: string, version?: number) => Promise<RunbookDefinition>
+    save: (input: RunbookInput) => Promise<RunbookDefinition>
+    remove: (id: string) => Promise<void>
+    run: (input: RunbookRunInput) => Promise<RunbookRunSummary>
+    runs: (limit?: number) => Promise<RunbookRunSummary[]>
+    runDetail: (runId: string) => Promise<RunbookRunDetail>
   }
   deploy: {
     prepare: (input: ComposeDeployInput) => Promise<DeployPreview>

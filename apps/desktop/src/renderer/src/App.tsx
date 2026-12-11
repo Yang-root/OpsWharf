@@ -12,6 +12,7 @@ import { DiagnosisView } from './components/diagnosis/DiagnosisView'
 import { FaultView } from './components/fault/FaultView'
 import { InspectionView } from './components/inspection/InspectionView'
 import { ScheduledView } from './components/scheduled/ScheduledView'
+import { RunbooksView } from './components/runbooks/RunbooksView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
@@ -134,6 +135,8 @@ export default function App() {
                 <DiagnosisView />
               ) : view === 'fault' ? (
                 <FaultView />
+              ) : view === 'runbooks' ? (
+                <RunbooksView />
               ) : (
                 <InspectionView />
               )}

@@ -1,4 +1,4 @@
-import { Bell, CalendarClock, ClipboardCheck, Command, LayoutDashboard, LayoutGrid, Moon, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
+import { Bell, BookOpen, CalendarClock, ClipboardCheck, Command, LayoutDashboard, LayoutGrid, Moon, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
 import { useAlertsStore } from '../../stores/alerts.store'
 import { useLayoutStore } from '../../stores/layout.store'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
@@ -96,6 +96,16 @@ export function IconRail() {
         >
           {renderIndicator(view === 'fault')}
           <ShieldAlert size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('runbooks')}
+          data-tooltip="处理手册"
+          aria-label="处理手册"
+          className={navClass(view === 'runbooks')}
+        >
+          {renderIndicator(view === 'runbooks')}
+          <BookOpen size={17} />
         </button>
         <button
           type="button"

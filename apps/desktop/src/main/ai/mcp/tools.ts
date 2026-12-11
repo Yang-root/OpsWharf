@@ -22,6 +22,11 @@ import type {
   ScriptRunDetail,
   ScriptRunPreview,
   ScriptVerifyInput,
+  ServiceAction,
+  ServiceActionPreview,
+  ServiceLogsResult,
+  ServiceStatus,
+  RunbookDefinition,
   SqlOptimizationReport
 } from '../../../shared/api'
 import {
@@ -53,6 +58,17 @@ import {
   getDockerOverview,
   prepareDockerAction
 } from '../../services/docker.service'
+import {
+  executeServiceAction,
+  getServiceLogs,
+  getServiceStatus,
+  prepareServiceAction
+} from '../../services/service.service'
+import {
+  getRunbook,
+  listRunbooks,
+  runRunbook
+} from '../../services/runbook.service'
 import {
   executeDeploy,
   getDeployDetail,
@@ -208,6 +224,94 @@ function dockerActionApprovalDetail(preview: DockerActionPreview): string {
     '',
     '仅执行 docker start / stop / restart，不包含删除、重建、构建或镜像操作。'
   ].join('\n')
+}
+
+function serviceActionApprovalDetail(preview: ServiceActionPreview): string {
+  const labels: Record<ServiceAction, string> = {
+    start: '启动',
+    stop: '停止',
+    restart: '重启',
+    reload: '重载'
+  }
+  return [
+    `目标：${preview.connectionName}（${preview.env}）`,
+    `服务单元：${preview.unit}`,
+    `动作：${labels[preview.action]}（${preview.action}）`,
+    `当前状态：${preview.currentState}`,
+    `预览有效期至：${preview.expiresAt}`,
+    '',
+    '仅执行 systemctl start / stop / restart / reload，不修改单元文件或配置。'
+  ].join('\n')
+}
+
+function summarizeServiceStatus(status: ServiceStatus): Record<string, unknown> {
+  return {
+    connectionId: status.connectionId,
+    unit: status.unit,
+    backend: status.backend,
+    state: status.state,
+    subState: status.subState,
+    loadState: status.loadState,
+    mainPid: status.mainPid,
+    ports: status.ports,
+    processCount: status.processes.length,
+    detailTail: status.detail.slice(-2_000),
+    checkedAt: status.checkedAt,
+    note: '状态来自固定 systemctl / ps / ss 模板，不要编造未返回的进程或端口。'
+  }
+}
+
+function summarizeRunbook(definition: RunbookDefinition): Record<string, unknown> {
+  return {
+    id: definition.id,
+    name: definition.name,
+    version: definition.version,
+    description: definition.description,
+    builtin: definition.builtin,
+    parameters: definition.parameters.map((item) => ({
+      name: item.name,
+      label: item.label,
+      type: item.type,
+      required: item.required,
+      hasDefault: item.default !== undefined
+    })),
+    steps: definition.steps.map((item) => ({ id: item.id, title: item.title, tool: item.tool })),
+    verification: definition.verification?.map((item) => item.tool) ?? [],
+    recovery: definition.recovery?.map((item) => item.tool) ?? []
+  }
+}
+
+function runbookApprovalDetail(
+  definition: RunbookDefinition,
+  connectionName: string,
+  env: string,
+  values: Record<string, unknown>
+): string {
+  return [
+    `目标：${connectionName}（${env}）`,
+    `手册：${definition.name} v${definition.version}`,
+    `参数键：${Object.keys(values).join(', ') || '无'}`,
+    '',
+    ...definition.steps.map((step, index) => `${index + 1}. ${step.title}（${step.tool}）`),
+    '',
+    '仅执行注册表内工具；写步骤逐项复核，失败即停止。'
+  ].join('\n')
+}
+
+function summarizeServiceLogs(
+  result: ServiceLogsResult,
+  unit: string,
+  lines: number
+): Record<string, unknown> {
+  return {
+    displayedIn: 'workspace-service',
+    unit,
+    source: result.source,
+    lines,
+    truncated: result.truncated,
+    textTail: result.text.slice(-4_000),
+    note: '仅返回日志尾部；完整输出已显示在工作区，不要编造未返回的日志行。'
+  }
 }
 
 function deployApprovalDetail(preview: DeployPreview): string {
@@ -1356,6 +1460,88 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       })
     },
     {
+      name: 'ops_runbook_list',
+      description:
+        '列出版本化处理手册（只读）。返回内置与自定义手册的名称、版本、参数与步骤工具；不执行任何步骤。',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: guarded('ops_runbook_list', async () => ({
+        runbooks: (await listRunbooks()).map(summarizeRunbook)
+      }))
+    },
+    {
+      name: 'ops_runbook_detail',
+      description: '查看指定处理手册的某个版本（只读），包含参数、步骤、验证与恢复步骤。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          runbookId: { type: 'string', description: '手册 ID' },
+          version: { type: 'integer', minimum: 1, description: '可选版本号，默认最新' }
+        },
+        required: ['runbookId'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_runbook_detail', async (input) => {
+        const runbookId = requiredString(input, 'runbookId')
+        const version = optionalNumber(input, 'version')
+        return summarizeRunbook(await getRunbook(runbookId, version))
+      })
+    },
+    {
+      name: 'ops_runbook_run',
+      description:
+        '在指定 SSH 连接上执行处理手册（写/执行类，必须用户审批）。步骤只允许注册表内工具；含 service.action 写步骤时会复核审批与状态，生产连接仍需界面确认。失败即停止后续步骤。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          runbookId: { type: 'string', description: '手册 ID' },
+          connectionId: CONNECTION_ID,
+          values: {
+            type: 'object',
+            description: '参数键值，仅允许手册声明的参数',
+            additionalProperties: true
+          }
+        },
+        required: ['runbookId', 'connectionId'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_runbook_run', async (input, markApproval) => {
+        const runbookId = requiredString(input, 'runbookId')
+        const connectionId = requiredString(input, 'connectionId')
+        const definition = await getRunbook(runbookId)
+        assertInScope(options.scope(), connectionId)
+        const connection = (await readConnections()).find((item) => item.id === connectionId)
+        if (!connection) throw new Error('连接不存在')
+        const values =
+          input.values && typeof input.values === 'object'
+            ? (input.values as Record<string, string | number | boolean>)
+            : {}
+
+        const approved = await options.requestApproval({
+          title: `执行处理手册「${definition.name}」`,
+          kind: 'execute',
+          connectionId,
+          detail: runbookApprovalDetail(definition, connection.name, connection.env, values)
+        })
+        markApproval(approved ? 'allowed' : 'denied')
+        if (!approved) throw new Error('用户拒绝执行处理手册，已取消')
+
+        const summary = await runRunbook(
+          { runbookId, connectionId, values },
+          { origin: 'agent', approvedWrite: true }
+        )
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return {
+          runId: summary.id,
+          runbook: summary.runbookName,
+          version: summary.runbookVersion,
+          connectionName: summary.connectionName,
+          status: summary.status,
+          steps: summary.steps
+        }
+      })
+    },
+    {
       name: 'ops_docker_ps',
       description:
         '查看指定 SSH 主机上的 Docker 版本、容器列表与 Compose 项目（只读）。只执行固定的 docker version / ps / compose ls 命令，不接受任意 Docker 参数。返回容器 ID 短值、名称、镜像、状态、健康、项目与端口摘要。',
@@ -1458,6 +1644,127 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           action,
           ok: result.ok,
           message: result.message
+        }
+      })
+    },
+    {
+      name: 'ops_service_status',
+      description:
+        '查询指定 SSH 主机上的服务运行状态（只读）。systemd 后端读取固定 systemctl show/status、ps、ss 输出；进程后端按进程匹配串或端口查询。返回状态、主 PID、监听端口、进程与详情摘要。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          unit: { type: 'string', description: '服务单元名，如 sshd.service；进程后端用于显示' },
+          backend: { type: 'string', enum: ['systemd', 'process'], description: '默认 systemd' },
+          pattern: { type: 'string', description: '进程后端匹配串' },
+          port: { type: 'integer', minimum: 1, maximum: 65535, description: '进程后端监听端口' }
+        },
+        required: ['connectionId', 'unit'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_service_status', async (input) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const unit = requiredString(input, 'unit')
+        const backend = input.backend === 'process' ? 'process' : 'systemd'
+        const pattern = typeof input.pattern === 'string' ? input.pattern : undefined
+        const port = typeof input.port === 'number' ? input.port : undefined
+        const status = await getServiceStatus({ connectionId, unit, backend, pattern, port })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return summarizeServiceStatus(status)
+      })
+    },
+    {
+      name: 'ops_service_logs',
+      description:
+        '读取指定服务的日志尾部（只读）。默认读取 journal 最近 200 行，最多 2000 行；file 仅允许 /var/log/ 下的绝对路径。返回尾部 4000 字符，完整输出显示在工作区。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          unit: { type: 'string', description: '服务单元名' },
+          lines: { type: 'integer', minimum: 1, maximum: 2000, description: '读取行数，默认 200' },
+          file: { type: 'string', description: '可选：/var/log/ 下的日志文件' }
+        },
+        required: ['connectionId', 'unit'],
+        additionalProperties: false
+      },
+      handler: guarded('ops_service_logs', async (input) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const unit = requiredString(input, 'unit')
+        const lines = optionalNumber(input, 'lines') ?? 200
+        const file = typeof input.file === 'string' ? input.file : undefined
+        const result = await getServiceLogs({ connectionId, unit, lines, file })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return summarizeServiceLogs(result, unit, lines)
+      })
+    },
+    {
+      name: 'ops_service_action',
+      description:
+        '启动、停止、重启或重载指定 systemd 服务（写/执行类，必须用户审批）。只允许 start / stop / restart / reload；审批弹层展示目标、单元、动作、当前状态与预览有效期；执行前复核连接与服务状态，变化则拒绝。',
+      write: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          unit: { type: 'string', description: 'systemd 服务单元名' },
+          action: {
+            type: 'string',
+            enum: ['start', 'stop', 'restart', 'reload'],
+            description: '服务动作'
+          }
+        },
+        required: ['connectionId', 'unit', 'action'],
+        additionalProperties: false
+      },
+      handler: guardedWrite('ops_service_action', async (input, markApproval) => {
+        const connectionId = requiredString(input, 'connectionId')
+        const unit = requiredString(input, 'unit')
+        const rawAction = requiredString(input, 'action')
+        if (
+          rawAction !== 'start' &&
+          rawAction !== 'stop' &&
+          rawAction !== 'restart' &&
+          rawAction !== 'reload'
+        ) {
+          throw new Error('action 只允许 start / stop / restart / reload')
+        }
+        const action: ServiceAction = rawAction
+
+        const preview = await prepareServiceAction(
+          { connectionId, unit, action },
+          { origin: 'agent' }
+        )
+        assertInScope(options.scope(), preview.connectionId)
+
+        const labels: Record<ServiceAction, string> = {
+          start: '启动',
+          stop: '停止',
+          restart: '重启',
+          reload: '重载'
+        }
+        const approved = await options.requestApproval({
+          title: `${labels[action]}服务「${preview.unit}」`,
+          kind: 'execute',
+          connectionId: preview.connectionId,
+          detail: serviceActionApprovalDetail(preview)
+        })
+        markApproval(approved ? 'allowed' : 'denied')
+        if (!approved) throw new Error('用户拒绝服务操作，已取消')
+
+        const result = await executeServiceAction({
+          previewId: preview.previewId,
+          approvalId: randomUUID()
+        })
+        options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
+        return {
+          connectionId,
+          unit: preview.unit,
+          action,
+          ok: result.ok,
+          message: result.message,
+          state: result.status?.state
         }
       })
     },

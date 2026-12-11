@@ -17,6 +17,8 @@ import { registerQueryController } from './controllers/query.controller'
 import { registerRedisController } from './controllers/redis.controller'
 import { registerScheduledController } from './controllers/scheduled.controller'
 import { registerScriptController } from './controllers/script.controller'
+import { registerServiceController } from './controllers/service.controller'
+import { registerRunbookController } from './controllers/runbook.controller'
 import { registerSqlObjectsController } from './controllers/sql-objects.controller'
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
@@ -99,6 +101,8 @@ void app.whenReady().then(async () => {
   registerMongodbController(ipc)
   registerSshController(ipc)
   registerScriptController(ipc)
+  registerServiceController(ipc)
+  registerRunbookController(ipc)
   registerDockerController(ipc)
   registerFaultController(ipc)
   registerAiController(ipc)

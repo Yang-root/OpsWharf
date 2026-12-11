@@ -1,0 +1,309 @@
+import { randomUUID } from 'node:crypto'
+import type {
+  RunbookDefinition,
+  RunbookInput,
+  RunbookRunDetail,
+  RunbookRunInput,
+  RunbookRunSummary,
+  RunbookStep,
+  RunbookStepResult
+} from '../../shared/api'
+import { appendAiAudit } from '../ai/audit'
+import { readConnections } from '../models/connection.repository'
+import {
+  appendRunbookRun,
+  appendRunbookVersion,
+  getRunbookRunDetail,
+  listRunbookRunSummaries,
+  readCustomRunbooks,
+  removeRunbookVersions
+} from '../models/runbook.repository'
+import { getDockerOverview } from './docker.service'
+import {
+  BUILTIN_RUNBOOKS,
+  RUNBOOK_TOOL_SPECS,
+  resolveStepParams,
+  resolveStepValues,
+  validateResolvedStepParams,
+  validateRunbookInput
+} from './runbook.model'
+import { executeServiceAction, getServiceLogs, getServiceStatus, prepareServiceAction } from './service.service'
+import { readConnectionMetrics } from './ssh.service'
+
+export interface RunbookRunOptions {
+  origin?: 'ui' | 'agent'
+  approvedWrite?: boolean
+  confirmedName?: string
+}
+
+function latestById(items: RunbookDefinition[]): RunbookDefinition[] {
+  const map = new Map<string, RunbookDefinition>()
+  for (const item of items) {
+    const current = map.get(item.id)
+    if (!current || item.version > current.version) map.set(item.id, item)
+  }
+  return [...map.values()]
+}
+
+export async function listRunbooks(): Promise<RunbookDefinition[]> {
+  const custom = latestById(await readCustomRunbooks())
+  return [...BUILTIN_RUNBOOKS, ...custom].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+}
+
+export async function getRunbook(id: string, version?: number): Promise<RunbookDefinition> {
+  if (typeof id !== 'string' || !id.trim()) throw new Error('手册 ID 不能为空')
+  const builtin = BUILTIN_RUNBOOKS.find((item) => item.id === id)
+  if (builtin) {
+    if (version !== undefined && version !== builtin.version) throw new Error('手册版本不存在')
+    return builtin
+  }
+  const items = (await readCustomRunbooks()).filter((item) => item.id === id)
+  if (items.length === 0) throw new Error('手册不存在')
+  if (version !== undefined) {
+    const matched = items.find((item) => item.version === version)
+    if (!matched) throw new Error('手册版本不存在')
+    return matched
+  }
+  return items.sort((a, b) => b.version - a.version)[0]
+}
+
+export async function saveRunbook(input: RunbookInput): Promise<RunbookDefinition> {
+  const valid = validateRunbookInput(input)
+  if (valid.id && BUILTIN_RUNBOOKS.some((item) => item.id === valid.id)) {
+    throw new Error('内置手册不可修改，请另存为自定义手册')
+  }
+  const id = valid.id ?? randomUUID()
+  const existing = (await readCustomRunbooks()).filter((item) => item.id === id)
+  const version = existing.reduce((max, item) => Math.max(max, item.version), 0) + 1
+  const now = new Date().toISOString()
+  const definition: RunbookDefinition = {
+    id,
+    name: valid.name,
+    version,
+    description: valid.description,
+    parameters: valid.parameters,
+    steps: valid.steps,
+    ...(valid.verification ? { verification: valid.verification } : {}),
+    ...(valid.recovery ? { recovery: valid.recovery } : {}),
+    builtin: false,
+    createdAt: existing[0]?.createdAt ?? now,
+    updatedAt: now
+  }
+  return appendRunbookVersion(definition)
+}
+
+export async function removeRunbook(id: string): Promise<void> {
+  if (BUILTIN_RUNBOOKS.some((item) => item.id === id)) throw new Error('内置手册不可删除')
+  await removeRunbookVersions(id)
+}
+
+async function stepSummary(
+  step: RunbookStep,
+  params: Record<string, unknown>,
+  connectionId: string,
+  options: RunbookRunOptions
+): Promise<string> {
+  switch (step.tool) {
+    case 'service.status': {
+      const status = await getServiceStatus({
+        connectionId,
+        unit: String(params.unit),
+        backend: params.backend === 'process' ? 'process' : 'systemd',
+        ...(params.pattern !== undefined ? { pattern: String(params.pattern) } : {}),
+        ...(params.port !== undefined ? { port: Number(params.port) } : {})
+      })
+      return `${status.state}/${status.subState || '-'}，PID ${status.mainPid ?? '—'}，端口 ${
+        status.ports.length > 0 ? status.ports.join(',') : '—'
+      }`
+    }
+    case 'service.logs': {
+      const logs = await getServiceLogs({
+        connectionId,
+        unit: String(params.unit),
+        ...(params.lines !== undefined ? { lines: Number(params.lines) } : {}),
+        ...(params.file !== undefined ? { file: String(params.file) } : {})
+      })
+      return `${logs.source}，${logs.text.split(/\r?\n/).length} 行${logs.truncated ? '（截断）' : ''}`
+    }
+    case 'service.action': {
+      const preview = await prepareServiceAction(
+        {
+          connectionId,
+          unit: String(params.unit),
+          action: params.action as 'start' | 'stop' | 'restart' | 'reload'
+        },
+        { origin: options.origin === 'agent' ? 'agent' : 'ui' }
+      )
+      const result = await executeServiceAction({
+        previewId: preview.previewId,
+        ...(options.origin === 'agent' ? { approvalId: randomUUID() } : {}),
+        ...(options.confirmedName ? { confirmedName: options.confirmedName } : {})
+      })
+      return `${result.message}（${result.status?.state ?? 'unknown'}）`
+    }
+    case 'ssh.metrics': {
+      const metrics = await readConnectionMetrics(connectionId)
+      return JSON.stringify(metrics).slice(0, 600)
+    }
+    case 'docker.ps': {
+      const overview = await getDockerOverview({ connectionId })
+      const running = overview.containers.filter((item) => item.state === 'running').length
+      return `${overview.containers.length} 个容器，${running} 个运行中`
+    }
+    default:
+      throw new Error(`未注册的工具：${String(step.tool)}`)
+  }
+}
+
+function timeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label}超时`)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
+
+async function executeStep(
+  step: RunbookStep,
+  values: Record<string, unknown>,
+  connectionId: string,
+  options: RunbookRunOptions
+): Promise<RunbookStepResult> {
+  const started = Date.now()
+  try {
+    if (RUNBOOK_TOOL_SPECS[step.tool].kind === 'write' && !options.approvedWrite) {
+      throw new Error('手册包含写步骤，需要先审批')
+    }
+    const params = validateResolvedStepParams(step.tool, resolveStepParams(step, values))
+    const summary = await timeout(
+      stepSummary(step, params, connectionId, options),
+      step.timeoutMs ?? 60_000,
+      step.title
+    )
+    return {
+      stepId: step.id,
+      title: step.title,
+      tool: step.tool,
+      status: 'succeeded',
+      summary,
+      durationMs: Date.now() - started
+    }
+  } catch (error) {
+    return {
+      stepId: step.id,
+      title: step.title,
+      tool: step.tool,
+      status: 'failed',
+      error: error instanceof Error ? error.message : String(error),
+      durationMs: Date.now() - started
+    }
+  }
+}
+
+export async function runRunbook(
+  input: RunbookRunInput,
+  options: RunbookRunOptions = {}
+): Promise<RunbookRunSummary> {
+  if (!input || typeof input !== 'object') throw new Error('执行参数无效')
+  const definition = await getRunbook(String(input.runbookId ?? ''))
+  const connectionId = String(input.connectionId ?? '').trim()
+  if (!connectionId) throw new Error('连接 ID 不能为空')
+  const connection = (await readConnections()).find((item) => item.id === connectionId)
+  if (!connection) throw new Error('连接不存在')
+  if (connection.type !== 'ssh') throw new Error('处理手册仅支持 SSH 连接')
+
+  const values = resolveStepValues(input.values ?? {}, definition.parameters)
+  const effectiveOptions: RunbookRunOptions = {
+    ...options,
+    approvedWrite: options.approvedWrite === true || input.approvedWrite === true,
+    ...(input.confirmedName ? { confirmedName: input.confirmedName } : {})
+  }
+  const hasWrite = [...definition.steps, ...(definition.verification ?? [])].some(
+    (step) => RUNBOOK_TOOL_SPECS[step.tool].kind === 'write'
+  )
+  if (hasWrite && !effectiveOptions.approvedWrite) throw new Error('手册包含写步骤，需要审批')
+
+  const startedAt = new Date().toISOString()
+  const steps: RunbookStepResult[] = []
+  let failed = false
+  for (const step of definition.steps) {
+    if (failed) {
+      steps.push({
+        stepId: step.id,
+        title: step.title,
+        tool: step.tool,
+        status: 'skipped',
+        error: '前序步骤失败'
+      })
+      continue
+    }
+    const result = await executeStep(step, values, connectionId, effectiveOptions)
+    steps.push(result)
+    if (result.status !== 'succeeded') failed = true
+  }
+
+  if (!failed) {
+    for (const step of definition.verification ?? []) {
+      const result = await executeStep(step, values, connectionId, effectiveOptions)
+      steps.push(result)
+      if (result.status !== 'succeeded') {
+        failed = true
+        break
+      }
+    }
+  }
+
+  const run: RunbookRunDetail = {
+    id: randomUUID(),
+    runbookId: definition.id,
+    runbookName: definition.name,
+    runbookVersion: definition.version,
+    connectionId,
+    connectionName: connection.name,
+    status: failed ? 'failed' : 'succeeded',
+    steps,
+    values,
+    startedAt,
+    finishedAt: new Date().toISOString()
+  }
+  await appendRunbookRun(run)
+  await appendAiAudit({
+    at: run.finishedAt ?? new Date().toISOString(),
+    source: effectiveOptions.origin === 'agent' ? 'agent' : 'user',
+    tool: 'ops_runbook_run',
+    connectionId,
+    status: failed ? 'error' : 'ok',
+    durationMs:
+      new Date(run.finishedAt ?? Date.now()).getTime() - new Date(run.startedAt).getTime(),
+    args: JSON.stringify({
+      connectionName: connection.name,
+      env: connection.env,
+      runbookId: definition.id,
+      runbookVersion: definition.version,
+      stepCount: steps.length,
+      valueKeys: Object.keys(values)
+    }),
+    ...(failed ? { error: '手册执行失败' } : {}),
+    approval: hasWrite ? 'allowed' : 'not_required',
+    confirmedBy: '用户'
+  })
+  const { values: _values, ...summary } = run
+  return summary
+}
+
+export async function listRunbookRuns(limit?: number): Promise<RunbookRunSummary[]> {
+  return listRunbookRunSummaries(limit)
+}
+
+export async function getRunbookRun(runId: string): Promise<RunbookRunDetail> {
+  if (typeof runId !== 'string' || !runId.trim()) throw new Error('执行 ID 不能为空')
+  return getRunbookRunDetail(runId)
+}

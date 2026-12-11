@@ -1,5 +1,6 @@
 import {
   Bell,
+  BookOpen,
   Boxes,
   CalendarClock,
   ClipboardCheck,
@@ -192,6 +193,21 @@ export function CommandPalette() {
         ),
         run: () => {
           setView('inspection')
+          closePalette()
+        }
+      },
+      {
+        id: 'action-runbooks',
+        group: '操作',
+        label: '打开处理手册',
+        hint: '版本化步骤 / 前置条件 / 执行历史',
+        icon: (
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
+            <BookOpen size={14} />
+          </span>
+        ),
+        run: () => {
+          setView('runbooks')
           closePalette()
         }
       },

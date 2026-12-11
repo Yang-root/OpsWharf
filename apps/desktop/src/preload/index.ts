@@ -56,6 +56,8 @@ import type {
   RedisOverviewInput,
   RedisScanInput,
   RedisWriteInput,
+  RunbookInput,
+  RunbookRunInput,
   ScheduledChangeEvent,
   ScheduledRunQueryInput,
   ScheduledTaskInput,
@@ -65,6 +67,10 @@ import type {
   ScriptPrepareInput,
   ScriptRunEvent,
   ScriptRunQueryInput,
+  ServiceActionExecuteInput,
+  ServiceActionPrepareInput,
+  ServiceLogsInput,
+  ServiceStatusInput,
   SshCloseEvent,
   SshConnectInput,
   SshDataEvent,
@@ -90,9 +96,9 @@ function toError(error: unknown): Error {
   return new Error(raw.replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, ''))
 }
 
-async function invoke<T>(channel: string, payload?: unknown): Promise<T> {
+async function invoke<T>(channel: string, ...payload: unknown[]): Promise<T> {
   try {
-    return (await ipcRenderer.invoke(channel, payload)) as T
+    return (await ipcRenderer.invoke(channel, ...payload)) as T
   } catch (error) {
     throw toError(error)
   }
@@ -258,6 +264,21 @@ const api: DesktopApi = {
     logs: (input: DockerLogsInput) => invoke('docker:logs', input),
     prepareAction: (input: DockerActionPrepareInput) => invoke('docker:prepareAction', input),
     executeAction: (input: DockerActionExecuteInput) => invoke('docker:executeAction', input)
+  },
+  service: {
+    status: (input: ServiceStatusInput) => invoke('service:status', input),
+    logs: (input: ServiceLogsInput) => invoke('service:logs', input),
+    prepareAction: (input: ServiceActionPrepareInput) => invoke('service:prepareAction', input),
+    executeAction: (input: ServiceActionExecuteInput) => invoke('service:executeAction', input)
+  },
+  runbooks: {
+    list: () => invoke('runbooks:list'),
+    detail: (id: string, version?: number) => invoke('runbooks:detail', id, version),
+    save: (input: RunbookInput) => invoke('runbooks:save', input),
+    remove: (id: string) => invoke('runbooks:remove', id),
+    run: (input: RunbookRunInput) => invoke('runbooks:run', input),
+    runs: (limit?: number) => invoke('runbooks:runs', limit),
+    runDetail: (runId: string) => invoke('runbooks:runDetail', runId)
   },
   deploy: {
     prepare: (input: ComposeDeployInput) => invoke('deploy:prepare', input),
