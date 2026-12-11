@@ -1773,7 +1773,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
     {
       name: 'ops_task_history',
       description:
-        '列出最近的定时巡检任务运行记录（只读）。可按任务 ID 或连接 ID 过滤，最多返回 20 条。返回任务名、状态、时间、成功 / 失败数与范围内连接的逐项结果；当前任务有作用域时，范围外连接明细会被剔除。本工具不会触发任务、补跑或修改任何记录。',
+        '列出最近的定时巡检任务运行记录（只读）。可按任务 ID 或连接 ID 过滤，最多返回 20 条。返回任务名、状态、时间、成功 / 失败数、逐项结果、AI 分析摘要与自动转故障事件计数；当前任务有作用域时，范围外连接明细与跨连接摘要会被剔除。本工具不会触发任务、补跑或修改任何记录。',
       inputSchema: {
         type: 'object',
         properties: {

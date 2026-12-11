@@ -14,7 +14,13 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { confirmAction } from '../../lib/feedback'
-import type { ScheduledRunRecord, ScheduledRunStatus, ScheduledTask } from '@shared/api'
+import type {
+  InspectionAnomalySeverity,
+  ScheduledAnalysisStatus,
+  ScheduledRunRecord,
+  ScheduledRunStatus,
+  ScheduledTask
+} from '@shared/api'
 import { useConnectionStore } from '../../stores/connection.store'
 import { useScheduledStore } from '../../stores/scheduled.store'
 import { ScheduledTaskDialog } from './ScheduledTaskDialog'
@@ -24,6 +30,18 @@ const STATUS_META: Record<ScheduledRunStatus, { label: string; className: string
   partial: { label: '部分失败', className: 'chip-warn' },
   failed: { label: '失败', className: 'chip-danger' },
   skipped: { label: '已跳过', className: 'chip-info' }
+}
+
+const ANALYSIS_META: Record<ScheduledAnalysisStatus, { label: string; className: string }> = {
+  ok: { label: 'AI 摘要', className: 'chip-success' },
+  unavailable: { label: 'AI 不可用', className: 'chip-info' },
+  failed: { label: 'AI 失败', className: 'chip-danger' }
+}
+
+const SEVERITY_CLASS: Record<InspectionAnomalySeverity, string> = {
+  info: 'text-muted',
+  warning: 'text-warn',
+  critical: 'text-danger'
 }
 
 function formatTime(iso: string | null): string {
@@ -38,6 +56,72 @@ function formatDuration(ms: number): string {
 
 function TriggerBadge({ trigger }: { trigger: ScheduledRunRecord['trigger'] }) {
   return <span className="chip shrink-0">{trigger === 'manual' ? '手动' : '定时'}</span>
+}
+
+function AnalysisBlock({ analysis }: { analysis: NonNullable<ScheduledRunRecord['analysis']> }) {
+  const meta = ANALYSIS_META[analysis.status]
+  return (
+    <div className="rounded-md border border-line bg-panel px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`chip shrink-0 ${meta.className}`}>{meta.label}</span>
+        {analysis.model && (
+          <span className="shrink-0 font-mono text-[12px] text-muted">{analysis.model}</span>
+        )}
+        {analysis.degraded && (
+          <span className="shrink-0 text-[12px] text-muted">输出非结构化，已降级为文本</span>
+        )}
+        <span className="ml-auto shrink-0 font-mono text-[12px] text-muted">
+          {formatDuration(analysis.durationMs)}
+        </span>
+      </div>
+
+      {analysis.summary && (
+        <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-4 text-ink/85">
+          {analysis.summary}
+        </p>
+      )}
+      {analysis.error && (
+        <p className="mt-1 break-words text-[12px] leading-4 text-danger">{analysis.error}</p>
+      )}
+
+      {analysis.findings.length > 0 && (
+        <ul className="mt-1.5 space-y-0.5">
+          {analysis.findings.map((finding, index) => (
+            <li key={`${finding.title}-${index}`} className="text-[12px] leading-4">
+              <span className={`font-medium ${SEVERITY_CLASS[finding.severity]}`}>
+                [{finding.severity}] {finding.title}
+              </span>
+              {finding.detail && <span className="text-muted">：{finding.detail}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {analysis.recommendations.length > 0 && (
+        <div className="mt-1.5">
+          <p className="text-[12px] text-muted">建议</p>
+          <ul className="mt-0.5 space-y-0.5">
+            {analysis.recommendations.map((item, index) => (
+              <li key={`${item}-${index}`} className="text-[12px] leading-4 text-ink/80">
+                · {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {analysis.anomalies.length > 0 && (
+        <p className="mt-1.5 text-[12px] text-muted">
+          确定性异常 {analysis.anomalies.length} 条：
+          {analysis.anomalies
+            .slice(0, 3)
+            .map((item) => item.title)
+            .join('；')}
+          {analysis.anomalies.length > 3 ? ' 等' : ''}
+        </p>
+      )}
+    </div>
+  )
 }
 
 function RunRow({ run }: { run: ScheduledRunRecord }) {
@@ -96,6 +180,22 @@ function RunRow({ run }: { run: ScheduledRunRecord }) {
           <p className="flex items-center gap-1.5 text-[12px] text-success">
             <CheckCircle2 size={11} />
             {run.items.length} 个连接全部成功
+          </p>
+        )}
+
+        {run.analysis && <AnalysisBlock analysis={run.analysis} />}
+
+        {run.faults && (
+          <p
+            className={`rounded-md border px-2 py-1.5 text-[12px] ${
+              run.faults.created > 0
+                ? 'border-warn/25 bg-warn/10 text-warn'
+                : 'border-line bg-panel text-muted'
+            }`}
+          >
+            自动建立 {run.faults.created} 个故障事件
+            {run.faults.skipped > 0 ? `，跳过 ${run.faults.skipped} 个` : ''}
+            {run.faults.error ? ` · ${run.faults.error}` : ''}
           </p>
         )}
       </div>
@@ -342,6 +442,8 @@ export function ScheduledView() {
                     ['下次执行', selected.enabled ? formatTime(selected.nextRunAt) : '已暂停'],
                     ['失败重试', `${selected.maxRetries} 次（仅失败连接）`],
                     ['并发上限', `${selected.concurrency} 个实例`],
+                    ['AI 分析', selected.aiAnalysis ? '开启' : '关闭'],
+                    ['异常转故障', selected.autoFault ? '开启' : '关闭'],
                     [
                       '最近结果',
                       selected.lastRun

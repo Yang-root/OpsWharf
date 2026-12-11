@@ -232,7 +232,8 @@ export async function createFaultEvent(input: FaultCreateInput): Promise<FaultEv
   if (
     input.source !== 'manual' &&
     input.source !== 'deploy' &&
-    input.source !== 'monitor'
+    input.source !== 'monitor' &&
+    input.source !== 'inspection'
   ) {
     throw new Error('故障事件来源无效')
   }

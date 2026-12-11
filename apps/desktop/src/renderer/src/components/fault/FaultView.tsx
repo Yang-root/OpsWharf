@@ -54,7 +54,8 @@ const STATUS_META: Record<FaultEventStatus, { label: string; className: string }
 const SOURCE_LABEL: Record<string, string> = {
   manual: '手动',
   deploy: '部署失败',
-  monitor: '健康观察'
+  monitor: '健康观察',
+  inspection: '巡检'
 }
 
 const SEVERITY_META: Record<FaultSeverity, { label: string; badge: string }> = {

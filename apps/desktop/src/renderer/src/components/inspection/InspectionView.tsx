@@ -13,7 +13,13 @@ import {
   X
 } from 'lucide-react'
 import { useEffect } from 'react'
-import type { InspectionReportItem, InspectionType, QueryCell, SshMetrics } from '@shared/api'
+import type {
+  InspectionContainerHealth,
+  InspectionReportItem,
+  InspectionType,
+  QueryCell,
+  SshMetrics
+} from '@shared/api'
 import { useConnectionStore } from '../../stores/connection.store'
 import {
   INSPECTION_MAX_CONNECTIONS,
@@ -162,6 +168,74 @@ function ResultTable({
   )
 }
 
+const CONTAINER_HEALTH_LABEL: Record<InspectionContainerHealth['health'], string> = {
+  healthy: '健康',
+  unhealthy: '不健康',
+  starting: '启动中',
+  none: '无检查'
+}
+
+function ContainerTable({ containers }: { containers: InspectionContainerHealth[] }) {
+  if (containers.length === 0) {
+    return <p className="text-[12px] text-muted">未发现容器</p>
+  }
+
+  return (
+    <div className="max-h-64 overflow-auto rounded-lg border border-line">
+      <table className="w-full border-collapse text-[12px]">
+        <thead className="sticky top-0 z-10 bg-panel-soft">
+          <tr>
+            {['容器', '状态', '健康', '项目 / 服务', '镜像'].map((column) => (
+              <th
+                key={column}
+                className="whitespace-nowrap border-b border-line px-2 py-1.5 text-left font-medium text-muted"
+              >
+                {column}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {containers.map((container) => {
+            const danger =
+              container.health === 'unhealthy' ||
+              container.state === 'exited' ||
+              container.state === 'dead'
+            const warn = container.state === 'restarting'
+            return (
+              <tr
+                key={container.id}
+                className={
+                  danger ? 'bg-danger/10 text-danger' : warn ? 'bg-warn/10 text-warn' : 'hover:bg-panel-soft/60'
+                }
+              >
+                <td className="max-w-48 truncate whitespace-nowrap border-b border-line/50 px-2 py-1 font-mono">
+                  <span title={container.id}>{container.name}</span>
+                </td>
+                <td className="whitespace-nowrap border-b border-line/50 px-2 py-1 font-mono">
+                  {container.state}
+                </td>
+                <td className="whitespace-nowrap border-b border-line/50 px-2 py-1">
+                  {CONTAINER_HEALTH_LABEL[container.health] ?? container.health}
+                </td>
+                <td className="max-w-48 truncate whitespace-nowrap border-b border-line/50 px-2 py-1 font-mono">
+                  {[container.project, container.service].filter(Boolean).join(' / ') || '—'}
+                </td>
+                <td
+                  className="max-w-64 truncate whitespace-nowrap border-b border-line/50 px-2 py-1 font-mono"
+                  title={container.image}
+                >
+                  {container.image}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 function ReportItem({ item }: { item: InspectionReportItem }) {
   return (
     <details
@@ -206,6 +280,8 @@ function ReportItem({ item }: { item: InspectionReportItem }) {
         )}
 
         {item.ok && item.metrics && <MetricsView metrics={item.metrics} />}
+
+        {item.ok && item.containers && <ContainerTable containers={item.containers} />}
       </div>
     </details>
   )

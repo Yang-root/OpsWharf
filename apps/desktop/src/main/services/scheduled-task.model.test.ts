@@ -16,7 +16,9 @@ const BASE_INPUT: ScheduledTaskInput = {
   cron: '0 2 * * *',
   enabled: true,
   maxRetries: 1,
-  concurrency: 1
+  concurrency: 1,
+  aiAnalysis: false,
+  autoFault: false
 }
 
 describe('cron 校验', () => {
@@ -97,6 +99,21 @@ describe('任务入参归一化', () => {
 
   it('拒绝非法 cron', () => {
     expect(() => normalizeTaskInput({ ...BASE_INPUT, cron: '0 2 * *' })).toThrow()
+  })
+
+  it('AI 分析与转事件开关按布尔值归一化，缺省为关闭', () => {
+    expect(normalizeTaskInput(BASE_INPUT).aiAnalysis).toBe(false)
+    expect(normalizeTaskInput(BASE_INPUT).autoFault).toBe(false)
+    const enabled = normalizeTaskInput({ ...BASE_INPUT, aiAnalysis: true, autoFault: true })
+    expect(enabled.aiAnalysis).toBe(true)
+    expect(enabled.autoFault).toBe(true)
+    const falsy = normalizeTaskInput({
+      ...BASE_INPUT,
+      aiAnalysis: 'yes' as unknown as boolean,
+      autoFault: 1 as unknown as boolean
+    })
+    expect(falsy.aiAnalysis).toBe(false)
+    expect(falsy.autoFault).toBe(false)
   })
 })
 

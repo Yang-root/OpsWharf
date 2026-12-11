@@ -27,6 +27,8 @@ export interface NormalizedTaskInput {
   enabled: boolean
   maxRetries: number
   concurrency: number
+  aiAnalysis: boolean
+  autoFault: boolean
 }
 
 export function normalizeCronExpression(expression: string): string {
@@ -107,7 +109,9 @@ export function normalizeTaskInput(input: ScheduledTaskInput): NormalizedTaskInp
     cron: cron.normalized,
     enabled: input.enabled,
     maxRetries: ensureInteger(input.maxRetries, 0, MAX_TASK_RETRIES, '失败重试次数'),
-    concurrency: ensureInteger(input.concurrency, 1, MAX_TASK_CONCURRENCY, '并发上限')
+    concurrency: ensureInteger(input.concurrency, 1, MAX_TASK_CONCURRENCY, '并发上限'),
+    aiAnalysis: input.aiAnalysis === true,
+    autoFault: input.autoFault === true
   }
 }
 

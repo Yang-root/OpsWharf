@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { app, type WebContents } from 'electron'
+import { app, BrowserWindow, type WebContents } from 'electron'
 import type {
   AiApprovalInput,
   AiApprovalOption,
@@ -115,6 +115,8 @@ class AiEngine {
   private copilotSessionId: string | null = null
   private scope: ReadonlySet<string> | null = null
   private inflight = new Set<string>()
+  /** 后台分析会话：无 MCP 工具、无审批，只收集文本。 */
+  private analyses = new Map<string, { chunks: string[] }>()
   private approvals = new Map<
     string,
     {
@@ -219,6 +221,54 @@ class AiEngine {
     return { accepted: true }
   }
 
+  /**
+   * 后台分析：独立会话、不挂载任何 MCP 工具、不弹审批，只返回模型文本。
+   * 无窗口或引擎无法启动时直接抛错，由调用方标记为不可用。
+   */
+  async analyze(
+    promptText: string,
+    timeoutMs = 90_000
+  ): Promise<{ text: string; model: string | null }> {
+    const text = promptText.trim()
+    if (!text) throw new Error('分析内容不能为空')
+
+    const owner = BrowserWindow.getAllWindows().find((win) => !win.isDestroyed())?.webContents
+    if (!owner) throw new Error('没有可用窗口，无法启动 AI 引擎')
+    await this.start(owner)
+
+    const client = this.client
+    if (!client) throw new Error('AI 引擎尚未启动')
+    const sessionId = await this.newSession(client, app.getPath('home'), [], '巡检分析')
+    this.analyses.set(sessionId, { chunks: [] })
+    // 超时后主动取消，避免模型继续生成占用额度
+    const timer = setTimeout(() => {
+      try {
+        client.notify('session/cancel', { sessionId })
+      } catch {
+        // 连接已断开时不追加错误
+      }
+    }, timeoutMs)
+    timer.unref?.()
+
+    try {
+      await client.request<{ stopReason?: string }>(
+        'session/prompt',
+        { sessionId, prompt: [{ type: 'text', text }] },
+        timeoutMs
+      )
+      const collected = this.analyses.get(sessionId)?.chunks.join('').trim() ?? ''
+      if (!collected) throw new Error('AI 未返回分析内容')
+      this.usage.noteRequest('agent')
+      this.publishUsage()
+      return { text: collected, model: DSH_MODEL }
+    } finally {
+      clearTimeout(timer)
+      this.analyses.delete(sessionId)
+      // 分析会话是短生命周期，结束后主动关闭避免在子进程中累积
+      await client.request('session/close', { sessionId }, 2000).catch(() => {})
+    }
+  }
+
   /** 记忆读取或注入失败时退回原始文本，记忆不阻断对话。 */
   private async buildAgentPrompt(
     text: string,
@@ -303,7 +353,7 @@ class AiEngine {
   async stop(): Promise<void> {
     this.stopping = true
     const client = this.client
-    const active = [...this.sessions.keys()]
+    const active = [...this.sessions.keys(), ...this.analyses.keys()]
 
     if (client) {
       for (const sessionId of active) {
@@ -586,12 +636,23 @@ class AiEngine {
     if (method !== 'session/update') return
     const payload = params as { sessionId?: unknown; update?: unknown }
     if (typeof payload.sessionId !== 'string') return
-    const mode = this.sessions.get(payload.sessionId)
-    if (!mode) return
     if (!payload.update || typeof payload.update !== 'object') return
 
     const update = payload.update as Record<string, unknown>
     const kind = update.sessionUpdate
+
+    // 后台分析会话只收集文本，不进入界面事件流
+    const analysis = this.analyses.get(payload.sessionId)
+    if (analysis) {
+      if (kind === 'agent_message_chunk') {
+        const text = contentText(update.content)
+        if (text) analysis.chunks.push(text)
+      }
+      return
+    }
+
+    const mode = this.sessions.get(payload.sessionId)
+    if (!mode) return
 
     if (kind === 'usage_update') {
       this.usage.sample(mode, update.used, update.size)
@@ -643,6 +704,10 @@ class AiEngine {
       options?: unknown
     }
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : ''
+    // 分析会话没有工具，任何权限请求一律拒绝
+    if (this.analyses.has(sessionId)) {
+      return { outcome: { outcome: 'cancelled' } }
+    }
     const mode = (sessionId && this.sessions.get(sessionId)) || 'agent'
     const toolCall = payload.toolCall ?? {}
     const kind = typeof toolCall.kind === 'string' ? toolCall.kind : ''
@@ -884,6 +949,7 @@ class AiEngine {
     this.copilotSessionId = null
     this.sessions.clear()
     this.inflight.clear()
+    this.analyses.clear()
     if (client) await client.dispose()
 
     const mcp = this.mcp

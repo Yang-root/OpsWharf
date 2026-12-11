@@ -413,6 +413,20 @@ export interface InspectionTemplateSummary {
   type: InspectionType
   name: string
   description: string
+  /** 该模板的异常可转为 046 故障事件（首期仅容器健康巡检） */
+  supportsFault?: boolean
+}
+
+/** 容器健康巡检结果：只读 docker ps 的稳定字段。 */
+export interface InspectionContainerHealth {
+  id: string
+  name: string
+  image: string
+  state: 'running' | 'exited' | 'paused' | 'restarting' | 'created' | 'dead'
+  health: DockerHealthState
+  project: string
+  service: string
+  status: string
 }
 
 export interface InspectionRunInput {
@@ -442,6 +456,8 @@ export interface InspectionReportItem {
   query?: InspectionQueryData
   redis?: InspectionRedisData
   metrics?: SshMetrics
+  /** 容器健康巡检结果 */
+  containers?: InspectionContainerHealth[]
 }
 
 export interface InspectionReport {
@@ -468,6 +484,53 @@ export interface InspectionExportResult {
   path?: string
 }
 
+/** 巡检异常：确定性识别，不依赖模型。 */
+export type InspectionAnomalyKind = 'connection-failed' | 'container-health'
+export type InspectionAnomalySeverity = 'info' | 'warning' | 'critical'
+
+export interface InspectionAnomaly {
+  id: string
+  connectionId: string
+  connectionName: string
+  kind: InspectionAnomalyKind
+  severity: InspectionAnomalySeverity
+  title: string
+  detail: string
+  containerId?: string
+  containerName?: string
+}
+
+export type ScheduledAnalysisStatus = 'ok' | 'failed' | 'unavailable'
+
+export interface ScheduledAnalysisFinding {
+  severity: InspectionAnomalySeverity
+  title: string
+  detail: string
+}
+
+/** 定时任务运行后的 AI 分析结果；失败不改变巡检运行状态。 */
+export interface ScheduledAnalysis {
+  status: ScheduledAnalysisStatus
+  /** 模型摘要；失败时为空字符串 */
+  summary: string
+  findings: ScheduledAnalysisFinding[]
+  recommendations: string[]
+  /** 确定性异常，不依赖模型 */
+  anomalies: InspectionAnomaly[]
+  model: string | null
+  durationMs: number
+  /** 模型输出无法解析为 JSON 时为 true，此时 summary 为原始文本摘要 */
+  degraded?: boolean
+  error?: string
+}
+
+export interface ScheduledFaultOutcome {
+  created: number
+  skipped: number
+  eventIds: string[]
+  error?: string
+}
+
 /** 定时任务：复用巡检模板，不接受自定义 SQL 或命令。 */
 export interface ScheduledTaskInput {
   id?: string
@@ -481,6 +544,10 @@ export interface ScheduledTaskInput {
   maxRetries: number
   /** 同一任务允许同时运行的实例数，1–3 */
   concurrency: number
+  /** 运行后 AI 分析，默认 false */
+  aiAnalysis: boolean
+  /** 异常自动转故障事件，默认 false；仅 supportsFault 模板可用 */
+  autoFault: boolean
 }
 
 export type ScheduledRunStatus = 'success' | 'partial' | 'failed' | 'skipped'
@@ -512,6 +579,10 @@ export interface ScheduledRunRecord {
   /** skipped 的跳过原因或批次级失败原因 */
   message?: string
   items: ScheduledRunConnectionResult[]
+  /** 运行后 AI 分析（任务开启时存在） */
+  analysis?: ScheduledAnalysis
+  /** 异常转故障事件结果（任务开启时存在） */
+  faults?: ScheduledFaultOutcome
 }
 
 export interface ScheduledTask {
@@ -524,6 +595,8 @@ export interface ScheduledTask {
   enabled: boolean
   maxRetries: number
   concurrency: number
+  aiAnalysis: boolean
+  autoFault: boolean
   createdAt: string
   updatedAt: string
   /** 仅启用任务返回；暂停或表达式无效为 null */
@@ -1502,7 +1575,7 @@ export interface DeployEvent {
 }
 
 /** 故障事件来源：手动发起 / 部署健康失败 / 健康观察任务。 */
-export type FaultEventSource = 'manual' | 'deploy' | 'monitor'
+export type FaultEventSource = 'manual' | 'deploy' | 'monitor' | 'inspection'
 
 export type FaultEventStatus =
   | 'open'
