@@ -40,6 +40,9 @@ import type {
   HandoverGenerateInput,
   InspectionExportInput,
   InspectionRunInput,
+  KnowledgeLibraryQueryInput,
+  KnowledgeMetadataInput,
+  KnowledgeSearchInput,
   MongoAggregateInput,
   MongoCollectionInput,
   MongoCountInput,
@@ -394,6 +397,14 @@ const api: DesktopApi = {
     review: (input: PostmortemReviewInput) => invoke('postmortem:review', input),
     knowledge: (input?: PostmortemKnowledgeQueryInput) =>
       invoke('postmortem:knowledge', input)
+  },
+  knowledge: {
+    library: (input?: KnowledgeLibraryQueryInput) => invoke('knowledge:library', input),
+    detail: (documentId: string) => invoke('knowledge:detail', documentId),
+    search: (input: KnowledgeSearchInput) => invoke('knowledge:search', input),
+    pickImport: () => invoke('knowledge:pickImport'),
+    update: (input: KnowledgeMetadataInput) => invoke('knowledge:update', input),
+    remove: (documentId: string) => invoke('knowledge:remove', documentId)
   },
   ai: {
     status: () => invoke('ai:status'),

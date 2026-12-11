@@ -16,6 +16,7 @@ import { StorageGovernanceView } from './components/storage/StorageGovernanceVie
 import { ScheduledView } from './components/scheduled/ScheduledView'
 import { RunbooksView } from './components/runbooks/RunbooksView'
 import { ReleaseCenterView } from './components/releases/ReleaseCenterView'
+import { KnowledgeBaseView } from './components/knowledge/KnowledgeBaseView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
@@ -142,6 +143,8 @@ export default function App() {
                 <RunbooksView />
               ) : view === 'releases' ? (
                 <ReleaseCenterView />
+              ) : view === 'knowledge' ? (
+                <KnowledgeBaseView />
               ) : view === 'handover' ? (
                 <HandoverView />
               ) : view === 'storage' ? (

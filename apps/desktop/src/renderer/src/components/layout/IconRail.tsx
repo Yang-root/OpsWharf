@@ -1,4 +1,4 @@
-import { Bell, BookOpen, CalendarClock, ClipboardCheck, ClipboardList, Command, HardDrive, LayoutDashboard, LayoutGrid, Moon, Rocket, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
+import { Bell, BookOpen, CalendarClock, ClipboardCheck, ClipboardList, Command, HardDrive, LayoutDashboard, LayoutGrid, Library, Moon, Rocket, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
 import { useAlertsStore } from '../../stores/alerts.store'
 import { useLayoutStore } from '../../stores/layout.store'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
@@ -136,6 +136,16 @@ export function IconRail() {
         >
           {renderIndicator(view === 'releases')}
           <Rocket size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('knowledge')}
+          data-tooltip="知识库"
+          aria-label="知识库"
+          className={navClass(view === 'knowledge')}
+        >
+          {renderIndicator(view === 'knowledge')}
+          <Library size={17} />
         </button>
         <button
           type="button"

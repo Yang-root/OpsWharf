@@ -13,6 +13,7 @@ import { registerDockerController } from './controllers/docker.controller'
 import { registerFaultController, shutdownFaultController } from './controllers/fault.controller'
 import { registerHandoverController } from './controllers/handover.controller'
 import { registerInspectionController } from './controllers/inspection.controller'
+import { registerKnowledgeController } from './controllers/knowledge.controller'
 import { registerMongodbController } from './controllers/mongodb.controller'
 import { registerPostmortemController } from './controllers/postmortem.controller'
 import { registerQueryController } from './controllers/query.controller'
@@ -113,6 +114,7 @@ void app.whenReady().then(async () => {
   registerDockerController(ipc)
   registerFaultController(ipc)
   registerPostmortemController(ipc)
+  registerKnowledgeController(ipc)
   registerAiController(ipc)
   createWindow()
 

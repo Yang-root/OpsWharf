@@ -29,6 +29,7 @@ export type AppView =
   | 'fault'
   | 'runbooks'
   | 'releases'
+  | 'knowledge'
 
 interface UiState {
   confirmation: Confirmation | null
