@@ -3,6 +3,7 @@ import {
   Bell,
   CheckCheck,
   CheckCircle2,
+  Layers,
   Loader2,
   Pause,
   Pencil,
@@ -20,6 +21,7 @@ import {
 } from '@shared/alert-meta'
 import { useAlertsStore } from '../../stores/alerts.store'
 import { AlertRuleDialog } from './AlertRuleDialog'
+import { AlertCorrelationDialog } from './AlertCorrelationDialog'
 
 const SEVERITY_CLASS: Record<AlertSeverity, string> = {
   warning: 'chip-warn',
@@ -102,6 +104,7 @@ export function AlertsView() {
   const clearNotice = useAlertsStore((s) => s.clearNotice)
 
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [analysisOpen, setAnalysisOpen] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
 
@@ -149,6 +152,14 @@ export function AlertsView() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setAnalysisOpen(true)}
+            className="btn btn-secondary h-8 px-3 text-[12px]"
+          >
+            <Layers size={13} />
+            关联分析
+          </button>
           <button
             type="button"
             onClick={() => void markAllRead()}
@@ -371,6 +382,7 @@ export function AlertsView() {
       </div>
 
       <AlertRuleDialog open={dialogOpen} editing={editing} onClose={() => setDialogOpen(false)} />
+      <AlertCorrelationDialog open={analysisOpen} onClose={() => setAnalysisOpen(false)} />
     </div>
   )
 }

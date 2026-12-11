@@ -105,6 +105,7 @@ import {
   waitForFaultEvent
 } from '../../services/fault.service'
 import { generateHandoverReport } from '../../services/handover.service'
+import { analyzeAlertCorrelations } from '../../services/alert-correlation.service'
 import { aggregateDocuments, findDocuments } from '../../services/mongodb.service'
 import { listScheduledRuns } from '../../services/scheduler.service'
 import { compareSqlPlans, explainSql } from '../../services/sql-optimize.service'
@@ -2741,6 +2742,46 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           displayedIn: 'chat',
           note: '报告基于本地只读记录聚合。回复先给出整体结论（正常 / 需要关注 / 严重 / 采集不完整），再按新增、遗留与待处理顺序概述；采集失败必须明确说明，不要编造未给出的证据。',
           report
+        }
+      })
+    },
+    {
+      name: 'ops_alert_correlation',
+      description:
+        '关联分析站内告警通知并降噪（只读）。把同一规则、同一目标、聚合窗口内的重复通知合并为一个告警事件，保留全部原始通知；并关联同连接的故障事件与近期发布记录，输出影响范围与 P0–P3 优先级。不同规则、不同连接、窗口外的新告警分别成事件并标记为独立，不会被吞掉。默认回看 24 小时、聚合窗口 30 分钟；当前任务有作用域时只分析范围内连接。本工具不标记已读、不删除通知、不触发恢复或发布。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          lookbackHours: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 168,
+            description: '回看小时数，默认 24'
+          },
+          windowMinutes: {
+            type: 'integer',
+            minimum: 5,
+            maximum: 240,
+            description: '同规则同目标的聚合窗口（分钟），默认 30'
+          }
+        },
+        additionalProperties: false
+      },
+      handler: guarded('ops_alert_correlation', async (input) => {
+        const lookbackHours = optionalNumber(input, 'lookbackHours')
+        const windowMinutes = optionalNumber(input, 'windowMinutes')
+        const report = await analyzeAlertCorrelations(
+          {
+            ...(lookbackHours === undefined ? {} : { lookbackHours }),
+            ...(windowMinutes === undefined ? {} : { windowMinutes })
+          },
+          { scope: options.scope() }
+        )
+        return {
+          displayedIn: 'chat',
+          note: '报告基于本地只读通知聚合。回复先给结论，再按 P0–P3 概述事件的影响与关联证据；独立告警要单独说明，采集失败必须明确，不要编造未给出的通知内容。',
+          report,
+          scopeLimited: options.scope() !== null
         }
       })
     },
