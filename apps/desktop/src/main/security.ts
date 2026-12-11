@@ -2,6 +2,14 @@ import { session, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEve
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+/** Windows 启动路径可能传入小写盘符，而 Chromium 的 frame.url 使用大写，需先归一化。 */
+function normalizeFileUrl(url: string): string {
+  return url.replace(
+    /^file:\/\/\/([a-zA-Z]):/,
+    (_match, drive: string) => `file:///${drive.toUpperCase()}:`
+  )
+}
+
 /**
  * 判断 URL 是否属于应用自身。
  * 要求整体前缀匹配，且紧随其后的字符是分隔符——否则 `http://localhost:5173.evil.com`
@@ -9,9 +17,12 @@ import { pathToFileURL } from 'node:url'
  */
 export function isTrustedUrl(url: string, appOrigins: readonly string[]): boolean {
   if (!url) return false
+  const target = normalizeFileUrl(url)
   return appOrigins.some((origin) => {
-    if (!origin || !url.startsWith(origin)) return false
-    const rest = url.slice(origin.length)
+    if (!origin) return false
+    const normalized = normalizeFileUrl(origin)
+    if (!target.startsWith(normalized)) return false
+    const rest = target.slice(normalized.length)
     return rest === '' || /^[/?#]/.test(rest)
   })
 }
