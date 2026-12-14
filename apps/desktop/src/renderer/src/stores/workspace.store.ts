@@ -932,7 +932,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   fetchPage: async (id, offset) => {
     const tab = get().tabs.find((item) => item.id === id)
     if (!tab || tab.kind !== 'sql' || !tab.lastSql || tab.running || tab.paging) return
-    if (!isPageableSql(tab.lastSql)) return
+    if (!(tab.result?.page?.pageable ?? isPageableSql(tab.lastSql))) return
 
     const limit = tab.result?.page?.limit ?? 500
     const safeOffset = Math.max(0, Math.trunc(offset))

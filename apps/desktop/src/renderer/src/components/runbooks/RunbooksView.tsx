@@ -1,3 +1,5 @@
+import { RunbookEditor } from './RunbookEditor'
+import { confirmAction } from '../../lib/feedback'
 import { BookOpen, CheckCircle2, History, Loader2, Play, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { RunbookDefinition, RunbookRunSummary } from '@shared/api'
@@ -29,6 +31,7 @@ export function RunbooksView() {
   const [confirmedName, setConfirmedName] = useState('')
   const [runs, setRuns] = useState<RunbookRunSummary[]>([])
   const [result, setResult] = useState<RunbookRunSummary | null>(null)
+  const [editor, setEditor] = useState<RunbookDefinition | null | undefined>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -76,6 +79,22 @@ export function RunbooksView() {
     if (!connectionId && connections[0]) setConnectionId(connections[0].id)
   }, [connectionId, connections])
 
+  useEffect(() => {
+    setApprovedWrite(false)
+    setConfirmedName('')
+    setResult(null)
+  }, [connectionId, values, connection?.env, connection?.name])
+
+  async function remove(book: RunbookDefinition) {
+    if (!await confirmAction({ title: '删除自定义手册', message: '确认删除「' + book.name + '」及其全部版本？', danger: true })) return
+    try {
+      await window.api.runbooks.remove(book.id)
+      const next = runbooks.filter(b => b.id !== book.id)
+      setRunbooks(next)
+      setSelectedId(next[0]?.id ?? null)
+    } catch (e) { setError(toMessage(e)) }
+  }
+
   const run = async () => {
     if (!selected) return
     if (!connectionId) {
@@ -96,6 +115,7 @@ export function RunbooksView() {
     try {
       const summary = await window.api.runbooks.run({
         runbookId: selected.id,
+        version: selected.version,
         connectionId,
         values,
         approvedWrite,
@@ -106,24 +126,27 @@ export function RunbooksView() {
     } catch (runError) {
       setError(toMessage(runError))
     } finally {
+      setApprovedWrite(false)
+      setConfirmedName('')
       setBusy(false)
     }
   }
 
   return (
     <div className="mx-auto flex h-full max-w-[1180px] gap-3 p-4">
-      <aside className="flex w-[280px] shrink-0 flex-col rounded-lg border border-line bg-panel">
+      <aside className="flex w-[24%] min-w-[165px] shrink-0 flex-col rounded-lg border border-line bg-panel">
         <div className="flex h-10 items-center gap-2 border-b border-line px-3">
           <BookOpen size={14} className="text-brand" />
           <span className="text-[12px] font-medium text-ink">处理手册</span>
           <span className="ml-auto text-[12px] text-muted">{runbooks.length}</span>
+          <button className="btn" disabled={busy || editor !== undefined} onClick={() => setEditor(null)}>新建</button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-1.5">
           {runbooks.map((item) => (
             <button
               key={item.id}
               type="button"
-              onClick={() => setSelectedId(item.id)}
+              disabled={busy || editor !== undefined} onClick={() => setSelectedId(item.id)}
               className={`mb-1 w-full rounded px-2 py-2 text-left transition-colors ${
                 item.id === selectedId ? 'bg-brand-soft text-brand' : 'hover:bg-canvas'
               }`}
@@ -131,10 +154,10 @@ export function RunbooksView() {
               <span className="flex items-center gap-1.5 text-[12px] font-medium">
                 {item.name}
                 {item.builtin && (
-                  <span className="rounded bg-canvas px-1 text-[11px] text-muted">内置</span>
+                  <span className="rounded bg-canvas px-1 text-[12px] text-muted">内置</span>
                 )}
               </span>
-              <span className="mt-0.5 block text-[11px] text-muted">
+              <span className="mt-0.5 block text-[12px] text-muted">
                 v{item.version} · {item.steps.length} 步
               </span>
             </button>
@@ -150,19 +173,30 @@ export function RunbooksView() {
           </p>
         )}
 
-        {selected && (
+        {editor !== undefined && <RunbookEditor source={editor} onClose={() => setEditor(undefined)}
+          onSaved={book => {
+            setRunbooks(prev => [book, ...prev.filter(b => b.id !== book.id)])
+            setSelectedId(book.id)
+            setEditor(undefined)
+            setError(null)
+          }} />}
+        {editor === undefined && selected && (
           <section className="rounded-lg border border-line bg-panel p-4">
             <div className="flex items-start gap-2">
               <div className="min-w-0">
                 <h2 className="text-[14px] font-semibold text-ink">{selected.name}</h2>
                 <p className="mt-1 text-[12px] leading-5 text-muted">{selected.description}</p>
               </div>
-              <span className="ml-auto shrink-0 rounded bg-canvas px-2 py-1 text-[11px] text-muted">
+              <span className="ml-auto shrink-0 rounded bg-canvas px-2 py-1 text-[12px] text-muted">
                 v{selected.version}
               </span>
             </div>
 
-            <div className="mt-3 grid grid-cols-[160px_1fr] items-center gap-2 text-[12px]">
+            <div className="mt-2 flex gap-2 text-[12px]">
+              <button className="btn" disabled={busy} onClick={() => setEditor(selected)}>{selected.builtin ? '复制为自定义手册' : '编辑新版本'}</button>
+              {!selected.builtin && <button className="btn text-danger" disabled={busy} onClick={() => void remove(selected)}>删除</button>}
+            </div>
+            <fieldset disabled={busy} className="mt-3 grid grid-cols-[100px_minmax(0,1fr)] items-center gap-2 text-[12px]">
               <span className="text-muted">目标连接</span>
               <select
                 value={connectionId}
@@ -186,21 +220,27 @@ export function RunbooksView() {
                   }
                 />
               ))}
-            </div>
+            </fieldset>
 
             <div className="mt-3 rounded border border-line bg-canvas p-2">
-              <p className="mb-1 text-[11px] text-muted">步骤</p>
-              {selected.steps.map((step, index) => (
+              <p className="mb-1 text-[12px] text-muted">步骤</p>
+              {[...selected.steps, ...(selected.verification ?? [])].map((step, index) => (
                 <div key={step.id} className="flex items-center gap-2 py-0.5 text-[12px]">
                   <span className="w-4 text-muted">{index + 1}.</span>
-                  <span>{step.title}</span>
-                  <span className="ml-auto text-[11px] text-muted">{step.tool}</span>
+                  <span className="min-w-0 break-all">{index >= selected.steps.length && '验证 · '}{step.title}
+                    <code className="block text-muted">{JSON.stringify(step.params)}</code>
+                  </span>
+                  <span className="ml-auto text-[12px] text-muted">{step.tool}</span>
                   {step.tool === 'service.action' && (
-                    <span className="rounded bg-warn/10 px-1 text-[11px] text-warn">写</span>
+                    <span className="rounded bg-warn/10 px-1 text-[12px] text-warn">写</span>
                   )}
                 </div>
               ))}
             </div>
+
+            {selected.recovery?.length ? <details className="mt-2 text-[12px]"><summary>恢复步骤（人工参考）</summary>
+              {selected.recovery.map(step => <p key={step.id}>{step.title} · {step.tool} · {JSON.stringify(step.params)}</p>)}
+            </details> : null}
 
             {requiresWrite && (
               <div className="mt-3 rounded border border-warn/30 bg-warn/10 p-2.5 text-[12px]">
@@ -234,7 +274,7 @@ export function RunbooksView() {
                 {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                 执行手册
               </button>
-              <span className="text-[11px] text-muted">
+              <span className="text-[12px] text-muted">
                 执行前会校验连接与工具参数；写步骤需上方确认。
               </span>
             </div>
@@ -247,7 +287,7 @@ export function RunbooksView() {
               <span className={`text-[12px] font-medium ${result.status === 'succeeded' ? 'text-success' : 'text-danger'}`}>
                 执行{result.status === 'succeeded' ? '成功' : '失败'}
               </span>
-              <span className="text-[11px] text-muted">
+              <span className="text-[12px] text-muted">
                 {result.runbookName} v{result.runbookVersion} · {result.connectionName}
               </span>
             </div>
@@ -260,7 +300,7 @@ export function RunbooksView() {
                     {step.error ?? step.summary ?? step.status}
                   </span>
                   {step.durationMs !== undefined && (
-                    <span className="ml-auto shrink-0 text-[11px] text-muted">{step.durationMs}ms</span>
+                    <span className="ml-auto shrink-0 text-[12px] text-muted">{step.durationMs}ms</span>
                   )}
                 </div>
               ))}
@@ -283,7 +323,7 @@ export function RunbooksView() {
                   <span>{run.runbookName}</span>
                   <span className="text-muted">v{run.runbookVersion}</span>
                   <span className="text-muted">{run.connectionName}</span>
-                  <span className="ml-auto text-[11px] text-muted">
+                  <span className="ml-auto text-[12px] text-muted">
                     {new Date(run.startedAt).toLocaleString()}
                   </span>
                 </div>

@@ -165,6 +165,7 @@ export interface QueryInput {
 }
 
 export interface QueryPageInfo {
+  pageable?: boolean
   offset: number
   limit: number
   hasMore: boolean
@@ -1641,6 +1642,7 @@ export interface RunbookInput {
 }
 
 export interface RunbookRunInput {
+  version?: number
   runbookId: string
   connectionId: string
   values: Record<string, string | number | boolean>
@@ -2139,16 +2141,94 @@ export interface AiStatus {
   state: AiEngineState
   /** 当前模型是否声明图像输入；false 时图片不会被发送 */
   imageInput: boolean
-  /** 是否已保存 DeepSeek API Key */
+  /** 当前选中提供商是否已保存 API Key */
   configured: boolean
   /** 随应用安装的 dsh 版本 */
   version: string | null
+  /** 当前选中的提供商 ID */
+  provider: string | null
   model: string | null
   error: string | null
 }
 
 export interface AiSetApiKeyInput {
   apiKey: string
+}
+
+/** 模型 API 协议；与 dsh pi-ai 的 api 取值一致。 */
+export type AiModelApi =
+  | 'openai-completions'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-generative-ai'
+
+export type AiModelInput = 'text' | 'image'
+
+/** 单个模型的配置；input 至少一项，缺省为纯文本。 */
+export interface AiModelConfig {
+  id: string
+  label?: string
+  contextWindow?: number
+  maxTokens?: number
+  input: AiModelInput[]
+}
+
+/** 提供商配置；内置预设的 api/baseURL 由 dsh 目录决定，自定义必须显式给出。 */
+export interface AiProviderConfig {
+  providerId: string
+  label: string
+  source: 'builtin' | 'custom'
+  api?: AiModelApi
+  baseURL?: string
+  models: AiModelConfig[]
+  updatedAt: string
+}
+
+export interface AiModelSettings {
+  version: 1
+  providers: AiProviderConfig[]
+  active: { providerId: string; modelId: string } | null
+}
+
+/** 密钥只写：渲染层只拿到是否已配置与脱敏预览。 */
+export interface AiProviderKeyState {
+  configured: boolean
+  preview: string
+}
+
+export interface AiProviderView extends AiProviderConfig {
+  key: AiProviderKeyState
+  /** 是否已具备启动条件（有密钥且有模型） */
+  available: boolean
+}
+
+export interface AiModelSettingsView {
+  providers: AiProviderView[]
+  active: { providerId: string; modelId: string } | null
+  presets: Array<{ providerId: string; label: string; added: boolean }>
+  /** 当前模型是否声明图片输入（以配置声明为准） */
+  imageInput: boolean
+  error: string | null
+}
+
+export interface AiProviderSaveInput {
+  providerId: string
+  label?: string
+  api?: AiModelApi
+  baseURL?: string
+  models: AiModelConfig[]
+  /** 仅新建或替换密钥时传；留空表示不修改已有密钥 */
+  apiKey?: string
+}
+
+export interface AiModelKeyInput {
+  providerId: string
+  apiKey: string
+}
+
+export interface AiModelActiveInput {
+  providerId: string
+  modelId: string
 }
 
 export interface AiStartResult {
@@ -3271,7 +3351,21 @@ export type AiEvent =
   | { type: 'error'; mode?: AiMode; sessionId: string | null; message: string }
 
 
+export interface WorkerStatus {
+  enabled: boolean
+  heartbeat: string
+  gap?: { from: string; until: string; pending: string[] }
+  error?: string
+}
+
 export interface DesktopApi {
+  worker: {
+    status: () => Promise<WorkerStatus>
+    configure: (enabled: boolean) => Promise<WorkerStatus>
+  }
+  maintenance: import('./maintenance').MaintenanceApi
+  insights: import('./insights').InsightsApi
+  infra: import('./infra').InfraApi
   app: {
     getInfo: () => Promise<AppInfo>
   }
@@ -3497,6 +3591,11 @@ export interface DesktopApi {
   ai: {
     status: () => Promise<AiStatus>
     setApiKey: (input: AiSetApiKeyInput) => Promise<AiStatus>
+    models: () => Promise<AiModelSettingsView>
+    saveProvider: (input: AiProviderSaveInput) => Promise<AiModelSettingsView>
+    removeProvider: (input: { providerId: string }) => Promise<AiModelSettingsView>
+    setModelKey: (input: AiModelKeyInput) => Promise<AiModelSettingsView>
+    setActiveModel: (input: AiModelActiveInput) => Promise<AiStatus>
     start: () => Promise<AiStartResult>
     copilot: (input: AiCopilotInput) => Promise<{ accepted: true }>
     prompt: (input: AiPromptInput) => Promise<{ accepted: true }>

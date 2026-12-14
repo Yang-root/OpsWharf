@@ -19,8 +19,13 @@ import type {
   AiUsageSummary,
   Environment
 } from '../../shared/api'
-import { getSecret, setSecret } from '../models/secret.store'
+import { setSecret } from '../models/secret.store'
 import { readConnections } from '../models/connection.repository'
+import {
+  readAiModelSettings,
+  readConfiguredProviderKeys,
+  readProviderApiKey
+} from '../models/ai-model-settings.store'
 import { listScheduledRuns } from '../services/scheduler.service'
 import { AcpClient, type AcpExitInfo } from './acp-client'
 import { appendAiAudit, summarizeAuditArgs } from './audit'
@@ -53,7 +58,8 @@ import {
   pickPermissionOption,
   type PermissionOptionInfo
 } from './policy'
-import { DSH_MODEL, buildLaunchConfig, ensureOpsProfile, resolveDshVersion } from './profile'
+import { DEEPSEEK_PROVIDER_ID, findProvider, providerSecretId, resolveActiveModel } from './model-settings'
+import { buildLaunchConfig, ensureOpsProfile, resolveDshVersion } from './profile'
 import { composeRolePrompt } from './roles'
 import { normalizeScope } from './scope'
 import { planModelAlignment } from './session-model'
@@ -61,7 +67,6 @@ import { readPersistedSessions, writePersistedSessions } from './session-store'
 import { AiUsageTracker, emptyUsageStats } from './usage.model'
 import { clearPersistedUsage, readPersistedUsage, writePersistedUsage } from './usage.store'
 
-const API_KEY_SECRET = 'ai:deepseek'
 const PROTOCOL_VERSION = 1
 const PROMPT_TIMEOUT_MS = 30 * 60 * 1000
 const APPROVAL_KINDS = new Set<AiApprovalOptionKind>([
@@ -99,6 +104,7 @@ class AiEngine {
     state: 'stopped',
     configured: false,
     version: null,
+    provider: null,
     model: null,
     error: null,
     imageInput: false
@@ -138,17 +144,22 @@ class AiEngine {
   private policyLoaded = false
 
   async getStatus(): Promise<AiStatus> {
-    const key = await getSecret(API_KEY_SECRET)
     if (this.version === undefined) this.version = resolveDshVersion()
+    const settings = await readAiModelSettings()
+    const active = resolveActiveModel(settings)
+    const key = await readProviderApiKey(active.providerId)
     this.current.configured = Boolean(key)
+    this.current.provider = active.providerId
+    this.current.model = active.modelId
     this.current.version = this.version
     return { ...this.current }
   }
 
+  /** 兼容旧界面：单一 Key 入口映射到内置 DeepSeek 提供商。 */
   async setApiKey(apiKey: string): Promise<AiStatus> {
     const key = apiKey.trim()
     if (!key) throw new Error('API Key 不能为空')
-    await setSecret(API_KEY_SECRET, key)
+    await setSecret(providerSecretId(DEEPSEEK_PROVIDER_ID), key)
     await clearPersistedUsage()
     await this.stop()
     return this.getStatus()
@@ -178,7 +189,7 @@ class AiEngine {
     }
 
     const text = input.text.trim()
-    const resolved = await resolvePromptAttachments(input.attachmentIds ?? [])
+    const resolved = await resolvePromptAttachments(input.attachmentIds ?? [], text, this.imageInput)
     if (!text && resolved.textBlocks.length === 0 && resolved.images.length === 0) {
       throw new Error('消息不能为空')
     }
@@ -207,7 +218,7 @@ class AiEngine {
     if (this.sessions.get(sessionId) !== 'copilot') throw new Error('Copilot 会话不存在或已失效')
 
     const text = input.text.trim()
-    const resolved = await resolvePromptAttachments(input.attachmentIds ?? [])
+    const resolved = await resolvePromptAttachments(input.attachmentIds ?? [], text, this.imageInput)
     if (!text && resolved.textBlocks.length === 0 && resolved.images.length === 0) {
       throw new Error('消息不能为空')
     }
@@ -260,7 +271,7 @@ class AiEngine {
       if (!collected) throw new Error('AI 未返回分析内容')
       this.usage.noteRequest('agent')
       this.publishUsage()
-      return { text: collected, model: DSH_MODEL }
+      return { text: collected, model: this.current.model }
     } finally {
       clearTimeout(timer)
       this.analyses.delete(sessionId)
@@ -373,15 +384,21 @@ class AiEngine {
   }
 
   private async doStart(): Promise<AiStartResult> {
-    const apiKey = await getSecret(API_KEY_SECRET)
-    if (!apiKey) throw new Error('请先配置 DeepSeek API Key')
+    const settings = await readAiModelSettings()
+    const active = resolveActiveModel(settings)
+    const provider = findProvider(settings, active.providerId)
+    const apiKey = await readProviderApiKey(active.providerId)
+    if (!apiKey) {
+      throw new Error(`请先为 ${provider?.label ?? active.providerId} 配置 API Key`)
+    }
+    const modelKey = `${active.providerId}/${active.modelId}`
 
     this.updateCurrent({ state: 'starting', error: null })
     await this.publishStatus()
 
     try {
       await this.loadPolicy()
-      await ensureOpsProfile(this.policy.subagentEnabled)
+      await ensureOpsProfile(this.policy.subagentEnabled, settings)
 
       const tools = createOpsTools({
         scope: () => this.scope,
@@ -407,7 +424,7 @@ class AiEngine {
       const mcp = await startMcpServer(tools)
       this.mcp = mcp
 
-      const launch = buildLaunchConfig(apiKey)
+      const launch = buildLaunchConfig(await readConfiguredProviderKeys(settings))
       const client = new AcpClient({
         binPath: launch.binPath,
         args: launch.args,
@@ -441,11 +458,15 @@ class AiEngine {
       ]
 
       const saved = await readPersistedSessions()
-      const canResume = saved?.cwd === cwd
+      // 模型或提供商变化后不恢复旧会话：会话会记住创建时的模型与能力声明
+      const canResume = saved?.cwd === cwd && saved?.modelKey === modelKey
       // 工具集变化后旧会话可能缓存了旧工具列表，直接新建 Agent 会话
       const canResumeAgent = canResume && saved?.agentToolsHash === agentToolsHash
       if (canResume && saved?.agentSessionId && !canResumeAgent) {
         console.info('AI Agent 工具集已变化，创建新的 Agent 会话以加载最新工具')
+      }
+      if (saved && !canResume) {
+        console.info(`AI 模型已变化（${saved.modelKey ?? '未记录'} → ${modelKey}），创建新会话`)
       }
 
       // 恢复上次用量：仅会话被恢复的模式保留，新建会话的用量从空开始
@@ -459,7 +480,7 @@ class AiEngine {
 
       let agentSessionId =
         canResumeAgent && saved?.agentSessionId
-          ? await this.resumeSession(client, saved.agentSessionId, cwd, agentMcp)
+          ? await this.resumeSession(client, saved.agentSessionId, cwd, agentMcp, active)
           : null
       if (!agentSessionId) {
         agentSessionId = await this.newSession(client, cwd, agentMcp, 'Agent')
@@ -468,7 +489,7 @@ class AiEngine {
       // Copilot 不挂载任何 MCP server，从协议层保证没有工具执行能力
       let copilotSessionId =
         canResume && saved?.copilotSessionId
-          ? await this.resumeSession(client, saved.copilotSessionId, cwd, [])
+          ? await this.resumeSession(client, saved.copilotSessionId, cwd, [], active)
           : null
       if (!copilotSessionId) {
         copilotSessionId = await this.newSession(client, cwd, [], 'Copilot')
@@ -483,12 +504,19 @@ class AiEngine {
           cwd,
           agentSessionId,
           copilotSessionId,
-          agentToolsHash
+          agentToolsHash,
+          modelKey
         })
       } catch (error) {
         console.error('AI 会话 ID 持久化失败', error instanceof Error ? error.message : error)
       }
-      this.updateCurrent({ state: 'ready', error: null, model: DSH_MODEL, imageInput: this.imageInput })
+      this.updateCurrent({
+        state: 'ready',
+        error: null,
+        provider: active.providerId,
+        model: active.modelId,
+        imageInput: this.imageInput
+      })
       await this.publishStatus()
       this.publishUsage()
       return { sessionId: agentSessionId, copilotSessionId }
@@ -527,7 +555,8 @@ class AiEngine {
     client: AcpClient,
     sessionId: string,
     cwd: string,
-    mcpServers: Array<Record<string, unknown>>
+    mcpServers: Array<Record<string, unknown>>,
+    desired: { providerId: string; modelId: string }
   ): Promise<string | null> {
     try {
       const resumed = await client.request<{ configOptions?: unknown }>(
@@ -537,7 +566,10 @@ class AiEngine {
       )
       // 会话会记住创建时的模型；resume 不会应用 profile 的新模型。
       // 不对齐会导致 initialize 声明支持图像，而会话内请求仍走旧模型。
-      const alignment = planModelAlignment(resumed?.configOptions)
+      const alignment = planModelAlignment(resumed?.configOptions, {
+        provider: desired.providerId,
+        model: desired.modelId
+      })
       if (!alignment) {
         console.warn('AI 会话缺少模型配置选项，改为新建会话')
         return null
@@ -577,7 +609,7 @@ class AiEngine {
 
     const retry =
       images.length > 0 && this.imageInput
-        ? buildPromptBlocks({ text, attachmentTexts, images: [], imageInput: false }).blocks
+        ? buildPromptBlocks({ text, attachmentTexts, images: [...images], imageInput: false }).blocks
         : null
 
     this.dispatchPrompt(mode, sessionId, built.blocks, retry)

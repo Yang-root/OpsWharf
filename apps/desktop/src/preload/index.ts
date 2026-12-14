@@ -5,8 +5,11 @@ import type {
   AiApprovalInput,
   AiCopilotInput,
   AiEvent,
+  AiModelActiveInput,
+  AiModelKeyInput,
   AiPolicyInput,
   AiPromptInput,
+  AiProviderSaveInput,
   AiSessionInput,
   AiSetApiKeyInput,
   AlertCorrelationQueryInput,
@@ -128,7 +131,17 @@ async function invoke<T>(channel: string, ...payload: unknown[]): Promise<T> {
 }
 
 /** 跨进程契约：只暴露白名单方法，不透传 ipcRenderer。 */
+import { createInfraApi } from './infra'
+import { createInsightsApi } from './insights'
+import { createMaintenanceApi } from './maintenance'
 const api: DesktopApi = {
+  worker: {
+    status: () => invoke('worker:status'),
+    configure: (enabled) => invoke('worker:configure', enabled)
+  },
+  maintenance: createMaintenanceApi(invoke),
+  insights: createInsightsApi(invoke),
+  infra: createInfraApi(invoke),
   attachments: {
     pick: (input?: AttachmentPickInput) => invoke('attachments:pick', input),
     add: (input: { files: AttachmentFileInput[] }) => invoke('attachments:add', input),
@@ -409,6 +422,11 @@ const api: DesktopApi = {
   ai: {
     status: () => invoke('ai:status'),
     setApiKey: (input: AiSetApiKeyInput) => invoke('ai:setApiKey', input),
+    models: () => invoke('ai:models'),
+    saveProvider: (input: AiProviderSaveInput) => invoke('ai:models:saveProvider', input),
+    removeProvider: (input: { providerId: string }) => invoke('ai:models:removeProvider', input),
+    setModelKey: (input: AiModelKeyInput) => invoke('ai:models:setKey', input),
+    setActiveModel: (input: AiModelActiveInput) => invoke('ai:models:setActive', input),
     start: () => invoke('ai:start'),
     copilot: (input: AiCopilotInput) => invoke('ai:copilot', input),
     prompt: (input: AiPromptInput) => invoke('ai:prompt', input),

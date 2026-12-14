@@ -11,9 +11,7 @@ import type { AttachmentFileInput, AttachmentMeta } from '@shared/api'
 
 /** 单文件上限，与主进程保持一致；超限直接给失败卡片，不读取内容。 */
 const MAX_FILE_BYTES = 5 * 1024 * 1024
-/** 单次最多导入 5 个；连同已有附件最多保留 8 个。 */
-const MAX_FILES_PER_ADD = 5
-const MAX_ITEMS = 8
+const MAX_ITEMS = 5
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes}B`
@@ -98,16 +96,20 @@ export function useAttachmentDraft({
 
   const addFiles = async (files: File[]): Promise<void> => {
     if (disabled || busy || files.length === 0) return
+    if (items.length + files.length > MAX_ITEMS) {
+      setError('每条消息最多 5 个附件，请减少文件数量后重试')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
       const payload: AttachmentFileInput[] = []
       const rejected: AttachmentMeta[] = []
 
-      for (const file of files.slice(0, MAX_FILES_PER_ADD)) {
+      for (const file of files) {
         if (file.size > MAX_FILE_BYTES) {
           rejected.push({
-            id: `failed-${file.name}`,
+            id: `failed-${crypto.randomUUID()}`,
             name: file.name,
             kind: 'unsupported',
             mime: file.type,
@@ -123,7 +125,7 @@ export function useAttachmentDraft({
       }
 
       const imported = payload.length ? await window.api.attachments.add({ files: payload }) : []
-      onChange([...items, ...rejected, ...imported].slice(0, MAX_ITEMS))
+      onChange([...items, ...rejected, ...imported])
     } catch (err) {
       setError(err instanceof Error ? err.message : '附件导入失败')
     } finally {
@@ -197,6 +199,8 @@ export function useAttachmentDraft({
   const chips =
     items.length === 0 ? null : (
       <>
+      {items.some(item => item.kind === 'document' && item.name.toLowerCase().endsWith('.pdf')) &&
+        <p className="mb-1 px-1 text-[12px] text-muted">{imageInput ? '每份 PDF 最多附带 3 张含图页，可在问题中指定“第 2 页”。' : '当前仅能读取 PDF 文字层，扫描件需要视觉模型。'}</p>}
       <div className="mb-1 flex flex-wrap items-center gap-1.5 px-1">
         {items.map((item) => (
           <span
@@ -224,7 +228,7 @@ export function useAttachmentDraft({
                     ? '导入失败'
                     : item.kind === 'image'
                       ? '点击预览图片'
-                      : '点击打开原文件'
+                      : item.kind === 'text' ? '在文件夹中显示' : '点击打开原文件'
                 ].join(' · ')
               }
               className="flex min-w-0 items-center gap-1 rounded-sm hover:text-ink disabled:cursor-default disabled:hover:text-inherit"
@@ -241,6 +245,7 @@ export function useAttachmentDraft({
             </button>
             <button
               type="button"
+              disabled={busy}
               aria-label={`移除 ${item.name}`}
               onClick={() => void remove(item.id)}
               className="shrink-0 rounded p-0.5 hover:bg-panel-soft hover:text-ink"
@@ -266,6 +271,7 @@ export function useAttachmentDraft({
             onMouseDown={(event) => event.stopPropagation()}
           />
           <button
+            autoFocus
             type="button"
             onClick={() => setPreview(null)}
             title="关闭预览"

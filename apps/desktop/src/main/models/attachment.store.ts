@@ -14,6 +14,8 @@ export interface StoredAttachment extends AttachmentMeta {
   textFileName?: string
   /** PDF 页数 / DOCX 段落数 */
   unitCount?: number
+  visualPages?: number[]
+  imageOnly?: boolean
 }
 
 /** id 必须是 36 位 uuid：既防路径穿越，也防把任意路径当 id 传进来。 */
@@ -48,6 +50,8 @@ export interface SaveAttachmentInput {
   /** 文档解析出的正文；写入 extracted.txt */
   extractedText?: string
   unitCount?: number
+  visualPages?: number[]
+  imageOnly?: boolean
 }
 
 export async function saveAttachment(input: SaveAttachmentInput): Promise<StoredAttachment> {
@@ -69,6 +73,8 @@ export async function saveAttachment(input: SaveAttachmentInput): Promise<Stored
     sha256: createHash('sha256').update(input.bytes).digest('hex'),
     lineCount: input.lineCount,
     ...(input.extractedText !== undefined ? { textFileName: 'extracted.txt' } : {}),
+    visualPages: input.visualPages,
+    imageOnly: input.imageOnly,
     ...(input.unitCount !== undefined ? { unitCount: input.unitCount } : {})
   }
 
@@ -86,7 +92,9 @@ export async function readAttachment(id: string): Promise<StoredAttachment | nul
   try {
     const raw = await readFile(metaPath(id), 'utf8')
     const parsed = JSON.parse(raw) as StoredAttachment
-    if (!parsed || parsed.id !== id || !parsed.fileName) return null
+    if (!parsed || parsed.id !== id || typeof parsed.name !== 'string' ||
+        parsed.fileName !== originalName(parsed.name) || !/^original\.[a-z0-9]+$/i.test(parsed.fileName) ||
+        (parsed.textFileName !== undefined && parsed.textFileName !== 'extracted.txt')) return null
     return parsed
   } catch {
     return null
@@ -101,7 +109,8 @@ export function originalFilePath(record: StoredAttachment): string {
 export async function readAttachmentBytes(record: StoredAttachment): Promise<Buffer | null> {
   if (!isValidAttachmentId(record.id)) return null
   try {
-    return await readFile(originalFilePath(record))
+    const data = await readFile(originalFilePath(record))
+    return createHash('sha256').update(data).digest('hex') === record.sha256 ? data : null
   } catch {
     return null
   }
@@ -123,7 +132,7 @@ export async function readAttachmentText(
       const extracted = await readFile(join(attachmentDir(record.id), record.textFileName), 'utf8')
       return truncateText(extracted, maxBytes, maxLines)
     } catch {
-      // 提取文件丢失时回退到原始文件
+      return null
     }
   }
 

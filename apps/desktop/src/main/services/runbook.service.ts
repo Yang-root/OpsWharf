@@ -67,13 +67,25 @@ export async function getRunbook(id: string, version?: number): Promise<RunbookD
   return items.sort((a, b) => b.version - a.version)[0]
 }
 
-export async function saveRunbook(input: RunbookInput): Promise<RunbookDefinition> {
+let editing: Promise<unknown> = Promise.resolve()
+function serializeEdit<T>(operation: () => Promise<T>): Promise<T> {
+  const next = editing.then(operation, operation)
+  editing = next.then(() => undefined, () => undefined)
+  return next
+}
+
+export function saveRunbook(input: RunbookInput): Promise<RunbookDefinition> {
+  return serializeEdit(() => saveVersion(input))
+}
+
+async function saveVersion(input: RunbookInput): Promise<RunbookDefinition> {
   const valid = validateRunbookInput(input)
   if (valid.id && BUILTIN_RUNBOOKS.some((item) => item.id === valid.id)) {
     throw new Error('内置手册不可修改，请另存为自定义手册')
   }
   const id = valid.id ?? randomUUID()
   const existing = (await readCustomRunbooks()).filter((item) => item.id === id)
+  if (valid.id && !existing.length) throw new Error('手册已删除，请重新加载')
   const version = existing.reduce((max, item) => Math.max(max, item.version), 0) + 1
   const now = new Date().toISOString()
   const definition: RunbookDefinition = {
@@ -94,7 +106,7 @@ export async function saveRunbook(input: RunbookInput): Promise<RunbookDefinitio
 
 export async function removeRunbook(id: string): Promise<void> {
   if (BUILTIN_RUNBOOKS.some((item) => item.id === id)) throw new Error('内置手册不可删除')
-  await removeRunbookVersions(id)
+  await serializeEdit(() => removeRunbookVersions(id))
 }
 
 async function stepSummary(
@@ -139,6 +151,7 @@ async function stepSummary(
         ...(options.origin === 'agent' ? { approvalId: randomUUID() } : {}),
         ...(options.confirmedName ? { confirmedName: options.confirmedName } : {})
       })
+      if (!result.ok) throw new Error(result.message)
       return `${result.message}（${result.status?.state ?? 'unknown'}）`
     }
     case 'ssh.metrics': {
@@ -157,7 +170,7 @@ async function stepSummary(
 
 function timeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label}超时`)), ms)
+    const timer = setTimeout(() => reject(new Error(`${label}超时，执行结果未知，请核对目标状态后再操作`)), ms)
     promise.then(
       (value) => {
         clearTimeout(timer)
@@ -214,6 +227,9 @@ export async function runRunbook(
 ): Promise<RunbookRunSummary> {
   if (!input || typeof input !== 'object') throw new Error('执行参数无效')
   const definition = await getRunbook(String(input.runbookId ?? ''))
+  if (input.version !== undefined && input.version !== definition.version) {
+    throw new Error('手册版本已变化，请重新加载并确认')
+  }
   const connectionId = String(input.connectionId ?? '').trim()
   if (!connectionId) throw new Error('连接 ID 不能为空')
   const connection = (await readConnections()).find((item) => item.id === connectionId)
@@ -231,6 +247,10 @@ export async function runRunbook(
   )
   if (hasWrite && !effectiveOptions.approvedWrite) throw new Error('手册包含写步骤，需要审批')
 
+  if (hasWrite && input.version !== definition.version) throw new Error('写步骤必须确认手册版本')
+  for (const step of [...definition.steps, ...(definition.verification ?? [])]) {
+    validateResolvedStepParams(step.tool, resolveStepParams(step, values))
+  }
   const startedAt = new Date().toISOString()
   const steps: RunbookStepResult[] = []
   let failed = false

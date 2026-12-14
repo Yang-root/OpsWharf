@@ -103,6 +103,11 @@ export async function runQuery(input: QueryInput): Promise<QueryResult> {
   const connection = await findConnection(input.connectionId)
   const sql = assertReadOnlySql(input.sql, dialectOf(connection.type))
 
+  if ((connection.type === 'mysql' || connection.type === 'postgres') &&
+      isPageableSelect(sql, dialectOf(connection.type))) {
+    return queryPage(connection, sql, 0, QUERY_PAGE_LIMIT)
+  }
+
   let result: QueryResult
   if (connection.type === 'postgres') {
     const target = await resolvePostgresTarget(connection)
@@ -121,6 +126,7 @@ export async function runQuery(input: QueryInput): Promise<QueryResult> {
     page: {
       offset: 0,
       limit: QUERY_PAGE_LIMIT,
+      pageable: isPageableSelect(sql, dialectOf(connection.type)),
       hasMore: result.rowCount > result.rows.length
     }
   }
@@ -130,10 +136,13 @@ export async function runQuery(input: QueryInput): Promise<QueryResult> {
 export async function runQueryPage(input: QueryPageInput): Promise<QueryResult> {
   const connection = await findConnection(input.connectionId)
   const sql = assertReadOnlySql(input.sql, dialectOf(connection.type))
-  if (!isPageableSelect(sql)) throw new Error('只有 SELECT 查询支持分页')
+  if (!isPageableSelect(sql, dialectOf(connection.type))) throw new Error('只有 SELECT 查询支持分页')
 
-  const limit = input.limit ?? QUERY_PAGE_LIMIT
-  const wrapped = buildPageSql(sql, input.offset, limit)
+  return queryPage(connection, sql, input.offset, input.limit ?? QUERY_PAGE_LIMIT)
+}
+
+async function queryPage(connection: StoredConnection, sql: string, offset: number, limit: number): Promise<QueryResult> {
+  const wrapped = buildPageSql(sql, offset, limit, dialectOf(connection.type))
 
   let base: QueryResult
   if (connection.type === 'postgres') {
@@ -152,7 +161,9 @@ export async function runQueryPage(input: QueryPageInput): Promise<QueryResult> 
     throw new Error('当前仅支持 MySQL / PostgreSQL / SQLite 查询')
   }
 
-  return finalizePageResult(base, input.offset, limit)
+  const result = finalizePageResult(base, offset, limit)
+  if (result.page) result.page.pageable = true
+  return result
 }
 
 export interface SqlWritePreview {
@@ -326,7 +337,9 @@ export async function runBatchQuery(input: BatchMysqlInput): Promise<BatchMysqlR
       if (!connection) throw new Error('连接不存在')
       if (connection.type !== 'mysql') throw new Error('该连接不是 MySQL 类型')
       const target = await resolveTarget(connection)
-      const result = await runMysqlQuery(target, sql)
+      const result = isPageableSelect(sql, 'mysql')
+        ? finalizePageResult(await runMysqlQuery(target, buildPageSql(sql, 0, QUERY_PAGE_LIMIT), QUERY_PAGE_LIMIT + 1), 0, QUERY_PAGE_LIMIT)
+        : await runMysqlQuery(target, sql)
       items.push({
         connectionId: id,
         name,

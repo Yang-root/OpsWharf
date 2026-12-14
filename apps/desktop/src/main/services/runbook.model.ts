@@ -49,9 +49,12 @@ export function validateRunbookInput(input: RunbookInput): RunbookInput {
   if (!Array.isArray(input.parameters)) throw new Error('参数定义必须是数组')
   if (!Array.isArray(input.steps) || input.steps.length === 0) throw new Error('至少需要一个步骤')
 
+  if (input.parameters.length > 32 || input.steps.length + (input.verification?.length ?? 0) + (input.recovery?.length ?? 0) > 50) {
+    throw new Error('最多允许 32 个参数、50 个步骤')
+  }
+  const parameters = input.parameters.map(validateParameter)
   const names = new Set<string>()
-  for (const parameter of input.parameters) {
-    const param = validateParameter(parameter)
+  for (const param of parameters) {
     if (names.has(param.name)) throw new Error(`参数名重复：${param.name}`)
     names.add(param.name)
   }
@@ -65,7 +68,7 @@ export function validateRunbookInput(input: RunbookInput): RunbookInput {
     ...(input.id ? { id: assertText(input.id, '手册 ID', 80) } : {}),
     name,
     description,
-    parameters: input.parameters,
+    parameters,
     steps,
     ...(verification.length > 0 ? { verification } : {}),
     ...(recovery.length > 0 ? { recovery } : {})
@@ -105,7 +108,7 @@ function validateStep(value: RunbookStep, ids: Set<string>): RunbookStep {
 
   const spec = RUNBOOK_TOOL_SPECS[value.tool]
   for (const [key, raw] of Object.entries(value.params)) {
-    if (!(key in spec.allowed)) throw new Error(`工具 ${value.tool} 不支持参数：${key}`)
+    if (!Object.hasOwn(spec.allowed, key)) throw new Error(`工具 ${value.tool} 不支持参数：${key}`)
     if (raw === null || raw === undefined) continue
     if (typeof raw === 'string' && raw.includes('{{')) continue
     if (typeof raw !== spec.allowed[key]) {
@@ -183,7 +186,7 @@ export function validateResolvedStepParams(
 ): Record<string, unknown> {
   const spec = RUNBOOK_TOOL_SPECS[tool]
   for (const key of Object.keys(params)) {
-    if (!(key in spec.allowed)) throw new Error(`工具 ${tool} 不支持参数：${key}`)
+    if (!Object.hasOwn(spec.allowed, key)) throw new Error(`工具 ${tool} 不支持参数：${key}`)
   }
   if (tool === 'service.status' || tool === 'service.logs' || tool === 'service.action') {
     params.unit = assertServiceUnit(params.unit)

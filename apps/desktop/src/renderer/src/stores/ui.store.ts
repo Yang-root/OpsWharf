@@ -29,6 +29,9 @@ export type AppView =
   | 'fault'
   | 'runbooks'
   | 'releases'
+  | 'infra'
+  | 'insights'
+  | 'maintenance'
   | 'knowledge'
 
 interface UiState {

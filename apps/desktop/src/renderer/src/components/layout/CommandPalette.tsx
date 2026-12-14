@@ -1,24 +1,16 @@
+import { navigation } from './navigation'
 import {
-  Bell,
-  BookOpen,
   Boxes,
-  CalendarClock,
-  ClipboardCheck,
   Database,
   HardDrive,
   Layers,
-  LayoutGrid,
   Moon,
-  TrendingUp,
-  PanelTop,
   Plus,
-  Rocket,
   Search,
   Server,
   Settings2,
   Sparkles,
   SquareX,
-  Stethoscope,
   Sun,
   Terminal,
   type LucideIcon
@@ -122,6 +114,11 @@ export function CommandPalette() {
     })
 
     const actions: PaletteItem[] = [
+      ...navigation.map(([id, label, Icon, hint]): PaletteItem => ({
+        id: 'action-' + id, label, hint: hint ?? '进入' + label, group: '操作',
+        icon: <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink"><Icon size={14} /></span>,
+        run: () => { setView(id); closePalette() }
+      })),
       {
         id: 'action-new-connection',
         group: '操作',
@@ -149,126 +146,6 @@ export function CommandPalette() {
         ),
         run: () => {
           setAiCollapsed(false)
-          closePalette()
-        }
-      },
-      {
-        id: 'action-dashboard',
-        group: '操作',
-        label: '打开仪表盘',
-        hint: '收藏图表 / 自动刷新',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <LayoutGrid size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('dashboard')
-          closePalette()
-        }
-      },
-      {
-        id: 'action-trends',
-        group: '操作',
-        label: '打开趋势',
-        hint: '任务运行 / 告警走势',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <TrendingUp size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('trends')
-          closePalette()
-        }
-      },
-      {
-        id: 'action-inspection',
-        group: '操作',
-        label: '打开巡检中心',
-        hint: '只读模板 / 批量报告',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <ClipboardCheck size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('inspection')
-          closePalette()
-        }
-      },
-      {
-        id: 'action-runbooks',
-        group: '操作',
-        label: '打开处理手册',
-        hint: '版本化步骤 / 前置条件 / 执行历史',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <BookOpen size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('runbooks')
-          closePalette()
-        }
-      },
-      {
-        id: 'action-releases',
-        group: '操作',
-        label: '打开发布中心',
-        hint: '应用发布 / 健康验证 / 回滚',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <Rocket size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('releases')
-          closePalette()
-        }
-      },
-      {
-        id: 'action-diagnosis',
-        group: '操作',
-        label: '打开诊断剧本',
-        hint: '主机指标 / 日志 / 数据库联合排查',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <Stethoscope size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('diagnosis')
-          closePalette()
-        }
-      },
-      {
-        id: 'action-scheduled',
-        group: '操作',
-        label: '打开定时任务',
-        hint: 'cron / 运行历史 / 失败重试',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <CalendarClock size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('scheduled')
-          closePalette()
-        }
-      },
-      {
-        id: 'action-alerts',
-        group: '操作',
-        label: '打开告警与通知',
-        hint: '阈值规则 / 站内通知 / 未读',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <Bell size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('alerts')
           closePalette()
         }
       },
@@ -302,21 +179,6 @@ export function CommandPalette() {
           closePalette()
         }
       },
-      {
-        id: 'action-workbench',
-        group: '操作',
-        label: '回到工作台',
-        hint: '连接与工作区',
-        icon: (
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink">
-            <PanelTop size={14} />
-          </span>
-        ),
-        run: () => {
-          setView('workbench')
-          closePalette()
-        }
-      }
     ]
 
     if (activeId) {

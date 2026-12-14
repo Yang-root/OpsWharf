@@ -3,22 +3,19 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { AiModelSettings } from '../../shared/api'
+import {
+  DEEPSEEK_PROVIDER_ID,
+  defaultModelSettings,
+  providerKeyEnvName,
+  renderModelPatch
+} from './model-settings'
 import { profilePatchFile } from './profile-patch'
 
 /** Profile 中需要随应用版本同步的文件；patch 按子代理开关选择。 */
 const PROFILE_PACKAGE = 'package.json'
 const PROFILE_PATCH_TARGET = 'cordis.patch.yml'
 const PROFILE_MARKER = '.profile.sha256'
-
-/** Profile patch（- id: acp）里固定的 provider id，需与两份 patch 保持一致。 */
-export const DSH_PROVIDER = 'deepseek-official'
-
-/**
- * 实际使用的模型 id，必须存在于 dsh provider 的模型目录中。
- * 目录内：`deepseek-flash`（DeepSeek-V4.1-Flash，text+image）、`deepseek-v4-pro`（text）。
- * 目录外的 id 会被静默降级为纯文本模型，表现为无法读取图片。
- */
-export const DSH_MODEL = 'deepseek-flash'
 
 /** DSH 运行目录：所有 profile、会话与凭据都在这里，由应用独占。 */
 export function dshHome(): string {
@@ -53,11 +50,15 @@ async function profileHash(dir: string, subagentEnabled: boolean): Promise<strin
 }
 
 /**
- * 将随包 profile 同步到 userData。
+ * 将随包 profile 同步到 userData，并追加模型生成段。
  * 只覆盖 profile 清单与补丁文件，绝不动 sessions/credentials 等其他内容。
  * subagentEnabled 为实验开关：切换后目标 patch 与哈希变化，需要重启引擎生效。
+ * 生成段每次按最新配置重写，重复调用不会累积。
  */
-export async function ensureOpsProfile(subagentEnabled = false): Promise<string> {
+export async function ensureOpsProfile(
+  subagentEnabled = false,
+  settings: AiModelSettings = defaultModelSettings()
+): Promise<string> {
   const source = bundledProfileDir()
   if (!existsSync(join(source, 'package.json'))) {
     throw new Error(`DSH profile 资源缺失：${source}`)
@@ -67,15 +68,18 @@ export async function ensureOpsProfile(subagentEnabled = false): Promise<string>
   await mkdir(target, { recursive: true })
 
   const sourceHash = await profileHash(source, subagentEnabled)
-  const markerPath = join(target, PROFILE_MARKER)
-  const currentHash = existsSync(markerPath) ? (await readFile(markerPath, 'utf8')).trim() : ''
+  const basePatch = await readFile(join(source, profilePatchFile(subagentEnabled)), 'utf8')
+  const desiredPatch = `${basePatch.replace(/\s*$/, '')}\n\n${renderModelPatch(settings)}`
 
-  if (currentHash !== sourceHash) {
+  const markerPath = join(target, PROFILE_MARKER)
+  const patchPath = join(target, PROFILE_PATCH_TARGET)
+  const currentHash = existsSync(markerPath) ? (await readFile(markerPath, 'utf8')).trim() : ''
+  const currentPatch = existsSync(patchPath) ? await readFile(patchPath, 'utf8') : ''
+
+  // 内容比较而非仅哈希：即使标记未变，也能修复被手工改坏或重复追加的生成段
+  if (currentHash !== sourceHash || currentPatch !== desiredPatch) {
     await writeFile(join(target, PROFILE_PACKAGE), await readFile(join(source, PROFILE_PACKAGE)))
-    await writeFile(
-      join(target, PROFILE_PATCH_TARGET),
-      await readFile(join(source, profilePatchFile(subagentEnabled)))
-    )
+    await writeFile(patchPath, desiredPatch)
     await writeFile(markerPath, sourceHash, 'utf8')
   }
 
@@ -95,6 +99,8 @@ export function resolveDshBin(): string {
 export function resolveNodeBin(): string {
   const override = process.env.DSH_NODE_PATH?.trim()
   if (override) return override
+  const bundled = join(app.getAppPath(), 'node_modules', 'node-win-x64', 'bin', 'node.exe')
+  if (process.platform === 'win32' && process.arch === 'x64' && existsSync(bundled)) return bundled
   const npmNode = process.env.npm_node_execpath?.trim()
   if (npmNode) return npmNode
   return 'node'
@@ -122,17 +128,30 @@ export interface DshLaunchConfig {
 
 /**
  * 构造 dsh 子进程启动参数。
- * 子进程只拿到模型 Key 与运行目录，业务连接凭据留在主进程。
+ * 子进程只拿到各提供商的模型 Key 与运行目录，业务连接凭据留在主进程。
+ * 密钥只以环境变量形式注入，patch 中仅出现变量名。
  */
-export function buildLaunchConfig(apiKey: string): DshLaunchConfig {
+export function buildLaunchConfig(
+  providerKeys: Readonly<Record<string, string>>
+): DshLaunchConfig {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     DSH_HOME: dshHome(),
     DSH_PERMISSION_MODE: 'read-only',
-    DSH_TELEMETRY_DISABLED: '1',
-    DEEPSEEK_API_KEY: apiKey
+    DSH_TELEMETRY_DISABLED: '1'
   }
   delete env.ELECTRON_RUN_AS_NODE
+  delete env.DEEPSEEK_API_KEY
+  for (const key of Object.keys(env)) {
+    if (/^(?:OPSWHARF_|AWS_|KUBECONFIG$|MINIO_|OPS_LLM_KEY_)/i.test(key)) delete env[key]
+  }
+
+  const deepseek = providerKeys[DEEPSEEK_PROVIDER_ID]
+  if (deepseek) env.DEEPSEEK_API_KEY = deepseek
+  for (const [providerId, key] of Object.entries(providerKeys)) {
+    if (!key || providerId === DEEPSEEK_PROVIDER_ID) continue
+    env[providerKeyEnvName(providerId)] = key
+  }
 
   return {
     binPath: resolveNodeBin(),
