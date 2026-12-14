@@ -23,6 +23,7 @@ import {
 import type { AiApprovalRisk, Environment } from '@shared/api'
 import { useAiStore } from '../../stores/ai.store'
 import { useLayoutStore, type AiMode } from '../../stores/layout.store'
+import { useUiStore } from '../../stores/ui.store'
 import { useWorkspaceStore } from '../../stores/workspace.store'
 import { AiAuditDialog } from './AiAuditDialog'
 import { AiGovernancePopover } from './AiGovernancePopover'
@@ -142,7 +143,10 @@ export function AiPanel({ onClose }: AiPanelProps) {
 
   const draft = useAiStore((s) => s.drafts[aiMode])
   const updateDraft = useAiStore((s) => s.setDraft)
-  const [attachments, setAttachments] = useState<AttachmentMeta[]>([])
+  const scopeKey = aiMode + ':' + (activeTab?.connectionId ?? 'none')
+  const [draftFiles, setFiles] = useState<Record<string, AttachmentMeta[]>>({})
+  const attachments = draftFiles[scopeKey] ?? []
+  const setAttachments = (items: AttachmentMeta[]) => setFiles(current => ({ ...current, [scopeKey]: items }))
   const setDraft = (text: string): void => {
     updateDraft(aiMode, text)
   }
@@ -167,6 +171,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
 
   const modeUsage = usage?.[aiMode] ?? null
   const contextPercent = modeUsage?.percent ?? null
+  useEffect(() => {
+    const refresh = () => setWarnAt(readContextWarnThreshold())
+    window.addEventListener('preferences-restored', refresh)
+    return () => window.removeEventListener('preferences-restored', refresh)
+  }, [])
   const contextWarn = warnAt !== null && contextPercent !== null && contextPercent >= warnAt
   const usageDetail =
     modeUsage?.used != null && modeUsage?.size != null
@@ -260,7 +269,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
     const hasText = draft.trim().length > 0
     const usable = attachments.filter((item) => item.status === 'ready')
     const blocked = attachments.some((item) => item.status === 'failed')
-    if (!ready || streaming || blocked) return
+    if (!ready || streaming || blocked || attachmentDraft.busy) return
     if (!hasText && usable.length === 0) return
 
     const text = draft
@@ -386,32 +395,42 @@ export function AiPanel({ onClose }: AiPanelProps) {
             <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-brand-soft text-brand">
               <KeyRound size={19} />
             </div>
-            <p className="text-[12px] font-medium text-ink">配置 DeepSeek API Key</p>
+            <p className="text-[12px] font-medium text-ink">配置模型 API Key</p>
             <p className="mt-1 text-[12px] leading-5 text-muted">
-              Key 经系统加密保存在本机，仅用于启动本地 AI 引擎。
+              Key 经系统加密保存在本机，仅用于启动本地 AI 引擎；多提供商可在设置中管理。
             </p>
-            <form
-              className="mt-4 flex flex-col gap-2"
-              onSubmit={(event) => {
-                event.preventDefault()
-                if (apiKey.trim()) void setApiKey(apiKey)
-              }}
-            >
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(event) => setApiKeyInput(event.target.value)}
-                placeholder="sk-..."
-                className="field font-mono"
-              />
+            {status?.provider && status.provider !== 'deepseek-official' ? (
               <button
-                type="submit"
-                disabled={starting || !apiKey.trim()}
-                className="btn btn-primary w-full"
+                type="button"
+                className="btn btn-primary mt-4 w-full"
+                onClick={() => useUiStore.getState().setView('settings')}
               >
-                {starting ? '启动中…' : '保存并启动'}
+                前往设置为该提供商填写密钥
               </button>
-            </form>
+            ) : (
+              <form
+                className="mt-4 flex flex-col gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (apiKey.trim()) void setApiKey(apiKey)
+                }}
+              >
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(event) => setApiKeyInput(event.target.value)}
+                  placeholder="sk-..."
+                  className="field font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={starting || !apiKey.trim()}
+                  className="btn btn-primary w-full"
+                >
+                  {starting ? '启动中…' : '保存并启动'}
+                </button>
+              </form>
+            )}
             {error ? <p className="mt-2 text-[12px] leading-4 text-danger">{error}</p> : null}
           </div>
         </div>
@@ -823,6 +842,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       onClick={submit}
                       disabled={
                         !ready ||
+                        attachmentDraft.busy ||
                         !(draft.trim() || attachments.some((item) => item.status === 'ready')) ||
                         attachments.some((item) => item.status === 'failed')
                       }

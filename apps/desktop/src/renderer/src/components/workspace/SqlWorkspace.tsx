@@ -238,7 +238,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
   const exportRows = viewRows
   const page = result?.page
   const pageable = Boolean(
-    page && tab.resultView === 'table' && tab.lastSql && isPageableSql(tab.lastSql)
+    page && tab.resultView === 'table' && tab.lastSql && (page.pageable ?? isPageableSql(tab.lastSql))
   )
   const selectedValue = tab.selectedCell
     ? viewRows[tab.selectedCell.row]?.[tab.selectedCell.column]

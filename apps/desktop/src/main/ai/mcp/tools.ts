@@ -1760,9 +1760,10 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         })
         markApproval(approved ? 'allowed' : 'denied')
         if (!approved) throw new Error('用户拒绝执行处理手册，已取消')
+        assertInScope(options.scope(), connectionId)
 
         const summary = await runRunbook(
-          { runbookId, connectionId, values },
+          { runbookId, version: definition.version, connectionId, values },
           { origin: 'agent', approvedWrite: true }
         )
         options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })

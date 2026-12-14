@@ -6,6 +6,10 @@ import type {
   AiGovernancePolicy,
   AiMemorySummary,
   AiMode,
+  AiModelActiveInput,
+  AiModelKeyInput,
+  AiModelSettingsView,
+  AiProviderSaveInput,
   AiStatus,
   AiUsageSummary,
   AiWorkspaceContext
@@ -221,6 +225,9 @@ interface AiState {
   memory: AiMemorySummary | null
   governanceLoading: boolean
   governanceError: string | null
+  /** 模型与提供商配置视图；设置页与状态卡共用 */
+  modelSettings: AiModelSettingsView | null
+  modelSettingsError: string | null
   /** Agent 专家角色；仅追加提示词 */
   role: AiExpertRole
   setNotice: (message: string | null) => void
@@ -228,6 +235,11 @@ interface AiState {
   init: () => Promise<void>
   refresh: () => Promise<void>
   setApiKey: (apiKey: string) => Promise<void>
+  loadModelSettings: () => Promise<void>
+  saveModelProvider: (input: AiProviderSaveInput) => Promise<void>
+  removeModelProvider: (providerId: string) => Promise<void>
+  setProviderKey: (input: AiModelKeyInput) => Promise<void>
+  applyActiveModel: (input: AiModelActiveInput) => Promise<void>
   start: () => Promise<void>
   send: (mode: AiMode, text: string, options?: AiSendOptions) => Promise<void>
   respondApproval: (optionId: string | null, confirmedProd?: boolean) => Promise<void>
@@ -256,6 +268,8 @@ export const useAiStore = create<AiState>((set, get) => ({
   memory: null,
   governanceLoading: false,
   governanceError: null,
+  modelSettings: null,
+  modelSettingsError: null,
   role: readStoredRole(),
 
   setNotice: (message) => set({ notice: message }),
@@ -285,6 +299,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     } catch {
       // 用量读取失败不影响对话
     }
+    void get().loadModelSettings()
     const status = get().status
     if (status?.configured && status.state !== 'ready') {
       await get().start()
@@ -318,9 +333,51 @@ export const useAiStore = create<AiState>((set, get) => ({
         starting: false
       })
       await get().start()
+      void get().loadModelSettings()
     } catch (error) {
       set({ error: toMessage(error), starting: false })
     }
+  },
+
+  loadModelSettings: async () => {
+    try {
+      set({ modelSettings: await window.api.ai.models(), modelSettingsError: null })
+    } catch (error) {
+      set({ modelSettingsError: toMessage(error) })
+    }
+  },
+
+  saveModelProvider: async (input) => {
+    const view = await window.api.ai.saveProvider(input)
+    set({ modelSettings: view })
+    await get().refresh()
+  },
+
+  removeModelProvider: async (providerId) => {
+    const view = await window.api.ai.removeProvider({ providerId })
+    set({ modelSettings: view })
+    await get().refresh()
+  },
+
+  setProviderKey: async (input) => {
+    const view = await window.api.ai.setModelKey(input)
+    set({ modelSettings: view })
+    await get().refresh()
+  },
+
+  applyActiveModel: async (input) => {
+    const status = await window.api.ai.setActiveModel(input)
+    // 切换模型后旧会话不再恢复：清空显示历史，下一次提问按新配置启动
+    clearHistory()
+    set({
+      status,
+      sessions: { copilot: null, agent: null },
+      messages: emptyMessages(),
+      streaming: emptyStreaming(),
+      approval: null,
+      error: null
+    })
+    await get().loadModelSettings()
   },
 
   start: async () => {

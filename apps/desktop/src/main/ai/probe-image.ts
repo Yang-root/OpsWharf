@@ -1,7 +1,12 @@
 import { app } from 'electron'
 import { AcpClient } from './acp-client'
-import { DSH_MODEL, buildLaunchConfig, ensureOpsProfile } from './profile'
-import { getSecret } from '../models/secret.store'
+import { findProvider, resolveActiveModel } from './model-settings'
+import { buildLaunchConfig, ensureOpsProfile } from './profile'
+import {
+  readAiModelSettings,
+  readConfiguredProviderKeys,
+  readProviderApiKey
+} from '../models/ai-model-settings.store'
 
 /** 1x1 透明 PNG：只用于验证准入与能力，不含任何业务信息。 */
 const PROBE_PNG_BASE64 =
@@ -35,14 +40,21 @@ interface InitializeResult {
  * 2. 只有能力为 true 才真的发一次带 1x1 PNG 的 prompt，确认端到端可用。
  */
 export async function probeImageInput(): Promise<ImageProbeResult> {
-  const apiKey = await getSecret('ai:deepseek')
+  const settings = await readAiModelSettings()
+  const active = resolveActiveModel(settings)
+  const provider = findProvider(settings, active.providerId)
+  const apiKey = await readProviderApiKey(active.providerId)
   if (!apiKey) {
-    return { ok: false, stage: 'credential', message: '尚未配置模型密钥，无法探测' }
+    return {
+      ok: false,
+      stage: 'credential',
+      message: `尚未配置 ${provider?.label ?? active.providerId} 的模型密钥，无法探测`
+    }
   }
 
-  // 与正式启动一致：先把随包 profile 同步到 DSH_HOME，探针才测的是同一份配置
-  await ensureOpsProfile(false)
-  const config = buildLaunchConfig(apiKey)
+  // 与正式启动一致：先把随包 profile 与模型生成段同步到 DSH_HOME，探针才测的是同一份配置
+  await ensureOpsProfile(false, settings)
+  const config = buildLaunchConfig(await readConfiguredProviderKeys(settings))
   const client = new AcpClient({
     ...config,
     onNotification: () => {},
@@ -67,7 +79,7 @@ export async function probeImageInput(): Promise<ImageProbeResult> {
         ok: false,
         stage: 'initialize',
         imageCapability: false,
-        model: DSH_MODEL,
+        model: active.modelId,
         message: `握手阶段模型未声明图像输入能力（promptCapabilities.image=false）`
       }
     }
@@ -83,7 +95,7 @@ export async function probeImageInput(): Promise<ImageProbeResult> {
         ok: false,
         stage: 'session',
         imageCapability,
-        model: DSH_MODEL,
+        model: active.modelId,
         message: '会话创建失败，未返回 sessionId'
       }
     }
@@ -104,7 +116,7 @@ export async function probeImageInput(): Promise<ImageProbeResult> {
       ok: true,
       stage: 'prompt',
       imageCapability: true,
-      model: DSH_MODEL,
+      model: active.modelId,
       sentImageBlock: true,
       message: '图片块被接受，模型侧已受理该 prompt'
     }
@@ -113,7 +125,7 @@ export async function probeImageInput(): Promise<ImageProbeResult> {
     return {
       ok: false,
       stage: 'prompt',
-      model: DSH_MODEL,
+      model: active.modelId,
       message: `${detail}${client.stderrTail(3) ? `｜stderr: ${client.stderrTail(3)}` : ''}`
     }
   } finally {

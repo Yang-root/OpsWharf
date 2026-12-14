@@ -345,7 +345,8 @@ export async function executeServiceAction(
       buildServiceActionCommand(pending.action, pending.unit),
       30_000
     )
-    if (result.exitCode !== null && result.exitCode !== 0) {
+    if (result.exitCode === null) throw new Error('未收到退出状态，请核对服务实际状态')
+    if (result.exitCode !== 0) {
       throw new Error(outputText(result) || '服务操作执行失败')
     }
 

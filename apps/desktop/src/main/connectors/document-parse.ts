@@ -5,6 +5,8 @@ export interface ParsedDocument {
   text: string
   /** PDF 页数 / DOCX 段落数 */
   unitCount: number
+  visualPages?: number[]
+  imageOnly?: boolean
   format: 'pdf' | 'docx'
 }
 
@@ -36,20 +38,43 @@ function readableError(error: unknown, format: 'pdf' | 'docx'): string {
 async function parsePdf(bytes: Buffer): Promise<ParsedDocument> {
   if (!isPdfBytes(bytes)) throw new Error('文件内容不是有效的 PDF')
 
-  const { extractText } = await import('unpdf')
-  const result = await extractText(new Uint8Array(bytes), { mergePages: false })
-  const pages = Array.isArray(result.text) ? result.text : [result.text]
-
-  const text = pages
-    .map((page, index) => `【第 ${index + 1} 页】\n${page.trim()}`)
-    .join('\n\n')
-    .trim()
-
-  if (pages.every((page) => page.trim().length === 0)) {
-    throw new Error('未提取到文本，可能是扫描件（扫描件识别暂不支持）')
+  const { extractText, inspectPages, getDocumentProxy } = await import('unpdf')
+  const doc = await getDocumentProxy(new Uint8Array(bytes), { maxImageSize: 16_000_000 })
+  try {
+    if (doc.numPages > 300) throw new Error('文件内容超过 300 页，请拆分后再导入')
+    const { text: pages } = await extractText(doc, { mergePages: false })
+    const inspection = await inspectPages(doc)
+    const visualPages = inspection.pages.flatMap((p, i) => p.imageCount > 0 ? [i + 1] : [])
+    const imageOnly = pages.every(page => !page.trim())
+    if (imageOnly && !visualPages.length) throw new Error('未提取到文本或图片，可能为空白页或不可识别的扫描件')
+    const text = pages.map((page, index) =>
+      `【第 ${index + 1} 页】\n${page.trim() || (visualPages.includes(index + 1) ? '无文本层，需视觉识别' : '未提取到正文')}`
+    ).join('\n\n')
+    return { text, unitCount: pages.length, format: 'pdf', visualPages, imageOnly }
+  } finally {
+    await doc.loadingTask.destroy()
   }
+}
 
-  return { text, unitCount: pages.length, format: 'pdf' }
+export async function renderPdfPages(bytes: Buffer, pages: number[]): Promise<Buffer[]> {
+  const { getDocumentProxy, renderPageAsImage } = await import('unpdf')
+  const doc = await getDocumentProxy(new Uint8Array(bytes), { maxImageSize: 16_000_000 })
+  const result: Buffer[] = []
+  try {
+    for (const index of pages.slice(0, 3)) {
+      const page = await doc.getPage(index)
+      const { width, height } = page.getViewport({ scale: 1 })
+      const scale = Math.min(2, 1600 / Math.max(width, height))
+      if (!Number.isFinite(scale) || scale <= 0) throw new Error('PDF 页面尺寸异常')
+      const image = await renderPageAsImage(doc, index, {
+        canvasImport: () => import('@napi-rs/canvas'), scale, format: 'jpeg', quality: 0.85
+      })
+      result.push(Buffer.from(image))
+    }
+    return result
+  } finally {
+    await doc.loadingTask.destroy()
+  }
 }
 
 /** DOCX 只取纯文本，避免 HTML 标签污染上下文。 */

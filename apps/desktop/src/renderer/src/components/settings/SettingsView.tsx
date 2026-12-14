@@ -1,3 +1,5 @@
+import { PreferenceBackup } from './PreferenceBackup'
+import { AiModelsSection } from './AiModelsSection'
 import { notify } from '../../lib/feedback'
 import {
   Check,
@@ -5,7 +7,6 @@ import {
   Download,
   FileCheck2,
   Info,
-  KeyRound,
   Laptop,
   Lock,
   Monitor,
@@ -27,7 +28,6 @@ import {
   type ThemePreference
 } from '../../stores/settings.store'
 import { useUiStore } from '../../stores/ui.store'
-import { confirmAction } from '../../lib/feedback'
 import { useLayoutStore } from '../../stores/layout.store'
 
 interface AppInfo {
@@ -41,13 +41,6 @@ const THEME_OPTIONS: { id: ThemePreference; label: string; icon: typeof Sun }[] 
   { id: 'dark', label: '深色', icon: Moon },
   { id: 'system', label: '跟随系统', icon: Monitor }
 ]
-
-const AI_STATE_LABEL: Record<string, string> = {
-  ready: '已就绪',
-  starting: '启动中',
-  stopped: '已停止',
-  error: '异常'
-}
 
 function Section({
   icon,
@@ -104,15 +97,8 @@ export function SettingsView() {
   const setEditorWrap = useSettingsStore((s) => s.setEditorWrap)
   const resolved = useResolvedTheme()
 
-  const aiStatus = useAiStore((s) => s.status)
-  const aiStarting = useAiStore((s) => s.starting)
-  const aiError = useAiStore((s) => s.error)
   const initAi = useAiStore((s) => s.init)
-  const refreshAi = useAiStore((s) => s.refresh)
-  const setApiKey = useAiStore((s) => s.setApiKey)
 
-  const [apiKey, setApiKeyInput] = useState('')
-  const [keyNotice, setKeyNotice] = useState<string | null>(null)
   const setAuditNotice = (message: string | null, kind: 'success' | 'error' = 'success'): void => { if (message) notify(message, kind) }
   const [info, setInfo] = useState<AppInfo | null>(null)
 
@@ -134,17 +120,6 @@ export function SettingsView() {
       alive = false
     }
   }, [])
-
-  async function handleSaveKey(): Promise<void> {
-    if (!apiKey.trim() || aiStarting) return
-    if (aiStatus?.configured && !await confirmAction({ title: '更新密钥并重启 AI？', message: '更新后将清空本地对话历史并重启 AI 引擎。连接配置和查询标签不受影响。', confirmLabel: '更新密钥并重启', cancelLabel: '保留当前密钥' })) return
-    setKeyNotice(null)
-    await setApiKey(apiKey)
-    if (!useAiStore.getState().error) {
-      setApiKeyInput('')
-      setKeyNotice('已保存，AI 引擎已按新 Key 重新启动')
-    }
-  }
 
   async function handleExportAudit(): Promise<void> {
     setAuditNotice(null)
@@ -233,6 +208,7 @@ export function SettingsView() {
             </div>
           </Row>
         </Section>
+        <PreferenceBackup />
 
         <Section
           icon={<Type size={15} />}
@@ -318,64 +294,9 @@ export function SettingsView() {
         <Section
           icon={<Sparkles size={15} />}
           title="AI 助手"
-          description="本地引擎连接 DeepSeek 服务。密钥保存在本机，使用 AI 时会发送问题与必要上下文。"
+          description="可接入 DeepSeek 与自定义模型 API。密钥保存在本机，使用 AI 时会发送问题与必要上下文。"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`chip ${
-                aiStatus?.state === 'ready'
-                  ? 'chip-success'
-                  : aiStatus?.state === 'error'
-                    ? 'chip-danger'
-                    : ''
-              }`}
-            >
-              {AI_STATE_LABEL[aiStatus?.state ?? ''] ?? '未启动'}
-            </span>
-            <span className="chip">模型 {aiStatus?.model ?? 'deepseek'}</span>
-            <span className="chip">{aiStatus?.configured ? '已配置 Key' : '未配置 Key'}</span>
-            <button
-              type="button"
-              onClick={() => void refreshAi()}
-              className="btn btn-ghost ml-auto h-7 px-2 text-[12px]"
-            >
-              刷新状态
-            </button>
-          </div>
-
-          <div className="mt-3">
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[12px] text-muted">
-                API Key
-                <span className="ml-1 text-[12px] text-muted">（保存后会重启引擎并清空本地对话历史）</span>
-              </span>
-              <div className="flex items-center gap-2">
-                <div className="relative min-w-0 flex-1">
-                  <KeyRound
-                    size={12}
-                    className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"
-                  />
-                  <input
-                    type="password"
-                    value={apiKey}
-                    onChange={(event) => setApiKeyInput(event.target.value)}
-                    placeholder={aiStatus?.configured ? '已配置，输入新 Key 可替换' : 'sk-...'}
-                    className="field pl-7 font-mono"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveKey()}
-                  disabled={!apiKey.trim() || aiStarting}
-                  className="btn btn-primary shrink-0"
-                >
-                  {aiStarting ? '启动中…' : aiStatus?.configured ? '更新密钥并重启' : '保存密钥并启动'}
-                </button>
-              </div>
-            </label>
-            {keyNotice && <p className="mt-1.5 text-[12px] text-success">{keyNotice}</p>}
-            {aiError && <p className="mt-1.5 text-[12px] text-danger">{aiError}</p>}
-          </div>
+          <AiModelsSection />
 
           <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-line bg-panel-soft/50 px-3 py-2">
             <div className="min-w-0">

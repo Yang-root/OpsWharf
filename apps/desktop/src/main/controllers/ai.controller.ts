@@ -3,17 +3,34 @@ import type {
   AiApprovalInput,
   AiAuditQueryInput,
   AiCopilotInput,
+  AiModelActiveInput,
+  AiModelKeyInput,
   AiPolicyInput,
   AiPromptInput,
+  AiProviderSaveInput,
   AiSessionInput,
   AiSetApiKeyInput
 } from '../../shared/api'
 import { aiEngine } from '../ai/engine'
 import { exportAiAudit, listAiAudit } from '../ai/audit-export'
+import { aiModelSettingsService } from '../services/ai-model-settings.service'
 
 export function registerAiController(ipc: IpcMain): void {
   ipc.handle('ai:status', () => aiEngine.getStatus())
   ipc.handle('ai:setApiKey', (_event, input: AiSetApiKeyInput) => aiEngine.setApiKey(input.apiKey))
+  ipc.handle('ai:models', () => aiModelSettingsService.getView())
+  ipc.handle('ai:models:saveProvider', (_event, input: AiProviderSaveInput) =>
+    aiModelSettingsService.saveProvider(input)
+  )
+  ipc.handle('ai:models:removeProvider', (_event, input: { providerId: string }) =>
+    aiModelSettingsService.removeProvider(input)
+  )
+  ipc.handle('ai:models:setKey', (_event, input: AiModelKeyInput) =>
+    aiModelSettingsService.setKey(input)
+  )
+  ipc.handle('ai:models:setActive', (_event, input: AiModelActiveInput) =>
+    aiModelSettingsService.setActive(input)
+  )
   ipc.handle('ai:start', (event) => aiEngine.start(event.sender))
   ipc.handle('ai:copilot', (_event, input: AiCopilotInput) => aiEngine.copilot(input))
   ipc.handle('ai:prompt', (_event, input: AiPromptInput) => aiEngine.prompt(input))

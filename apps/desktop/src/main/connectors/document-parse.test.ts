@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import JSZip from 'jszip'
-import { isPdfBytes, isZipBytes, parseDocument } from './document-parse'
+import { isPdfBytes, isZipBytes, parseDocument, renderPdfPages } from './document-parse'
 import { classifyAttachment } from './attachment-parse'
 
 /** 构造最小可解析 PDF：单页单行文本。 */
 function buildPdf(text: string): Buffer {
-  const content = text ? `BT /F1 12 Tf 72 720 Td (${text}) Tj ET` : ''
+  const content = text === 'scan' ? 'q 500 0 0 700 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /RGB ID abcdefghijkl EI Q' : text ? `BT /F1 12 Tf 72 720 Td (${text}) Tj ET` : ''
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
@@ -74,6 +74,15 @@ describe('parseDocument · PDF', () => {
 
   it('无文本层判为扫描件', async () => {
     await expect(parseDocument('scan.pdf', buildPdf(''))).rejects.toThrow('扫描件')
+  })
+
+  it('将带有图像的扫描页渲染为真实 JPEG', async () => {
+    const bytes = buildPdf('scan')
+    const result = await parseDocument('scan.pdf', bytes)
+    expect(result.imageOnly).toBe(true)
+    expect(result.visualPages).toEqual([1])
+    const [image] = await renderPdfPages(bytes, [1])
+    expect(image.subarray(0, 2).toString('hex')).toBe('ffd8')
   })
 
   it('伪 PDF 被拒绝', async () => {

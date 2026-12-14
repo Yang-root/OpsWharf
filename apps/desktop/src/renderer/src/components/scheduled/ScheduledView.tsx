@@ -1,3 +1,4 @@
+import { WorkerStatusBar } from './WorkerStatusBar'
 import {
   AlertCircle,
   CalendarClock,
@@ -279,6 +280,7 @@ export function ScheduledView() {
           新建任务
         </button>
       </header>
+      <WorkerStatusBar />
 
       {error && (
         <div className="mt-4 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">

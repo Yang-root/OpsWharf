@@ -1,3 +1,6 @@
+import { MaintenanceView } from './components/maintenance/MaintenanceView'
+import { InsightsView } from './components/insights/InsightsView'
+import { InfraView } from './components/infra/InfraView'
 import { useEffect, useState } from 'react'
 import { AiDrawer } from './components/layout/AiDrawer'
 import { CommandPalette } from './components/layout/CommandPalette'
@@ -143,6 +146,12 @@ export default function App() {
                 <RunbooksView />
               ) : view === 'releases' ? (
                 <ReleaseCenterView />
+              ) : view === 'infra' ? (
+                <InfraView />
+              ) : view === 'insights' ? (
+                <InsightsView />
+              ) : view === 'maintenance' ? (
+                <MaintenanceView />
               ) : view === 'knowledge' ? (
                 <KnowledgeBaseView />
               ) : view === 'handover' ? (

@@ -1,3 +1,7 @@
+import { registerWorkerController, stopWorker, workerActive } from './controllers/worker.controller'
+import { registerMaintenanceController } from './controllers/maintenance.controller'
+import { registerInsightsController } from './controllers/insights.controller'
+import { registerInfraController } from './controllers/infra.controller'
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { aiEngine } from './ai/engine'
@@ -79,9 +83,21 @@ function createWindow(): void {
   }
 }
 
-void app.whenReady().then(async () => {
+function openWorkspace(): void {
+  const win = BrowserWindow.getAllWindows()[0]
+  if (!win) return createWindow()
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+const probe = process.argv.includes('--probe-image-input')
+const headless = process.argv.includes('--worker')
+const primary = probe || app.requestSingleInstanceLock()
+if (!primary) app.quit()
+else void app.whenReady().then(async () => {
   // 诊断入口：探测当前模型是否支持图像输入，打一行 JSON 后退出（不建窗口）
-  if (process.argv.includes('--probe-image-input')) {
+  if (probe) {
     const result = await probeImageInput()
     process.stdout.write(`PROBE_RESULT ${JSON.stringify(result)}\n`)
     app.exit(result.ok ? 0 : 1)
@@ -91,7 +107,18 @@ void app.whenReady().then(async () => {
   installContentSecurityPolicy()
   // 所有 IPC 统一校验来源：只接受应用主框架的调用
   const ipc = guardIpc(ipcMain, (event) => isTrustedSenderFrame(event, APP_ORIGINS))
+  await registerWorkerController(ipc, openWorkspace)
+  if (headless && !workerActive()) {
+    app.quit()
+    return
+  }
+  app.on('second-instance', (_, argv) => {
+    if (!argv.includes('--worker')) openWorkspace()
+  })
   registerAppController(ipc)
+  registerMaintenanceController(ipc)
+  registerInsightsController(ipc)
+  registerInfraController(ipc)
   registerAttachmentController(ipc)
   registerConnectionController(ipc)
   registerDashboardController(ipc)
@@ -116,7 +143,7 @@ void app.whenReady().then(async () => {
   registerPostmortemController(ipc)
   registerKnowledgeController(ipc)
   registerAiController(ipc)
-  createWindow()
+  if (!headless) createWindow()
 
   void prepareAttachments()
   void startScheduler().catch((error) => {
@@ -129,14 +156,15 @@ void app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  if (process.platform !== 'darwin' && !workerActive()) app.quit()
 })
 
 let quitting = false
 app.on('before-quit', (event) => {
-  if (quitting) return
+  if (quitting || !primary || probe) return
   event.preventDefault()
   quitting = true
+  stopWorker()
   stopScheduler()
   shutdownFaultController()
   void Promise.allSettled([aiEngine.stop(), closeAllTunnels()]).finally(() => app.quit())

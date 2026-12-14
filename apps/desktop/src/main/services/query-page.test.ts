@@ -79,3 +79,10 @@ describe('finalizePageResult', () => {
     expect(page.page).toEqual({ offset: 500, limit: 500, hasMore: false })
   })
 })
+
+it('首屏限量只识别顶层分页并避免行尾注释吞掉 LIMIT', () => {
+  expect(buildPageSql("SELECT 'offset', (SELECT 1 LIMIT 1) -- limit", 0, 500))
+    .toContain('\nLIMIT 501 OFFSET 0')
+  expect(isPageableSelect('SELECT 3 # 4 LIMIT 20', 'postgres')).toBe(false)
+  expect(isPageableSelect('SELECT 1 FETCH FIRST 5 ROWS ONLY', 'postgres')).toBe(false)
+})
