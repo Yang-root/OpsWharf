@@ -30,12 +30,12 @@ P5.1 多数据源扩展 → P5.2 SQL 工作台进阶 → P5.3 运维自动化 �
 
 | 增量 | 内容 | 状态 |
 |---|---|---|
-| 015 PostgreSQL 只读接入 | 连接管理、SQL 工作区、历史/导出/图表、AI 只读工具、只读双保险 | 已实现，待人工验收 |
-| 031 PostgreSQL 写操作 | 单条 INSERT / UPDATE / DELETE、连接名确认、EXPLAIN 影响预估、`ops_postgres_write` 审批与审计（复用 009） | 已实现，待人工验收 |
+| 015 PostgreSQL 只读接入 | 连接管理、SQL 工作区、历史/导出/图表、AI 只读工具、只读双保险 | 已通过（2026-12-11 D2 验收） |
+| 031 PostgreSQL 写操作 | 单条 INSERT / UPDATE / DELETE、连接名确认、EXPLAIN 影响预估、`ops_postgres_write` 审批与审计（复用 009） | 已通过（2026-12-11 D2 验收） |
 | 032 SQLite 接入评估 | `node:sqlite` 可行性、只读安全模型、worker 隔离、改动面与风险 | 评估完成，已决策只读接入 |
 | 033 SQLite 只读接入 | 连接管理、只读查询 / 分页 / 导出、对象浏览、`ops_sqlite_query`、authorizer 兜底 | 已实现，待人工验收 |
 | 034 MongoDB 接入评估 | 官方驱动可行性、只读结构化查询边界、URI 连接模型、风险与验收草案 | 评估完成，已决策方案 B |
-| 035 MongoDB 只读接入 | 连接串连接、find / aggregate / count / distinct、对象浏览、Mongo 工作区、AI 只读工具 | 已实现，待人工验收 |
+| 035 MongoDB 只读接入 | 连接串连接、find / aggregate / count / distinct、对象浏览、Mongo 工作区、AI 只读工具 | 已通过（2026-12-11 D2 验收） |
 | 后续 | 其他数据源按需求评估 | 未启动 |
 
 **边界**：

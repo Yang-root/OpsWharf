@@ -6,6 +6,8 @@ export interface InspectionTemplate extends InspectionTemplateSummary {
   sql?: string
   /** Redis 固定 INFO 分区 */
   redisSection?: RedisInfoSection
+  /** 固定容器健康检查（只读 docker ps） */
+  docker?: 'container-health'
 }
 
 const MAX_INFO_ROWS = 200
@@ -105,11 +107,25 @@ LIMIT 50`
     type: 'ssh',
     name: '主机资源指标',
     description: '负载、CPU、内存、磁盘、运行时长与网卡流量'
+  },
+  {
+    id: 'ssh-docker-health',
+    type: 'ssh',
+    name: '容器健康巡检',
+    description: '只读 docker ps 检查容器状态与健康，可自动转故障事件',
+    docker: 'container-health',
+    supportsFault: true
   }
 ]
 
 export function listInspectionTemplates(): InspectionTemplateSummary[] {
-  return TEMPLATES.map(({ id, type, name, description }) => ({ id, type, name, description }))
+  return TEMPLATES.map(({ id, type, name, description, supportsFault }) => ({
+    id,
+    type,
+    name,
+    description,
+    ...(supportsFault ? { supportsFault: true } : {})
+  }))
 }
 
 export function findInspectionTemplate(id: string): InspectionTemplate | null {

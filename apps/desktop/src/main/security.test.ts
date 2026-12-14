@@ -32,6 +32,14 @@ describe('isTrustedUrl', () => {
     expect(isTrustedUrl('file:///app/out/renderer/index.html?x=1', FILE)).toBe(true)
   })
 
+  it('忽略 Windows 盘符大小写差异', () => {
+    const lower = ['file:///g:/app/out/renderer/index.html']
+    const upper = ['file:///G:/app/out/renderer/index.html']
+    expect(isTrustedUrl('file:///G:/app/out/renderer/index.html', lower)).toBe(true)
+    expect(isTrustedUrl('file:///g:/app/out/renderer/index.html', upper)).toBe(true)
+    expect(isTrustedUrl('file:///g:/app/out/renderer/index.html.bak', lower)).toBe(false)
+  })
+
   it('拒绝其他文件与空值', () => {
     expect(isTrustedUrl('file:///etc/passwd', FILE)).toBe(false)
     expect(isTrustedUrl('', FILE)).toBe(false)

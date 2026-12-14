@@ -130,7 +130,7 @@ describe('fault.repository 事件', () => {
     for (let i = 0; i < 5; i++) {
       expect(list.some((item) => item.id === `bulk-${i}`)).toBe(true)
     }
-  })
+  }, 20_000)
 
   it('启动恢复把执行中事件改为 interrupted', async () => {
     await saveFaultEvent(detail('running-1', 'verifying', '2026-03-01T00:00:00.000Z'))

@@ -1,6 +1,15 @@
 import { join } from 'node:path'
 import { app } from 'electron'
-import type { ScheduledRunConnectionResult, ScheduledRunRecord, ScheduledRunStatus } from '../../shared/api'
+import type {
+  InspectionAnomaly,
+  InspectionAnomalySeverity,
+  ScheduledAnalysis,
+  ScheduledAnalysisStatus,
+  ScheduledFaultOutcome,
+  ScheduledRunConnectionResult,
+  ScheduledRunRecord,
+  ScheduledRunStatus
+} from '../../shared/api'
 import { readJsonFile, writeJsonFile } from './json-file'
 
 export interface StoredScheduledTask {
@@ -12,6 +21,8 @@ export interface StoredScheduledTask {
   enabled: boolean
   maxRetries: number
   concurrency: number
+  aiAnalysis: boolean
+  autoFault: boolean
   createdAt: string
   updatedAt: string
 }
@@ -69,6 +80,8 @@ function sanitizeTask(value: unknown): StoredScheduledTask | null {
     enabled: value.enabled === true,
     maxRetries: clampInteger(value.maxRetries, 0, 0, 3),
     concurrency: clampInteger(value.concurrency, 1, 1, 3),
+    aiAnalysis: value.aiAnalysis === true,
+    autoFault: value.autoFault === true,
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : now,
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : now
   }
@@ -88,6 +101,91 @@ function sanitizeRunItem(value: unknown): ScheduledRunConnectionResult | null {
   }
 }
 
+const ANALYSIS_STATUS: ScheduledAnalysisStatus[] = ['ok', 'failed', 'unavailable']
+const ANOMALY_SEVERITY: InspectionAnomalySeverity[] = ['info', 'warning', 'critical']
+
+function text(value: unknown, limit: number): string {
+  return typeof value === 'string' ? value.slice(0, limit) : ''
+}
+
+function severityOf(value: unknown, fallback: InspectionAnomalySeverity): InspectionAnomalySeverity {
+  return ANOMALY_SEVERITY.includes(value as InspectionAnomalySeverity)
+    ? (value as InspectionAnomalySeverity)
+    : fallback
+}
+
+function sanitizeAnomaly(value: unknown): InspectionAnomaly | null {
+  if (!isRecord(value)) return null
+  const id = text(value.id, 120)
+  const connectionId = text(value.connectionId, 64)
+  if (!id || !connectionId) return null
+  return {
+    id,
+    connectionId,
+    connectionName: text(value.connectionName, 80),
+    kind: value.kind === 'container-health' ? 'container-health' : 'connection-failed',
+    severity: severityOf(value.severity, 'warning'),
+    title: text(value.title, 160),
+    detail: text(value.detail, 400),
+    ...(typeof value.containerId === 'string' ? { containerId: value.containerId } : {}),
+    ...(typeof value.containerName === 'string' ? { containerName: value.containerName } : {})
+  }
+}
+
+function sanitizeAnalysis(value: unknown): ScheduledAnalysis | undefined {
+  if (!isRecord(value)) return undefined
+  const status = ANALYSIS_STATUS.includes(value.status as ScheduledAnalysisStatus)
+    ? (value.status as ScheduledAnalysisStatus)
+    : null
+  if (!status) return undefined
+  const findings = Array.isArray(value.findings)
+    ? value.findings
+        .filter(isRecord)
+        .slice(0, 5)
+        .map((item) => ({
+          severity: severityOf(item.severity, 'info'),
+          title: text(item.title, 120),
+          detail: text(item.detail, 300)
+        }))
+    : []
+  const recommendations = Array.isArray(value.recommendations)
+    ? value.recommendations
+        .filter((item): item is string => typeof item === 'string')
+        .slice(0, 5)
+        .map((item) => item.slice(0, 300))
+    : []
+  const anomalies = Array.isArray(value.anomalies)
+    ? value.anomalies
+        .map(sanitizeAnomaly)
+        .filter((item): item is InspectionAnomaly => item !== null)
+        .slice(0, 20)
+    : []
+  return {
+    status,
+    summary: text(value.summary, 2_000),
+    findings,
+    recommendations,
+    anomalies,
+    model: typeof value.model === 'string' ? value.model : null,
+    durationMs: typeof value.durationMs === 'number' ? value.durationMs : 0,
+    ...(value.degraded === true ? { degraded: true } : {}),
+    ...(typeof value.error === 'string' ? { error: value.error.slice(0, 500) } : {})
+  }
+}
+
+function sanitizeFaults(value: unknown): ScheduledFaultOutcome | undefined {
+  if (!isRecord(value)) return undefined
+  const eventIds = Array.isArray(value.eventIds)
+    ? value.eventIds.filter((item): item is string => typeof item === 'string').slice(0, 20)
+    : []
+  return {
+    created: typeof value.created === 'number' ? value.created : 0,
+    skipped: typeof value.skipped === 'number' ? value.skipped : 0,
+    eventIds,
+    ...(typeof value.error === 'string' ? { error: value.error.slice(0, 500) } : {})
+  }
+}
+
 function sanitizeRun(value: unknown): ScheduledRunRecord | null {
   if (!isRecord(value)) return null
 
@@ -97,6 +195,9 @@ function sanitizeRun(value: unknown): ScheduledRunRecord | null {
     ? (value.status as ScheduledRunStatus)
     : null
   if (!id || !taskId || !status) return null
+
+  const analysis = sanitizeAnalysis(value.analysis)
+  const faults = sanitizeFaults(value.faults)
 
   return {
     id,
@@ -113,6 +214,8 @@ function sanitizeRun(value: unknown): ScheduledRunRecord | null {
     successCount: typeof value.successCount === 'number' ? value.successCount : 0,
     failureCount: typeof value.failureCount === 'number' ? value.failureCount : 0,
     ...(typeof value.message === 'string' ? { message: value.message } : {}),
+    ...(analysis ? { analysis } : {}),
+    ...(faults ? { faults } : {}),
     items: Array.isArray(value.items)
       ? value.items
           .map(sanitizeRunItem)

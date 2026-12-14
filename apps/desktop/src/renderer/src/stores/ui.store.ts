@@ -21,10 +21,15 @@ export type AppView =
   | 'trends'
   | 'settings'
   | 'inspection'
+  | 'handover'
+  | 'storage'
   | 'scheduled'
   | 'alerts'
   | 'diagnosis'
   | 'fault'
+  | 'runbooks'
+  | 'releases'
+  | 'knowledge'
 
 interface UiState {
   confirmation: Confirmation | null

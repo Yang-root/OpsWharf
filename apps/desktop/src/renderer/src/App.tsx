@@ -11,7 +11,12 @@ import { TrendsView } from './components/trends/TrendsView'
 import { DiagnosisView } from './components/diagnosis/DiagnosisView'
 import { FaultView } from './components/fault/FaultView'
 import { InspectionView } from './components/inspection/InspectionView'
+import { HandoverView } from './components/handover/HandoverView'
+import { StorageGovernanceView } from './components/storage/StorageGovernanceView'
 import { ScheduledView } from './components/scheduled/ScheduledView'
+import { RunbooksView } from './components/runbooks/RunbooksView'
+import { ReleaseCenterView } from './components/releases/ReleaseCenterView'
+import { KnowledgeBaseView } from './components/knowledge/KnowledgeBaseView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
@@ -134,6 +139,16 @@ export default function App() {
                 <DiagnosisView />
               ) : view === 'fault' ? (
                 <FaultView />
+              ) : view === 'runbooks' ? (
+                <RunbooksView />
+              ) : view === 'releases' ? (
+                <ReleaseCenterView />
+              ) : view === 'knowledge' ? (
+                <KnowledgeBaseView />
+              ) : view === 'handover' ? (
+                <HandoverView />
+              ) : view === 'storage' ? (
+                <StorageGovernanceView />
               ) : (
                 <InspectionView />
               )}

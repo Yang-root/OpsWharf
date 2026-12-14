@@ -449,6 +449,81 @@ function execCommand(
   })
 }
 
+export interface SshCommandResult {
+  stdout: string
+  stderr: string
+  exitCode: number | null
+  /** 输出超过上限被截断 */
+  truncated: boolean
+}
+
+const MAX_COMMAND_OUTPUT = 256 * 1024
+
+/** 执行固定模板命令并保留 stderr 与退出码；超时不销毁共享连接。 */
+export function execSshCommand(
+  client: Client,
+  command: string,
+  timeoutMs = 15000
+): Promise<SshCommandResult> {
+  return new Promise((resolve, reject) => {
+    let done = false
+    let stdout = ''
+    let stderr = ''
+    let exitCode: number | null = null
+    let truncated = false
+    let streamRef: { close: () => void } | null = null
+
+    const fail = (error: Error) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try {
+        streamRef?.close()
+      } catch {
+        // 已关闭
+      }
+      reject(error)
+    }
+
+    const timer = setTimeout(() => fail(new Error('命令执行超时')), timeoutMs)
+
+    client.exec(command, (error, stream) => {
+      if (error) {
+        fail(new Error(toFriendlySshMessage(error)))
+        return
+      }
+      streamRef = stream
+      const append = (target: 'stdout' | 'stderr', chunk: Buffer): void => {
+        const current = target === 'stdout' ? stdout : stderr
+        if (current.length >= MAX_COMMAND_OUTPUT) {
+          truncated = true
+          return
+        }
+        const text = chunk.toString('utf8')
+        const remaining = MAX_COMMAND_OUTPUT - current.length
+        const next = text.length > remaining ? text.slice(0, remaining) : text
+        if (next.length < text.length) truncated = true
+        if (target === 'stdout') stdout += next
+        else stderr += next
+      }
+      stream.on('data', (chunk: Buffer) => append('stdout', chunk))
+      stream.stderr.on('data', (chunk: Buffer) => append('stderr', chunk))
+      stream.on('exit', (code: number | null) => {
+        exitCode = typeof code === 'number' ? code : null
+      })
+      stream.on('close', () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        resolve({ stdout, stderr, exitCode, truncated })
+      })
+      stream.on('error', (streamError: Error) => {
+        fail(new Error(toFriendlySshMessage(streamError)))
+      })
+    })
+  })
+}
+
 function section(raw: string, name: string): string[] {
   const lines = raw.split(/\r?\n/)
   const start = lines.findIndex((line) => line.trim() === name)

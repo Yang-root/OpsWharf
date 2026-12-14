@@ -22,6 +22,7 @@ import type { SshTab } from '../../stores/workspace.store'
 import { DockerWorkspace } from './DockerWorkspace'
 import { SshMonitor } from './SshMonitor'
 import { SshScriptsPanel } from './SshScriptsPanel'
+import { SshServicesPanel } from './SshServicesPanel'
 import { SshTerminal, type SshTerminalHandle } from './SshTerminal'
 
 interface SshWorkspaceProps {
@@ -74,6 +75,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
   const [mkdirName, setMkdirName] = useState('')
   const [monitorOpen, setMonitorOpen] = useState(false)
   const [scriptsOpen, setScriptsOpen] = useState(false)
+  const [servicesOpen, setServicesOpen] = useState(false)
   const [dockerOpen, setDockerOpen] = useState(false)
   // Docker 面板首次打开后保持挂载，切回终端不丢失部署向导与日志状态
   const [dockerMounted, setDockerMounted] = useState(false)
@@ -404,7 +406,24 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
           <button
             type="button"
             onClick={() => {
+              setServicesOpen((open) => !open)
+              setScriptsOpen(false)
+              setDockerOpen(false)
+              setDirOpen(false)
+            }}
+            className={`btn h-7 px-2 text-[12px] ${
+              servicesOpen ? 'border border-brand/30 bg-brand-soft text-brand' : 'btn-ghost'
+            }`}
+          >
+            <Server size={12} />
+            服务
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setScriptsOpen((open) => !open)
+              setServicesOpen(false)
               setDockerOpen(false)
               setDirOpen(false)
             }}
@@ -422,6 +441,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
               setDockerMounted(true)
               setDockerOpen((open) => !open)
               setScriptsOpen(false)
+              setServicesOpen(false)
               setDirOpen(false)
             }}
             className={`btn h-7 px-2 text-[12px] ${
@@ -437,6 +457,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
             onClick={() => {
               setDirOpen((open) => !open)
               setScriptsOpen(false)
+              setServicesOpen(false)
               setDockerOpen(false)
             }}
             className={`btn h-7 px-2 text-[12px] ${
@@ -484,7 +505,7 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
 
       <div className="flex min-h-0 flex-1 bg-panel">
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className={`min-h-0 flex-1 ${scriptsOpen || dockerOpen ? 'hidden' : ''}`}>
+          <div className={`min-h-0 flex-1 ${scriptsOpen || dockerOpen || servicesOpen ? 'hidden' : ''}`}>
             <SshTerminal
               token={token}
               onReady={(handle) => {
@@ -497,6 +518,13 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
           <div className={`min-h-0 flex-1 ${scriptsOpen ? '' : 'hidden'}`}>
             <SshScriptsPanel connectionId={tab.connectionId} active={active} />
           </div>
+          {servicesOpen && (
+            <SshServicesPanel
+              connectionId={tab.connectionId}
+              connectionName={tab.connectionName}
+              active={active && servicesOpen}
+            />
+          )}
           {dockerMounted && (
             <div className={`min-h-0 flex-1 ${dockerOpen ? '' : 'hidden'}`}>
               <DockerWorkspace
@@ -506,12 +534,12 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
               />
             </div>
           )}
-          {!scriptsOpen && !dockerOpen && monitorOpen && sessionId && (
+          {!scriptsOpen && !dockerOpen && !servicesOpen && monitorOpen && sessionId && (
             <SshMonitor sessionId={sessionId} active={active && connected} />
           )}
         </div>
 
-        {dirOpen && !scriptsOpen && !dockerOpen && (
+        {dirOpen && !scriptsOpen && !dockerOpen && !servicesOpen && (
           <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel">
             <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-2">
               <button

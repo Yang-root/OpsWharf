@@ -3,8 +3,10 @@ import { Cron } from 'croner'
 import { BrowserWindow } from 'electron'
 import type {
   InspectionReport,
+  ScheduledAnalysis,
   ScheduledChangeEvent,
   ScheduledCronPreview,
+  ScheduledFaultOutcome,
   ScheduledRunAccepted,
   ScheduledRunQueryInput,
   ScheduledRunRecord,
@@ -26,6 +28,8 @@ import {
 import { findInspectionTemplate } from './inspection-templates'
 import { evaluateAlertsForRun } from './alert.service'
 import { runInspection } from './inspection.service'
+import { handleInspectionFaults } from './inspection-fault'
+import { analyzeScheduledRun } from './scheduled-analysis'
 import { runInspectionWithRetry } from './scheduled-runner'
 import {
   normalizeTaskInput,
@@ -80,6 +84,8 @@ function buildTask(task: StoredScheduledTask, runs: ScheduledRunRecord[]): Sched
     enabled: task.enabled,
     maxRetries: task.maxRetries,
     concurrency: task.concurrency,
+    aiAnalysis: task.aiAnalysis,
+    autoFault: task.autoFault,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     nextRunAt: computeNextRunAt(task),
@@ -140,6 +146,8 @@ function toRunRecord(
   durationMs: number,
   fields: Pick<ScheduledRunRecord, 'status' | 'attempts' | 'successCount' | 'failureCount' | 'items'> & {
     message?: string
+    analysis?: ScheduledAnalysis
+    faults?: ScheduledFaultOutcome
   }
 ): ScheduledRunRecord {
   const finishedAt = new Date(Date.now()).toISOString()
@@ -158,6 +166,8 @@ function toRunRecord(
     successCount: fields.successCount,
     failureCount: fields.failureCount,
     ...(fields.message ? { message: fields.message } : {}),
+    ...(fields.analysis ? { analysis: fields.analysis } : {}),
+    ...(fields.faults ? { faults: fields.faults } : {}),
     items: fields.items
   }
 }
@@ -180,12 +190,34 @@ async function executeRun(task: StoredScheduledTask, trigger: ScheduledRunTrigge
         }
       )
       report = outcome.report
+      const extras: {
+        analysis?: ScheduledAnalysis
+        faults?: ScheduledFaultOutcome
+      } = {}
+      // AI 分析只补充说明，失败不改变巡检状态
+      if (task.aiAnalysis) {
+        extras.analysis = await analyzeScheduledRun(report)
+      }
+      // 异常转故障事件只处理容器健康巡检，失败同样不改变巡检状态
+      if (task.autoFault && findInspectionTemplate(task.templateId)?.supportsFault) {
+        try {
+          extras.faults = await handleInspectionFaults({ report, taskName: task.name })
+        } catch (error) {
+          extras.faults = {
+            created: 0,
+            skipped: 0,
+            eventIds: [],
+            error: error instanceof Error ? error.message : String(error)
+          }
+        }
+      }
       record = toRunRecord(task, trigger, startedAt, Date.now() - startedMs, {
         status: outcome.status,
         attempts: outcome.attempts,
         successCount: outcome.report.successCount,
         failureCount: outcome.report.failureCount,
-        items: toRunConnectionResults(outcome.report)
+        items: toRunConnectionResults(outcome.report),
+        ...extras
       })
     } catch (error) {
       batchFailure = true
@@ -256,6 +288,9 @@ export async function saveScheduledTask(input: ScheduledTaskInput): Promise<Sche
   const normalized = normalizeTaskInput(input)
   const template = findInspectionTemplate(normalized.templateId)
   if (!template) throw new Error('巡检模板不存在')
+  if (normalized.autoFault && !template.supportsFault) {
+    throw new Error('所选巡检模板不支持异常转故障事件')
+  }
 
   const connections = await readConnections()
   const byId = new Map(connections.map((item) => [item.id, item]))

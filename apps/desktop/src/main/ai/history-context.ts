@@ -1,4 +1,5 @@
 import type {
+  ScheduledAnalysisStatus,
   ScheduledRunRecord,
   ScheduledRunStatus,
   ScheduledRunTrigger
@@ -8,12 +9,24 @@ import { maskSensitive } from './mask'
 
 const MAX_MESSAGE_CHARS = 300
 const MAX_ERROR_CHARS = 200
+const MAX_ANALYSIS_SUMMARY_CHARS = 400
 
 export interface RunHistoryItem {
   connectionId: string
   name: string
   ok: boolean
   durationMs: number
+  error?: string
+}
+
+export interface RunHistoryAnalysis {
+  status: ScheduledAnalysisStatus
+  degraded?: boolean
+  /** 有 scope 时不给摘要，避免泄露范围外连接信息 */
+  summary?: string
+  findings?: Array<{ severity: string; title: string; detail: string }>
+  recommendations?: string[]
+  anomalyCount?: number
   error?: string
 }
 
@@ -29,6 +42,9 @@ export interface RunHistoryEntry {
   failureCount: number
   message?: string
   items: RunHistoryItem[]
+  analysis?: RunHistoryAnalysis
+  /** 有 scope 时不给转事件计数 */
+  faults?: { created: number; skipped: number; eventIds: number }
 }
 
 export interface RunHistoryResult {
@@ -52,6 +68,60 @@ function safeText(value: string | undefined, max: number): string | undefined {
 /** 任务名 / 模板名 / 连接名也可能被用户写入敏感信息，统一脱敏。 */
 function safeName(value: string): string {
   return clipText(maskSensitive(value).trim() || value, 120)
+}
+
+/** 分析结果只在与 scope 无冲突时给出内容；有 scope 时仅保留状态。 */
+function historyExtras(
+  run: ScheduledRunRecord,
+  scope: ReadonlySet<string> | null
+): { analysis?: RunHistoryAnalysis; faults?: RunHistoryEntry['faults'] } {
+  const analysis = run.analysis
+  const extra: { analysis?: RunHistoryAnalysis; faults?: RunHistoryEntry['faults'] } = {}
+
+  if (analysis) {
+    if (scope !== null) {
+      extra.analysis = { status: analysis.status }
+    } else {
+      extra.analysis = {
+        status: analysis.status,
+        ...(analysis.degraded ? { degraded: true } : {}),
+        ...(safeText(analysis.summary, MAX_ANALYSIS_SUMMARY_CHARS)
+          ? { summary: safeText(analysis.summary, MAX_ANALYSIS_SUMMARY_CHARS) }
+          : {}),
+        ...(analysis.findings.length > 0
+          ? {
+              findings: analysis.findings.slice(0, 3).map((item) => ({
+                severity: item.severity,
+                title: safeName(item.title),
+                detail: safeText(item.detail, 160) ?? ''
+              }))
+            }
+          : {}),
+        ...(analysis.recommendations.length > 0
+          ? {
+              recommendations: analysis.recommendations
+                .slice(0, 3)
+                .map((item) => safeText(item, 160))
+                .filter((item): item is string => Boolean(item))
+            }
+          : {}),
+        ...(analysis.anomalies.length > 0 ? { anomalyCount: analysis.anomalies.length } : {}),
+        ...(safeText(analysis.error, MAX_ERROR_CHARS)
+          ? { error: safeText(analysis.error, MAX_ERROR_CHARS) }
+          : {})
+      }
+    }
+  }
+
+  if (run.faults && scope === null) {
+    extra.faults = {
+      created: run.faults.created,
+      skipped: run.faults.skipped,
+      eventIds: run.faults.eventIds.length
+    }
+  }
+
+  return extra
 }
 
 /**
@@ -93,7 +163,8 @@ export function selectRunHistory(
         ...(safeText(run.message, MAX_MESSAGE_CHARS)
           ? { message: safeText(run.message, MAX_MESSAGE_CHARS) }
           : {}),
-        items: []
+        items: [],
+        ...historyExtras(run, scope)
       })
       continue
     }
@@ -133,7 +204,8 @@ export function selectRunHistory(
         ...(safeText(item.error, MAX_ERROR_CHARS)
           ? { error: safeText(item.error, MAX_ERROR_CHARS) }
           : {})
-      }))
+      })),
+      ...historyExtras(run, scope)
     })
     if (entries.length >= limit) break
   }

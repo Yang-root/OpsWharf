@@ -30,7 +30,9 @@ const EMPTY_FORM: ScheduledTaskInput = {
   cron: '0 2 * * *',
   enabled: true,
   maxRetries: 1,
-  concurrency: 1
+  concurrency: 1,
+  aiAnalysis: false,
+  autoFault: false
 }
 
 interface ScheduledTaskDialogProps {
@@ -80,7 +82,9 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
         cron: editing.cron,
         enabled: editing.enabled,
         maxRetries: editing.maxRetries,
-        concurrency: editing.concurrency
+        concurrency: editing.concurrency,
+        aiAnalysis: editing.aiAnalysis,
+        autoFault: editing.autoFault
       })
     } else {
       setForm({ ...EMPTY_FORM, connectionIds: [] })
@@ -132,6 +136,7 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
   if (!open) return null
 
   const activeTemplate = templates.find((item) => item.id === form.templateId) ?? null
+  const canAutoFault = activeTemplate?.supportsFault === true
   const candidates = activeTemplate
     ? connections.filter((item) => item.type === activeTemplate.type)
     : []
@@ -231,9 +236,15 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
               <select
                 className="field"
                 value={form.templateId}
-                onChange={(event) =>
-                  patch({ templateId: event.target.value, connectionIds: [] })
-                }
+                onChange={(event) => {
+                  const nextId = event.target.value
+                  const next = templates.find((item) => item.id === nextId)
+                  patch({
+                    templateId: nextId,
+                    connectionIds: [],
+                    ...(next?.supportsFault ? {} : { autoFault: false })
+                  })
+                }}
               >
                 {templates.length === 0 && <option value="">暂无可选模板</option>}
                 {templates.map((item) => (
@@ -388,6 +399,45 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
                 onChange={(event) => patch({ enabled: event.target.checked })}
               />
               保存后立即启用
+            </label>
+          </div>
+
+          <div className="mt-3 space-y-2 rounded-lg border border-line bg-canvas/40 px-3 py-2">
+            <label className="flex items-start gap-2 text-[12px] text-muted">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.aiAnalysis}
+                onChange={(event) => patch({ aiAnalysis: event.target.checked })}
+              />
+              <span className="min-w-0">
+                <span className="text-ink">运行后 AI 分析</span>
+                <span className="mt-0.5 block leading-4">
+                  汇总异常、可能原因与建议；AI 未启动或调用失败时标记不可用，不阻塞巡检。
+                </span>
+              </span>
+            </label>
+
+            <label
+              className={`flex items-start gap-2 text-[12px] ${
+                canAutoFault ? 'text-muted' : 'text-muted/60'
+              }`}
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={form.autoFault && canAutoFault}
+                disabled={!canAutoFault}
+                onChange={(event) => patch({ autoFault: event.target.checked })}
+              />
+              <span className="min-w-0">
+                <span className={canAutoFault ? 'text-ink' : 'text-muted'}>异常自动转故障事件</span>
+                <span className="mt-0.5 block leading-4">
+                  {canAutoFault
+                    ? '容器异常时自动建立故障事件并采集证据；是否重启仍由故障处理策略决定。'
+                    : '仅「容器健康巡检」模板支持。'}
+                </span>
+              </span>
             </label>
           </div>
         </div>

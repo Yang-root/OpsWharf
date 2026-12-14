@@ -413,6 +413,20 @@ export interface InspectionTemplateSummary {
   type: InspectionType
   name: string
   description: string
+  /** 该模板的异常可转为 046 故障事件（首期仅容器健康巡检） */
+  supportsFault?: boolean
+}
+
+/** 容器健康巡检结果：只读 docker ps 的稳定字段。 */
+export interface InspectionContainerHealth {
+  id: string
+  name: string
+  image: string
+  state: 'running' | 'exited' | 'paused' | 'restarting' | 'created' | 'dead'
+  health: DockerHealthState
+  project: string
+  service: string
+  status: string
 }
 
 export interface InspectionRunInput {
@@ -442,6 +456,8 @@ export interface InspectionReportItem {
   query?: InspectionQueryData
   redis?: InspectionRedisData
   metrics?: SshMetrics
+  /** 容器健康巡检结果 */
+  containers?: InspectionContainerHealth[]
 }
 
 export interface InspectionReport {
@@ -468,6 +484,53 @@ export interface InspectionExportResult {
   path?: string
 }
 
+/** 巡检异常：确定性识别，不依赖模型。 */
+export type InspectionAnomalyKind = 'connection-failed' | 'container-health'
+export type InspectionAnomalySeverity = 'info' | 'warning' | 'critical'
+
+export interface InspectionAnomaly {
+  id: string
+  connectionId: string
+  connectionName: string
+  kind: InspectionAnomalyKind
+  severity: InspectionAnomalySeverity
+  title: string
+  detail: string
+  containerId?: string
+  containerName?: string
+}
+
+export type ScheduledAnalysisStatus = 'ok' | 'failed' | 'unavailable'
+
+export interface ScheduledAnalysisFinding {
+  severity: InspectionAnomalySeverity
+  title: string
+  detail: string
+}
+
+/** 定时任务运行后的 AI 分析结果；失败不改变巡检运行状态。 */
+export interface ScheduledAnalysis {
+  status: ScheduledAnalysisStatus
+  /** 模型摘要；失败时为空字符串 */
+  summary: string
+  findings: ScheduledAnalysisFinding[]
+  recommendations: string[]
+  /** 确定性异常，不依赖模型 */
+  anomalies: InspectionAnomaly[]
+  model: string | null
+  durationMs: number
+  /** 模型输出无法解析为 JSON 时为 true，此时 summary 为原始文本摘要 */
+  degraded?: boolean
+  error?: string
+}
+
+export interface ScheduledFaultOutcome {
+  created: number
+  skipped: number
+  eventIds: string[]
+  error?: string
+}
+
 /** 定时任务：复用巡检模板，不接受自定义 SQL 或命令。 */
 export interface ScheduledTaskInput {
   id?: string
@@ -481,6 +544,10 @@ export interface ScheduledTaskInput {
   maxRetries: number
   /** 同一任务允许同时运行的实例数，1–3 */
   concurrency: number
+  /** 运行后 AI 分析，默认 false */
+  aiAnalysis: boolean
+  /** 异常自动转故障事件，默认 false；仅 supportsFault 模板可用 */
+  autoFault: boolean
 }
 
 export type ScheduledRunStatus = 'success' | 'partial' | 'failed' | 'skipped'
@@ -512,6 +579,10 @@ export interface ScheduledRunRecord {
   /** skipped 的跳过原因或批次级失败原因 */
   message?: string
   items: ScheduledRunConnectionResult[]
+  /** 运行后 AI 分析（任务开启时存在） */
+  analysis?: ScheduledAnalysis
+  /** 异常转故障事件结果（任务开启时存在） */
+  faults?: ScheduledFaultOutcome
 }
 
 export interface ScheduledTask {
@@ -524,6 +595,8 @@ export interface ScheduledTask {
   enabled: boolean
   maxRetries: number
   concurrency: number
+  aiAnalysis: boolean
+  autoFault: boolean
   createdAt: string
   updatedAt: string
   /** 仅启用任务返回；暂停或表达式无效为 null */
@@ -556,6 +629,301 @@ export interface ScheduledTaskToggleInput {
 export interface ScheduledChangeEvent {
   type: 'tasks' | 'runs'
   taskId?: string
+}
+
+/** OPS-01：日常巡检与交接班报告（只读聚合）。 */
+export type HandoverSourceId = 'inspection' | 'fault' | 'alert' | 'release'
+
+export type HandoverSourceStatus = 'ok' | 'empty' | 'failed'
+
+export interface HandoverSourceSummary {
+  id: HandoverSourceId
+  label: string
+  status: HandoverSourceStatus
+  detail: string
+  collectedAt: string
+  /** status=failed 时的错误摘要 */
+  error?: string
+}
+
+export type HandoverItemKind =
+  | 'inspection-failure'
+  | 'inspection-anomaly'
+  | 'fault-event'
+  | 'alert'
+  | 'release'
+
+export type HandoverItemState = 'new' | 'ongoing' | 'resolved'
+
+export interface HandoverItem {
+  /** 跨周期稳定键，用于判断新增 / 持续 */
+  id: string
+  kind: HandoverItemKind
+  state: HandoverItemState
+  severity: FaultSeverity
+  title: string
+  detail: string
+  source: HandoverSourceId
+  /** 证据摘要：来源、记录 ID、采集时间 */
+  evidence: string
+  occurredAt: string
+  /** 上一周期首次出现时间；仅持续项存在 */
+  previousOccurredAt?: string
+  connectionId?: string
+  connectionName?: string
+  eventId?: string
+}
+
+export interface HandoverPendingItem {
+  id: string
+  severity: FaultSeverity
+  title: string
+  detail: string
+  source: HandoverSourceId
+  connectionId?: string
+  connectionName?: string
+  /** 事项已持续分钟数；无明确起点时为空 */
+  ageMinutes?: number
+}
+
+export interface HandoverInspectionStats {
+  runs: number
+  failedRuns: number
+  connectionFailures: number
+  anomalies: number
+  previousRuns: number
+  previousFailedRuns: number
+  previousConnectionFailures: number
+  previousAnomalies: number
+}
+
+export interface HandoverFaultStats {
+  added: number
+  recovered: number
+  open: number
+  previousAdded: number
+}
+
+export interface HandoverAlertStats {
+  added: number
+  unread: number
+  previousAdded: number
+}
+
+export interface HandoverReleaseStats {
+  total: number
+  failed: number
+  observationFailed: number
+  previousTotal: number
+}
+
+export interface HandoverStats {
+  inspection: HandoverInspectionStats
+  faults: HandoverFaultStats
+  alerts: HandoverAlertStats
+  releases: HandoverReleaseStats
+}
+
+export interface HandoverCoverage {
+  totalConnections: number
+  inspectedConnections: number
+  /** 本周期未被任何定时巡检尝试的连接名称，最多 20 个 */
+  uncovered: string[]
+}
+
+export type HandoverOverall = 'normal' | 'attention' | 'critical' | 'incomplete'
+
+export interface HandoverReport {
+  generatedAt: string
+  periodHours: number
+  periodStart: string
+  periodEnd: string
+  previousStart: string
+  previousEnd: string
+  overall: HandoverOverall
+  headline: string
+  sources: HandoverSourceSummary[]
+  stats: HandoverStats
+  coverage: HandoverCoverage
+  newItems: HandoverItem[]
+  ongoingItems: HandoverItem[]
+  resolvedItems: HandoverItem[]
+  pendingItems: HandoverPendingItem[]
+}
+
+export interface HandoverGenerateInput {
+  /** 周期小时数，1–168，默认 24 */
+  periodHours?: number
+}
+
+export type HandoverExportFormat = 'json' | 'markdown'
+
+export interface HandoverExportInput {
+  defaultName: string
+  format: HandoverExportFormat
+  report: HandoverReport
+}
+
+export interface HandoverExportResult {
+  saved: boolean
+  path?: string
+}
+
+/** OPS-09：日志与存储治理（只读扫描 + 受控清理）。 */
+export type StorageRuleId = 'logs' | 'archives' | 'large-files'
+
+export interface StorageRetentionRule {
+  id: StorageRuleId
+  label: string
+  /** 固定 glob 模式，不接受用户自定义 */
+  patterns: string[]
+  olderThanDays: number
+  minSizeBytes: number
+  description: string
+}
+
+export interface StorageScanInput {
+  connectionId: string
+  /** 绝对路径扫描根目录，1–5 个 */
+  roots: string[]
+  /** find 最大深度，1–5，默认 3 */
+  maxDepth?: number
+  /** 修改时间小于该分钟数的文件按活跃排除，10–1440，默认 60 */
+  activeMinutes?: number
+  /** 增长统计窗口天数，1–30，默认 7 */
+  growthDays?: number
+  /** 日志保留天数，1–365，默认 7 */
+  logRetentionDays?: number
+  /** 历史制品保留天数，1–365，默认 30 */
+  archiveRetentionDays?: number
+  /** 大文件阈值（MB），1–102400，默认 512 */
+  largeFileMb?: number
+  /** 大文件保留天数，1–365，默认 7 */
+  largeFileAgeDays?: number
+}
+
+export type StorageRootStatus = 'ok' | 'partial' | 'failed'
+
+export interface StorageScanRoot {
+  path: string
+  status: StorageRootStatus
+  /** 目录总量；du 不可用时按文件清单估算 */
+  totalBytes: number | null
+  fileCount: number
+  symlinkCount: number
+  /** 活跃窗口内修改、被排除的文件数 */
+  activeCount: number
+  /** 受保护路径、被排除的文件数 */
+  protectedCount: number
+  recentFileCount: number
+  /** 近 growthDays 天修改文件的总大小（增长近似） */
+  recentBytes: number
+  truncated: boolean
+  error?: string
+}
+
+export interface StorageScanSummary {
+  totalBytes: number
+  fileCount: number
+  symlinkCount: number
+  activeCount: number
+  protectedCount: number
+  candidateCount: number
+  candidateBytes: number
+  displayedCandidates: number
+  hiddenCandidates: number
+  recentFileCount: number
+  recentBytes: number
+  failedRoots: number
+  truncated: boolean
+}
+
+export interface StorageCandidate {
+  path: string
+  root: string
+  size: number
+  modifiedAt: string
+  ageDays: number
+  ruleId: StorageRuleId
+  ruleLabel: string
+  reason: string
+}
+
+export interface StorageScanReport {
+  scanId: string
+  generatedAt: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  roots: StorageScanRoot[]
+  rules: StorageRetentionRule[]
+  summary: StorageScanSummary
+  candidates: StorageCandidate[]
+  headline: string
+  warnings: string[]
+}
+
+export interface StorageCleanupPrepareInput extends StorageScanInput {
+  /** 勾选的候选路径，1–200 个 */
+  paths: string[]
+}
+
+export interface StorageCleanupTarget {
+  path: string
+  size: number
+  modifiedAt: string
+}
+
+export interface StorageCleanupRejected {
+  path: string
+  reason: string
+}
+
+export interface StorageCleanupPreview {
+  cleanupId: string
+  expiresAt: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  script: string
+  targets: StorageCleanupTarget[]
+  rejected: StorageCleanupRejected[]
+  totalBytes: number
+  activeMinutes: number
+}
+
+export interface StorageCleanupExecuteInput {
+  cleanupId: string
+  /** 生产连接必须逐字输入连接名 */
+  confirmedName?: string
+  /** Agent 审批请求 id；界面本地执行为空 */
+  approvalId?: string
+}
+
+export type StorageCleanupPathStatus = 'removed' | 'skipped' | 'failed'
+
+export interface StorageCleanupPathResult {
+  path: string
+  status: StorageCleanupPathStatus
+  size: number
+  message?: string
+}
+
+export type StorageCleanupStatus = 'succeeded' | 'partial' | 'failed'
+
+export interface StorageCleanupResult {
+  runId: string
+  status: StorageCleanupStatus
+  exitCode: number | null
+  removedCount: number
+  removedBytes: number
+  skippedCount: number
+  failedCount: number
+  results: StorageCleanupPathResult[]
+  /** 执行后复查；复查失败时为 null */
+  recheck: StorageScanReport | null
+  recheckError?: string
+  note: string
 }
 
 /** 告警阈值规则：只基于巡检结果判定，不执行任何语句。 */
@@ -631,6 +999,121 @@ export interface AlertRuleToggleInput {
 
 export interface AlertsChangeEvent {
   type: 'rules' | 'notifications'
+}
+
+/** OPS-02：告警关联分析。只读聚合，不修改或删除原始通知。 */
+export type AlertCorrelationPriority = 'P0' | 'P1' | 'P2' | 'P3'
+
+export interface AlertCorrelationQueryInput {
+  /** 回看小时数，1–168，默认 24 */
+  lookbackHours?: number
+  /** 同一规则同一目标的聚合窗口（分钟），5–240，默认 30 */
+  windowMinutes?: number
+}
+
+/** 事件内保留的原始告警；降噪只做视图聚合，不删改通知本身。 */
+export interface AlertCorrelatedNotification {
+  id: string
+  createdAt: string
+  value: number
+  message: string
+  read: boolean
+}
+
+export interface AlertCorrelationFaultLink {
+  id: string
+  title: string
+  status: FaultEventStatus
+  severity: FaultSeverity
+  connectionId: string
+  connectionName: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AlertCorrelationReleaseLink {
+  id: string
+  applicationName: string
+  imageTag: string
+  env: Environment
+  status: ReleaseStatus
+  startedAt: string
+  finishedAt: string | null
+  message: string
+  /** 发布失败或发布后观察未通过 */
+  failed: boolean
+}
+
+export interface AlertCorrelationEvent {
+  /** 稳定键，按规则、目标与首条通知生成 */
+  id: string
+  ruleId: string
+  ruleName: string
+  severity: AlertSeverity
+  priority: AlertCorrelationPriority
+  metric: AlertMetric
+  operator: AlertOperator
+  threshold: number
+  connectionId?: string
+  connectionName?: string
+  taskName?: string
+  templateName: string
+  /** 代表消息：取最新一条通知 */
+  message: string
+  /** 聚合的原始通知条数 */
+  count: number
+  firstAt: string
+  lastAt: string
+  notifications: AlertCorrelatedNotification[]
+  /** 同连接、时间重叠或未结束的故障事件（最多 5 个） */
+  faults: AlertCorrelationFaultLink[]
+  /** 同连接、告警前 2 小时至最后一条通知之间的发布（最多 5 条） */
+  releases: AlertCorrelationReleaseLink[]
+  /** 影响范围说明 */
+  impact: string
+  /** 无重复且无关联：必须单独展示 */
+  independent: boolean
+  notes: string[]
+}
+
+export type AlertCorrelationSourceId = 'notifications' | 'fault' | 'release'
+
+export interface AlertCorrelationSource {
+  id: AlertCorrelationSourceId
+  label: string
+  status: 'ok' | 'empty' | 'failed'
+  detail: string
+  error?: string
+}
+
+export interface AlertCorrelationStats {
+  /** 回看窗口内的原始通知数 */
+  notifications: number
+  /** 聚合后的事件数 */
+  events: number
+  /** 被合并掉的通知数（notifications - events） */
+  deduped: number
+  independent: number
+  correlated: number
+  critical: number
+  /** P0 级事件数 */
+  p0: number
+  /** 关联到的未结束故障数（去重） */
+  activeFaults: number
+  /** 关联到的失败发布数（去重） */
+  failedReleases: number
+}
+
+export interface AlertCorrelationReport {
+  generatedAt: string
+  lookbackHours: number
+  windowMinutes: number
+  headline: string
+  sources: AlertCorrelationSource[]
+  events: AlertCorrelationEvent[]
+  stats: AlertCorrelationStats
+  /** 事件数超过上限时为 true；原始通知不裁剪 */
+  truncated: boolean
 }
 
 /** 诊断剧本：固定只读步骤，渲染层只能选择剧本与连接。 */
@@ -1024,6 +1507,598 @@ export interface SshMetricsSample {
 
 export interface SshMetricsHistory {
   samples: SshMetricsSample[]
+}
+
+/** INF-01：Linux 服务状态查询与审批后动作。 */
+export type ServiceBackend = 'systemd' | 'process'
+export type ServiceAction = 'start' | 'stop' | 'restart' | 'reload'
+export type ServiceState = 'active' | 'inactive' | 'failed' | 'unknown'
+
+export interface ServiceStatusInput {
+  connectionId: string
+  unit: string
+  backend?: ServiceBackend
+  pattern?: string
+  port?: number
+}
+
+export interface ServiceProcessInfo {
+  pid: number
+  user: string
+  command: string
+}
+
+export interface ServiceStatus {
+  connectionId: string
+  unit: string
+  backend: ServiceBackend
+  state: ServiceState
+  subState: string
+  loadState: string
+  unitFileState: string
+  mainPid: number | null
+  ports: number[]
+  processes: ServiceProcessInfo[]
+  detail: string
+  checkedAt: string
+}
+
+export interface ServiceLogsInput {
+  connectionId: string
+  unit: string
+  /** 默认 200，范围 1–2000 */
+  lines?: number
+  /** 仅允许 /var/log/ 下的文件；为空时读 journal */
+  file?: string
+}
+
+export interface ServiceLogsResult {
+  text: string
+  truncated: boolean
+  source: 'journal' | 'file'
+}
+
+export interface ServiceActionPrepareInput {
+  connectionId: string
+  unit: string
+  action: ServiceAction
+}
+
+export interface ServiceActionPreview {
+  previewId: string
+  expiresAt: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  unit: string
+  action: ServiceAction
+  currentState: ServiceState
+}
+
+export interface ServiceActionExecuteInput {
+  previewId: string
+  /** Agent 审批请求 id；界面本地执行为空 */
+  approvalId?: string
+  /** 生产连接必须由界面让用户输入连接名，服务端逐字比对 */
+  confirmedName?: string
+}
+
+export interface ServiceActionResult {
+  ok: boolean
+  message: string
+  status?: ServiceStatus
+}
+
+/** BASE-08：版本化处理手册与工具注册表。 */
+export type RunbookToolId =
+  | 'service.status'
+  | 'service.logs'
+  | 'service.action'
+  | 'ssh.metrics'
+  | 'docker.ps'
+
+export type RunbookStepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+
+export interface RunbookParameter {
+  name: string
+  label: string
+  type: 'string' | 'number' | 'boolean'
+  required: boolean
+  default?: string | number | boolean
+  description?: string
+}
+
+export interface RunbookStep {
+  id: string
+  title: string
+  tool: RunbookToolId
+  params: Record<string, unknown>
+  timeoutMs?: number
+}
+
+export interface RunbookDefinition {
+  id: string
+  name: string
+  version: number
+  description: string
+  parameters: RunbookParameter[]
+  steps: RunbookStep[]
+  verification?: RunbookStep[]
+  recovery?: RunbookStep[]
+  builtin: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RunbookInput {
+  id?: string
+  name: string
+  description: string
+  parameters: RunbookParameter[]
+  steps: RunbookStep[]
+  verification?: RunbookStep[]
+  recovery?: RunbookStep[]
+}
+
+export interface RunbookRunInput {
+  runbookId: string
+  connectionId: string
+  values: Record<string, string | number | boolean>
+  /** 界面确认包含写步骤后置为 true；Agent 由审批链路另行控制 */
+  approvedWrite?: boolean
+  /** 生产连接写步骤需逐字输入连接名 */
+  confirmedName?: string
+}
+
+export interface RunbookStepResult {
+  stepId: string
+  title: string
+  tool: RunbookToolId
+  status: RunbookStepStatus
+  summary?: string
+  error?: string
+  durationMs?: number
+}
+
+export interface RunbookRunSummary {
+  id: string
+  runbookId: string
+  runbookName: string
+  runbookVersion: number
+  connectionId: string
+  connectionName: string
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled'
+  steps: RunbookStepResult[]
+  startedAt: string
+  finishedAt?: string
+}
+
+export interface RunbookRunDetail extends RunbookRunSummary {
+  values: Record<string, string | number | boolean>
+}
+
+/** INF-06：应用/环境发布编排。 */
+export interface ReleaseRegistryConfig {
+  /** 仓库地址，例如 registry.example.com 或带命名空间的地址 */
+  url: string
+  username: string
+  /** 预检时先登录并拉取缺失镜像 */
+  pull: boolean
+}
+
+/** 发布前制品检查结果：digest 为远端 image ID（sha256:...）。 */
+export interface ReleaseArtifactCheck {
+  image: string
+  digest: string | null
+  status: 'found' | 'pulled' | 'missing' | 'skipped'
+  detail: string
+}
+
+/** OPS-11：发布后观察配置。 */
+export interface ReleaseObservationConfig {
+  /** 发布成功后是否启动观察；默认 false */
+  enabled: boolean
+  /** 观察窗口秒数，60–1800，默认 300 */
+  windowSec: number
+  /** 采样间隔秒数，5–120，默认 15 */
+  intervalSec: number
+  /** 观察用 HTTP 探针；留空时使用应用的 HTTP 健康检查 URL */
+  httpUrl: string
+  /** HTTP 非 2xx/3xx 占比上限，默认 5 */
+  maxErrorRatePercent: number
+  /** 平均延迟上限（毫秒），默认 2000 */
+  maxLatencyMs: number
+  /** 错误日志关键字，最多 20 个 */
+  errorKeywords: string[]
+}
+
+export type ReleaseObservationStatus = 'running' | 'passed' | 'failed' | 'interrupted'
+
+export interface ReleaseObservationSample {
+  at: string
+  containersTotal: number
+  containersRunning: number
+  containersUnhealthy: number
+  containersOk: boolean
+  httpAttempted: boolean
+  httpStatus: number | null
+  latencyMs: number | null
+  detail: string
+}
+
+export interface ReleaseObservationResult {
+  status: ReleaseObservationStatus
+  config: ReleaseObservationConfig
+  startedAt: string | null
+  finishedAt: string | null
+  /** 最多保留 60 条 */
+  samples: ReleaseObservationSample[]
+  /** 窗口内 HTTP 非 2xx/3xx 占比；未配置探针时为 null */
+  errorRatePercent: number | null
+  latencyAvgMs: number | null
+  latencyMaxMs: number | null
+  errorLogHits: number
+  errorLogMatches: { container: string; keyword: string; excerpt: string }[]
+  warnings: string[]
+  /** 不达标建议：none / rollback（回滚）/ manual（转人工） */
+  recommendation: 'none' | 'rollback' | 'manual'
+  message: string
+}
+
+export type ReleasePrecheckStatus = 'pass' | 'warn' | 'blocked' | 'manual'
+export type ReleasePrecheckGate = 'allow' | 'stop' | 'manual'
+
+export interface ReleasePrecheckItem {
+  /** disk | memory | ports | compose | dependency | migration | recovery */
+  id: string
+  label: string
+  status: ReleasePrecheckStatus
+  detail: string
+}
+
+/** OPS-11：发布前检查结果与门禁。 */
+export interface ReleasePrecheckResult {
+  gate: ReleasePrecheckGate
+  items: ReleasePrecheckItem[]
+  /** HTTP 依赖探针基线（发布前现状） */
+  baseline: { httpStatus: number | null; latencyMs: number | null } | null
+  checkedAt: string
+  durationMs: number
+}
+
+export interface ReleaseApplicationInput {
+  /** 编辑已有应用时传入；新建留空 */
+  id?: string
+  name: string
+  description: string
+  env: Environment
+  connectionId: string
+  project: string
+  composeContent: string
+  envVars: DeployEnvVar[]
+  health: DeployHealthInput
+  /** 发布时写入镜像 tag 的环境变量名，默认 IMAGE_TAG */
+  artifactEnvKey: string
+  /** 发布失败且存在上一成功版本时自动回滚；默认 false */
+  autoRollback: boolean
+  /** 允许 CI/CD Webhook 触发生产发布；默认 false */
+  webhookProd: boolean
+  /** 镜像 tag 白名单 glob（* / ?）；空数组表示不限制 */
+  tagPatterns: string[]
+  /** 私有仓库拉取配置；null 表示不使用 */
+  registry: ReleaseRegistryConfig | null
+  /** 仅写入：仓库密码，留空表示保持已有密码 */
+  registryPassword?: string
+  /** 发布前校验镜像存在与 digest 一致性；默认 false */
+  verifyImages: boolean
+  /** 迁移/回滚步骤说明；非空时发布前检查标记为需人工确认 */
+  migrationNote?: string
+  /** 发布后观察配置；缺省关闭 */
+  observation?: ReleaseObservationConfig
+}
+
+export interface ReleaseApplication extends ReleaseApplicationInput {
+  id: string
+  /** 是否已保存仓库密码；密码本身不回传渲染层 */
+  hasRegistrySecret: boolean
+  migrationNote: string
+  observation: ReleaseObservationConfig
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ReleasePreviewInput {
+  applicationId: string
+  imageTag: string
+  /** 生产发布必须携带已通过的工单 */
+  ticketId?: string
+}
+
+export interface ReleasePreview {
+  previewId: string
+  expiresAt: string
+  applicationId: string
+  applicationName: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  project: string
+  imageTag: string
+  images: string[]
+  ports: string[]
+  envKeys: string[]
+  warnings: string[]
+  /** 生产发布关联的已通过工单 */
+  ticketId: string | null
+  /** 开启制品校验时的镜像检查结果 */
+  artifactChecks: ReleaseArtifactCheck[]
+  /** OPS-11：发布前检查门禁；回滚预览为固定恢复通过项 */
+  precheck?: ReleasePrecheckResult
+  deployPreview: DeployPreview
+}
+
+export interface ReleaseRollbackPreview extends ReleasePreview {
+  rollbackOf: string
+  targetDeployVersion: number
+}
+
+export interface ReleaseExecuteInput {
+  previewId: string
+  confirmedName?: string
+  approvalId?: string
+}
+
+export type ReleaseStatus = 'running' | 'succeeded' | 'failed'
+
+/** 发布触发来源：界面、Agent、CI/CD Webhook、失败自动回滚。 */
+export type ReleaseTrigger = 'ui' | 'agent' | 'webhook' | 'auto'
+
+export interface ReleaseRecord {
+  id: string
+  applicationId: string
+  applicationName: string
+  env: Environment
+  connectionId: string
+  connectionName: string
+  project: string
+  imageTag: string
+  deployId: string
+  deployVersion: number
+  status: ReleaseStatus
+  healthStatus: DeployHealthStatus
+  /** 回滚来源发布 ID；普通发布为 null */
+  rollbackOf: string | null
+  /** 晋升来源发布 ID；普通发布为 null */
+  promotionOf: string | null
+  /** 批量发布计划 ID；单应用发布为 null */
+  planId: string | null
+  /** 批量发布批次序号，从 1 开始；单应用发布为 null */
+  planBatchIndex: number | null
+  /** 生产发布使用的审批工单 */
+  ticketId: string | null
+  /** 发布前记录到的镜像 digest */
+  imageDigests: { image: string; digest: string }[]
+  /** OPS-11：发布前检查结果（旧记录可能为空） */
+  precheck?: ReleasePrecheckResult
+  /** OPS-11：发布后观察结果；未启用或未成功发布时为 null */
+  observation?: ReleaseObservationResult | null
+  trigger: ReleaseTrigger
+  /** 该记录由失败自动回滚触发 */
+  autoRollback: boolean
+  message: string
+  startedAt: string
+  finishedAt: string | null
+}
+
+/** 发布冻结窗口：按环境 + 星期 + 本地时段阻止发布。 */
+export interface ReleaseFreezeWindowInput {
+  id?: string
+  env: Environment
+  /** 0=周日 … 6=周六 */
+  weekdays: number[]
+  /** HH:mm；startTime > endTime 表示跨午夜 */
+  startTime: string
+  endTime: string
+  reason: string
+  enabled: boolean
+}
+
+export interface ReleaseFreezeWindow extends ReleaseFreezeWindowInput {
+  id: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ReleasePromotionInput {
+  sourceReleaseId: string
+  targetApplicationId: string
+  /** 晋升到生产环境时必须携带已通过的工单 */
+  ticketId?: string
+}
+
+export interface ReleasePromotionTarget {
+  application: ReleaseApplication
+  /** 源应用最近一次成功发布；无则 null */
+  sourceRelease: ReleaseRecord | null
+  /** 目标应用最近一次发布 */
+  latest: ReleaseRecord | null
+}
+
+export interface ReleasePromotionPreview extends ReleasePreview {
+  promotionOf: string
+  sourceApplicationName: string
+  sourceEnv: Environment
+}
+
+/** 发布审批工单：生产发布必须关联已通过且未过期的工单。 */
+export type ReleaseTicketStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'used'
+  | 'expired'
+  | 'cancelled'
+
+export interface ReleaseTicketInput {
+  applicationId: string
+  imageTag: string
+  reason: string
+  /** 默认「本机用户」 */
+  requester?: string
+  /** 审批通过后的有效小时数，默认 24，范围 1–168 */
+  validHours?: number
+}
+
+export interface ReleaseTicket {
+  id: string
+  applicationId: string
+  applicationName: string
+  env: Environment
+  connectionId: string
+  imageTag: string
+  reason: string
+  requester: string
+  status: ReleaseTicketStatus
+  approver: string
+  reviewNote: string
+  createdAt: string
+  decidedAt: string | null
+  expiresAt: string | null
+  /** 审批通过后的有效小时数 */
+  validHours: number
+  /** 核销后的发布记录 ID */
+  releaseId: string | null
+}
+
+export interface ReleaseTicketDecisionInput {
+  ticketId: string
+  approver?: string
+  note?: string
+}
+
+/** 批量/灰度发布：同环境多个应用按批次顺序发布。 */
+export type ReleaseBatchMode = 'count' | 'percent'
+
+export interface ReleaseBatchItemInput {
+  applicationId: string
+  imageTag: string
+  /** 生产应用必须携带已通过工单 */
+  ticketId?: string
+}
+
+export interface ReleaseBatchInput {
+  name: string
+  items: ReleaseBatchItemInput[]
+  batchMode: ReleaseBatchMode
+  /** count 模式的批次数，1–10 */
+  batchCount: number
+  /** percent 模式每批占比，10–100 */
+  batchPercent: number
+  /** 批次间观察窗口，0–600000 毫秒 */
+  intervalMs: number
+  /** 失败后停止后续批次，默认 true */
+  stopOnFailure: boolean
+}
+
+export interface ReleaseBatchGroup {
+  /** 从 1 开始的批次序号 */
+  index: number
+  itemIndexes: number[]
+}
+
+export interface ReleaseBatchPreviewItem {
+  applicationId: string
+  applicationName: string
+  env: Environment
+  connectionId: string
+  connectionName: string
+  project: string
+  imageTag: string
+  batchIndex: number
+  ticketId: string | null
+}
+
+export interface ReleaseBatchPreview {
+  previewId: string
+  expiresAt: string
+  name: string
+  env: Environment
+  items: ReleaseBatchPreviewItem[]
+  batches: ReleaseBatchGroup[]
+  intervalMs: number
+  stopOnFailure: boolean
+  warnings: string[]
+}
+
+export interface ReleaseBatchExecuteInput {
+  previewId: string
+  /** 生产目标需逐字输入连接名，按 applicationId 索引 */
+  confirmedNames?: Record<string, string>
+  approvalId?: string
+}
+
+export type ReleaseBatchItemStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+
+export interface ReleaseBatchItemRecord {
+  applicationId: string
+  applicationName: string
+  env: Environment
+  connectionId: string
+  imageTag: string
+  batchIndex: number
+  releaseId: string | null
+  status: ReleaseBatchItemStatus
+  message: string
+}
+
+export interface ReleaseBatchRecord {
+  id: string
+  name: string
+  env: Environment
+  trigger: ReleaseTrigger
+  status: 'running' | 'succeeded' | 'failed'
+  stopOnFailure: boolean
+  intervalMs: number
+  batches: ReleaseBatchGroup[]
+  items: ReleaseBatchItemRecord[]
+  message: string
+  createdAt: string
+  startedAt: string
+  finishedAt: string | null
+}
+
+export interface ReleaseWebhookConfig {
+  enabled: boolean
+  port: number
+  token: string
+  /** 监听 0.0.0.0；必须配置 HMAC 密钥 */
+  remoteEnabled: boolean
+  /** 是否已配置 HMAC 密钥；密钥本身不回传 */
+  hasHmacSecret: boolean
+  updatedAt: string
+}
+
+export interface ReleaseWebhookConfigInput {
+  enabled: boolean
+  port: number
+  remoteEnabled: boolean
+  /** 留空表示保持已有密钥；长度至少 16 */
+  hmacSecret?: string
+  /** 清除 HMAC 密钥；远程模式开启时不允许 */
+  clearHmacSecret?: boolean
+}
+
+export interface ReleaseWebhookLogEntry {
+  at: string
+  applicationId: string
+  applicationName: string
+  env: Environment
+  imageTag: string
+  /** deploy 或 rollback */
+  action: 'deploy' | 'rollback'
+  result: 'success' | 'failed' | 'rejected'
+  message: string
+  releaseId?: string
 }
 
 /** AI 双模式：Copilot 只给建议，Agent 可调工具；写操作与脚本执行必须审批。 */
@@ -1502,7 +2577,7 @@ export interface DeployEvent {
 }
 
 /** 故障事件来源：手动发起 / 部署健康失败 / 健康观察任务。 */
-export type FaultEventSource = 'manual' | 'deploy' | 'monitor'
+export type FaultEventSource = 'manual' | 'deploy' | 'monitor' | 'inspection'
 
 export type FaultEventStatus =
   | 'open'
@@ -1693,6 +2768,349 @@ export interface FaultEventPush {
   eventId: string
   type: 'update'
   event?: FaultEventSummary
+}
+
+/* ------------------------------ 故障复盘 ------------------------------ */
+
+export type PostmortemDraftStatus = 'draft' | 'approved' | 'rejected'
+
+export type PostmortemSourceId = 'fault' | 'release' | 'notification' | 'script-run' | 'audit'
+
+export type PostmortemSourceStatus = 'ok' | 'empty' | 'failed'
+
+export interface PostmortemSourceState {
+  id: PostmortemSourceId
+  status: PostmortemSourceStatus
+  /** 窗口内读取到的记录数 */
+  count: number
+  detail: string
+  /** status=failed 时的错误摘要 */
+  error?: string
+}
+
+export type PostmortemEvidenceType =
+  | 'fault-event'
+  | 'fault-evidence'
+  | 'timeline'
+  | 'finding'
+  | 'release'
+  | 'notification'
+  | 'script-run'
+  | 'audit'
+
+/** 证据引用只保留类型、ID、标签与时间，不复制正文。 */
+export interface PostmortemEvidenceRef {
+  type: PostmortemEvidenceType
+  id: string
+  label: string
+  at: string | null
+}
+
+export type PostmortemStatementKind = 'fact' | 'assumption' | 'gap'
+
+export interface PostmortemStatement {
+  id: string
+  kind: PostmortemStatementKind
+  title: string
+  detail: string
+  evidence: PostmortemEvidenceRef[]
+}
+
+export interface PostmortemTimelineEntry {
+  id: string
+  at: string | null
+  source: PostmortemSourceId
+  title: string
+  detail: string
+  evidence: PostmortemEvidenceRef[]
+}
+
+export type PostmortemFollowUpKind =
+  | 'monitoring'
+  | 'automation'
+  | 'runbook'
+  | 'process'
+  | 'verification'
+
+export interface PostmortemFollowUp {
+  id: string
+  kind: PostmortemFollowUpKind
+  title: string
+  detail: string
+  /** 仅建议；执行前必须人工确认 */
+  requiresApproval: true
+  applicableConditions: string[]
+  evidence: PostmortemEvidenceRef[]
+}
+
+export interface PostmortemReview {
+  reviewer: string
+  decision: 'approved' | 'rejected'
+  comment: string
+  reviewedAt: string
+  /** 审核通过后生成的知识条目 ID */
+  entryId: string | null
+}
+
+export interface PostmortemDraft {
+  id: string
+  eventId: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  status: PostmortemDraftStatus
+  title: string
+  windowStart: string
+  windowEnd: string
+  eventStatus: FaultEventStatus
+  eventSeverity: FaultSeverity
+  createdAt: string
+  updatedAt: string
+  sources: PostmortemSourceState[]
+  timeline: PostmortemTimelineEntry[]
+  facts: PostmortemStatement[]
+  assumptions: PostmortemStatement[]
+  gaps: PostmortemStatement[]
+  followUps: PostmortemFollowUp[]
+  notes: string[]
+  headline: string
+  review: PostmortemReview | null
+}
+
+export interface PostmortemGenerateInput {
+  eventId: string
+  /** 事件建立前回看小时数，1–168，默认 24 */
+  lookbackHours?: number
+}
+
+export interface PostmortemQueryInput {
+  eventId?: string
+  status?: PostmortemDraftStatus
+  limit?: number
+}
+
+export interface PostmortemDraftSummary {
+  id: string
+  eventId: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  status: PostmortemDraftStatus
+  title: string
+  eventStatus: FaultEventStatus
+  factCount: number
+  assumptionCount: number
+  gapCount: number
+  followUpCount: number
+  createdAt: string
+  updatedAt: string
+  reviewedAt: string | null
+}
+
+export type PostmortemKnowledgeStatus = 'active' | 'superseded'
+
+export interface PostmortemKnowledgeEntry {
+  id: string
+  draftId: string
+  eventId: string
+  connectionId: string
+  connectionName: string
+  env: Environment
+  title: string
+  version: number
+  status: PostmortemKnowledgeStatus
+  /** 适用条件：环境、连接、服务/项目、容器等 */
+  applicableConditions: string[]
+  facts: string[]
+  followUps: string[]
+  /** 只保留标签与 ID，不包含日志正文 */
+  evidenceRefs: PostmortemEvidenceRef[]
+  reviewer: string
+  reviewComment: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PostmortemReviewInput {
+  draftId: string
+  decision: 'approved' | 'rejected'
+  reviewer: string
+  comment?: string
+  /** 通过时必填：适用条件，1–10 条 */
+  applicableConditions?: string[]
+}
+
+export interface PostmortemReviewResult {
+  draft: PostmortemDraft
+  entry: PostmortemKnowledgeEntry | null
+}
+
+export interface PostmortemKnowledgeQueryInput {
+  eventId?: string
+  status?: PostmortemKnowledgeStatus
+  limit?: number
+}
+
+/* ------------------------------ 运维知识库检索 ------------------------------ */
+
+export type KnowledgeDocumentKind = 'postmortem' | 'markdown'
+
+export type KnowledgeDocumentStatus = 'active' | 'superseded' | 'expired'
+
+export type KnowledgeSourceId = 'postmortem' | 'markdown'
+
+/** 知识文档摘要：列表与检索结果使用，不包含章节正文。 */
+export interface KnowledgeDocumentSummary {
+  id: string
+  kind: KnowledgeDocumentKind
+  title: string
+  version: string
+  /** null 表示不限定环境 */
+  env: Environment | null
+  project: string | null
+  connectionIds: string[]
+  connectionNames: string[]
+  applicableConditions: string[]
+  maintainer: string
+  status: KnowledgeDocumentStatus
+  expiresAt: string | null
+  /** 复盘为事件 ID，Markdown 为来源文件路径 */
+  sourceRef: string
+  sectionCount: number
+  updatedAt: string
+}
+
+/** 章节正文为纯文本，界面不解析 HTML。 */
+export interface KnowledgeSection {
+  id: string
+  level: number
+  /** 含父级路径的章节标题，例如「MySQL 排查 / 连接数」 */
+  heading: string
+  content: string
+}
+
+export interface KnowledgeDocument extends Omit<KnowledgeDocumentSummary, 'sectionCount'> {
+  sourcePath: string | null
+  createdAt: string
+  sections: KnowledgeSection[]
+}
+
+export interface KnowledgeSourceState {
+  id: KnowledgeSourceId
+  status: 'ok' | 'empty' | 'failed'
+  count: number
+  detail: string
+  error?: string
+}
+
+export interface KnowledgeLibraryTotals {
+  documents: number
+  active: number
+  expired: number
+  superseded: number
+  sections: number
+}
+
+export interface KnowledgeLibrary {
+  documents: KnowledgeDocumentSummary[]
+  totals: KnowledgeLibraryTotals
+  sourceStates: KnowledgeSourceState[]
+  generatedAt: string
+  scopeLimited: boolean
+}
+
+export interface KnowledgeLibraryQueryInput {
+  includeHistory?: boolean
+}
+
+export interface KnowledgeSearchInput {
+  /** 1–200 字符 */
+  query: string
+  env?: Environment
+  connectionId?: string
+  project?: string
+  version?: string
+  /** 适用条件子串匹配 */
+  condition?: string
+  /** 是否包含被替代的历史版本，默认 false */
+  includeHistory?: boolean
+  limit?: number
+}
+
+export interface KnowledgeApplicability {
+  status: 'match' | 'mismatch' | 'unknown'
+  reasons: string[]
+}
+
+export interface KnowledgeCitation {
+  documentId: string
+  documentTitle: string
+  kind: KnowledgeDocumentKind
+  version: string
+  status: KnowledgeDocumentStatus
+  sectionId: string
+  sectionTitle: string
+  snippet: string
+  score: number
+}
+
+export interface KnowledgeSearchHit {
+  document: KnowledgeDocumentSummary
+  score: number
+  citations: KnowledgeCitation[]
+  applicability: KnowledgeApplicability
+  warnings: string[]
+}
+
+export interface KnowledgeConflict {
+  key: string
+  title: string
+  documentIds: string[]
+  versions: string[]
+  detail: string
+}
+
+export type KnowledgeSearchStatus = 'ok' | 'no-match' | 'stale-only'
+
+export interface KnowledgeSearchStats {
+  indexedDocuments: number
+  indexedSections: number
+  matchedDocuments: number
+  excludedByScope: number
+  excludedByApplicability: number
+  excludedByHistory: number
+}
+
+export interface KnowledgeSearchResult {
+  query: string
+  status: KnowledgeSearchStatus
+  hits: KnowledgeSearchHit[]
+  conflicts: KnowledgeConflict[]
+  warnings: string[]
+  sourceStates: KnowledgeSourceState[]
+  stats: KnowledgeSearchStats
+  scopeLimited: boolean
+  generatedAt: string
+}
+
+/** 仅允许修改 Markdown 文档元数据；正文以重新导入的文件为准。 */
+export interface KnowledgeMetadataInput {
+  id: string
+  title: string
+  version: string
+  env: Environment | null
+  project: string
+  connectionNames: string[]
+  applicableConditions: string[]
+  maintainer: string
+  status: 'active' | 'expired'
+  expiresAt: string | null
+}
+
+export interface KnowledgeImportResult {
+  cancelled: boolean
+  document?: KnowledgeDocumentSummary
+  warnings: string[]
 }
 
 /** AI 治理策略：只允许加严，不提供放宽审批的选项。 */
@@ -1905,6 +3323,15 @@ export interface DesktopApi {
     run: (input: InspectionRunInput) => Promise<InspectionReport>
     exportReport: (input: InspectionExportInput) => Promise<InspectionExportResult>
   }
+  handover: {
+    generate: (input?: HandoverGenerateInput) => Promise<HandoverReport>
+    exportReport: (input: HandoverExportInput) => Promise<HandoverExportResult>
+  }
+  storage: {
+    scan: (input: StorageScanInput) => Promise<StorageScanReport>
+    prepareCleanup: (input: StorageCleanupPrepareInput) => Promise<StorageCleanupPreview>
+    executeCleanup: (input: StorageCleanupExecuteInput) => Promise<StorageCleanupResult>
+  }
   scheduled: {
     list: () => Promise<ScheduledTask[]>
     save: (input: ScheduledTaskInput) => Promise<ScheduledTask>
@@ -1928,6 +3355,7 @@ export interface DesktopApi {
     removeRule: (id: string) => Promise<void>
     setRuleEnabled: (input: AlertRuleToggleInput) => Promise<AlertRule>
     notifications: (input?: NotificationQueryInput) => Promise<NotificationList>
+    correlate: (input?: AlertCorrelationQueryInput) => Promise<AlertCorrelationReport>
     markRead: (ids: string[]) => Promise<NotificationList>
     markAllRead: () => Promise<NotificationList>
     clearNotifications: () => Promise<NotificationList>
@@ -1985,6 +3413,50 @@ export interface DesktopApi {
     prepareAction: (input: DockerActionPrepareInput) => Promise<DockerActionPreview>
     executeAction: (input: DockerActionExecuteInput) => Promise<DockerActionExecuteResult>
   }
+  service: {
+    status: (input: ServiceStatusInput) => Promise<ServiceStatus>
+    logs: (input: ServiceLogsInput) => Promise<ServiceLogsResult>
+    prepareAction: (input: ServiceActionPrepareInput) => Promise<ServiceActionPreview>
+    executeAction: (input: ServiceActionExecuteInput) => Promise<ServiceActionResult>
+  }
+  runbooks: {
+    list: () => Promise<RunbookDefinition[]>
+    detail: (id: string, version?: number) => Promise<RunbookDefinition>
+    save: (input: RunbookInput) => Promise<RunbookDefinition>
+    remove: (id: string) => Promise<void>
+    run: (input: RunbookRunInput) => Promise<RunbookRunSummary>
+    runs: (limit?: number) => Promise<RunbookRunSummary[]>
+    runDetail: (runId: string) => Promise<RunbookRunDetail>
+  }
+  releases: {
+    applications: () => Promise<ReleaseApplication[]>
+    saveApplication: (input: ReleaseApplicationInput) => Promise<ReleaseApplication>
+    removeApplication: (id: string) => Promise<void>
+    prepare: (input: ReleasePreviewInput) => Promise<ReleasePreview>
+    execute: (input: ReleaseExecuteInput) => Promise<ReleaseRecord>
+    prepareRollback: (applicationId: string) => Promise<ReleaseRollbackPreview>
+    executeRollback: (input: ReleaseExecuteInput) => Promise<ReleaseRecord>
+    list: (applicationId?: string, limit?: number) => Promise<ReleaseRecord[]>
+    detail: (releaseId: string) => Promise<ReleaseRecord>
+    promotionTargets: (applicationId: string) => Promise<ReleasePromotionTarget[]>
+    preparePromotion: (input: ReleasePromotionInput) => Promise<ReleasePromotionPreview>
+    prepareBatch: (input: ReleaseBatchInput) => Promise<ReleaseBatchPreview>
+    executeBatch: (input: ReleaseBatchExecuteInput) => Promise<ReleaseBatchRecord>
+    batchList: (limit?: number) => Promise<ReleaseBatchRecord[]>
+    batchDetail: (planId: string) => Promise<ReleaseBatchRecord>
+    tickets: (applicationId?: string) => Promise<ReleaseTicket[]>
+    createTicket: (input: ReleaseTicketInput) => Promise<ReleaseTicket>
+    approveTicket: (input: ReleaseTicketDecisionInput) => Promise<ReleaseTicket>
+    rejectTicket: (input: ReleaseTicketDecisionInput) => Promise<ReleaseTicket>
+    cancelTicket: (ticketId: string) => Promise<ReleaseTicket>
+    freezeWindows: () => Promise<ReleaseFreezeWindow[]>
+    saveFreezeWindow: (input: ReleaseFreezeWindowInput) => Promise<ReleaseFreezeWindow>
+    removeFreezeWindow: (id: string) => Promise<void>
+    webhookConfig: () => Promise<ReleaseWebhookConfig>
+    saveWebhookConfig: (input: ReleaseWebhookConfigInput) => Promise<ReleaseWebhookConfig>
+    rotateWebhookToken: () => Promise<ReleaseWebhookConfig>
+    webhookLogs: (limit?: number) => Promise<ReleaseWebhookLogEntry[]>
+  }
   deploy: {
     prepare: (input: ComposeDeployInput) => Promise<DeployPreview>
     execute: (input: DeployExecuteInput) => Promise<DeployExecuteResult>
@@ -2006,6 +3478,21 @@ export interface DesktopApi {
     savePolicy: (input: FaultPolicyInput) => Promise<FaultPolicy>
     removePolicy: (policyId: string) => Promise<void>
     onEvent: (listener: (event: FaultEventPush) => void) => () => void
+  }
+  postmortem: {
+    create: (input: PostmortemGenerateInput) => Promise<PostmortemDraft>
+    list: (input?: PostmortemQueryInput) => Promise<PostmortemDraftSummary[]>
+    detail: (draftId: string) => Promise<PostmortemDraft>
+    review: (input: PostmortemReviewInput) => Promise<PostmortemReviewResult>
+    knowledge: (input?: PostmortemKnowledgeQueryInput) => Promise<PostmortemKnowledgeEntry[]>
+  }
+  knowledge: {
+    library: (input?: KnowledgeLibraryQueryInput) => Promise<KnowledgeLibrary>
+    detail: (documentId: string) => Promise<KnowledgeDocument>
+    search: (input: KnowledgeSearchInput) => Promise<KnowledgeSearchResult>
+    pickImport: () => Promise<KnowledgeImportResult>
+    update: (input: KnowledgeMetadataInput) => Promise<KnowledgeDocumentSummary>
+    remove: (documentId: string) => Promise<void>
   }
   ai: {
     status: () => Promise<AiStatus>

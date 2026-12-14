@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { BrowserWindow, dialog } from 'electron'
 import type {
+  InspectionContainerHealth,
   InspectionExportInput,
   InspectionExportResult,
   InspectionReport,
@@ -12,6 +13,8 @@ import type {
   SshMetrics
 } from '../../shared/api'
 import { readConnections } from '../models/connection.repository'
+import { listDockerContainers } from '../connectors/docker.connector'
+import { connectSshClient } from '../connectors/ssh.connector'
 import {
   findInspectionTemplate,
   listInspectionTemplates,
@@ -20,7 +23,7 @@ import {
 } from './inspection-templates'
 import { runQuery } from './query.service'
 import { readInspectionInfo } from './redis.service'
-import { readConnectionMetrics } from './ssh.service'
+import { readConnectionMetrics, resolveSshTarget } from './ssh.service'
 
 const MAX_INSPECTION_CONNECTIONS = 10
 
@@ -35,7 +38,28 @@ export function getInspectionTemplates(): InspectionTemplateSummary[] {
   return listInspectionTemplates()
 }
 
-type TemplateData = Pick<InspectionReportItem, 'query' | 'redis' | 'metrics'>
+type TemplateData = Pick<InspectionReportItem, 'query' | 'redis' | 'metrics' | 'containers'>
+
+/** 只读 docker ps；不执行任何容器动作。 */
+async function readContainerHealth(connectionId: string): Promise<InspectionContainerHealth[]> {
+  const { target } = await resolveSshTarget(connectionId)
+  const client = await connectSshClient(target)
+  try {
+    const containers = await listDockerContainers(client)
+    return containers.map((item) => ({
+      id: item.id,
+      name: item.name,
+      image: item.image,
+      state: item.state,
+      health: item.health,
+      project: item.project,
+      service: item.service,
+      status: item.status
+    }))
+  } finally {
+    client.end()
+  }
+}
 
 async function runTemplate(
   template: InspectionTemplate,
@@ -56,6 +80,10 @@ async function runTemplate(
   if (template.redisSection) {
     const text = await readInspectionInfo(connectionId, template.redisSection)
     return { redis: toRedisReport(template.redisSection, text) }
+  }
+
+  if (template.docker === 'container-health') {
+    return { containers: await readContainerHealth(connectionId) }
   }
 
   if (template.type === 'ssh') {
@@ -173,6 +201,23 @@ function formatDuration(seconds: number | null): string {
   return `${minutes} 分钟`
 }
 
+const CONTAINER_HEALTH_LABEL: Record<InspectionContainerHealth['health'], string> = {
+  healthy: '健康',
+  unhealthy: '不健康',
+  starting: '启动中',
+  none: '无检查'
+}
+
+function containerRows(containers: InspectionContainerHealth[]): string[][] {
+  return containers.map((item) => [
+    item.name,
+    item.state,
+    CONTAINER_HEALTH_LABEL[item.health] ?? item.health,
+    [item.project, item.service].filter(Boolean).join(' / ') || '—',
+    item.image
+  ])
+}
+
 function metricsRows(metrics: SshMetrics): string[][] {
   return [
     [
@@ -235,6 +280,18 @@ function toMarkdown(report: InspectionReport): string {
     }
     if (item.metrics) {
       lines.push(...toMarkdownTable(['指标', '值'], metricsRows(item.metrics)), '')
+    }
+    if (item.containers) {
+      lines.push(
+        ...toMarkdownTable(
+          ['容器', '状态', '健康', '项目 / 服务', '镜像'],
+          containerRows(item.containers)
+        ),
+        ''
+      )
+      if (item.containers.length === 0) {
+        lines.push('> 未发现容器', '')
+      }
     }
   }
 

@@ -595,13 +595,11 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
               className="mt-0.5"
               checked={
                 form.readonly ||
-                form.type === 'redis' ||
                 form.type === 'ssh' ||
                 form.type === 'sqlite' ||
                 form.type === 'mongodb'
               }
               disabled={
-                form.type === 'redis' ||
                 form.type === 'ssh' ||
                 form.type === 'sqlite' ||
                 form.type === 'mongodb'

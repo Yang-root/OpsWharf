@@ -11,15 +11,22 @@ import { registerDashboardController } from './controllers/dashboard.controller'
 import { registerDiagnosisController } from './controllers/diagnosis.controller'
 import { registerDockerController } from './controllers/docker.controller'
 import { registerFaultController, shutdownFaultController } from './controllers/fault.controller'
+import { registerHandoverController } from './controllers/handover.controller'
 import { registerInspectionController } from './controllers/inspection.controller'
+import { registerKnowledgeController } from './controllers/knowledge.controller'
 import { registerMongodbController } from './controllers/mongodb.controller'
+import { registerPostmortemController } from './controllers/postmortem.controller'
 import { registerQueryController } from './controllers/query.controller'
 import { registerRedisController } from './controllers/redis.controller'
 import { registerScheduledController } from './controllers/scheduled.controller'
 import { registerScriptController } from './controllers/script.controller'
+import { registerServiceController } from './controllers/service.controller'
+import { registerRunbookController } from './controllers/runbook.controller'
+import { registerReleaseController } from './controllers/release.controller'
 import { registerSqlObjectsController } from './controllers/sql-objects.controller'
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
+import { registerStorageController } from './controllers/storage.controller'
 import { prepareAttachments } from './services/attachment.service'
 import { startScheduler, stopScheduler } from './services/scheduler.service'
 import {
@@ -92,15 +99,22 @@ void app.whenReady().then(async () => {
   registerSqlObjectsController(ipc)
   registerSqlOptimizeController(ipc)
   registerInspectionController(ipc)
+  registerHandoverController(ipc)
   registerDiagnosisController(ipc)
   registerScheduledController(ipc)
   registerAlertController(ipc)
   registerRedisController(ipc)
   registerMongodbController(ipc)
   registerSshController(ipc)
+  registerStorageController(ipc)
   registerScriptController(ipc)
+  registerServiceController(ipc)
+  registerRunbookController(ipc)
+  registerReleaseController(ipc)
   registerDockerController(ipc)
   registerFaultController(ipc)
+  registerPostmortemController(ipc)
+  registerKnowledgeController(ipc)
   registerAiController(ipc)
   createWindow()
 

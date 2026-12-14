@@ -9,6 +9,7 @@ import type {
   AiPromptInput,
   AiSessionInput,
   AiSetApiKeyInput,
+  AlertCorrelationQueryInput,
   AlertRuleInput,
   AlertRuleToggleInput,
   AlertsChangeEvent,
@@ -35,8 +36,13 @@ import type {
   FaultEventQueryInput,
   FaultPolicyInput,
   FaultRecoverInput,
+  HandoverExportInput,
+  HandoverGenerateInput,
   InspectionExportInput,
   InspectionRunInput,
+  KnowledgeLibraryQueryInput,
+  KnowledgeMetadataInput,
+  KnowledgeSearchInput,
   MongoAggregateInput,
   MongoCollectionInput,
   MongoCountInput,
@@ -46,6 +52,10 @@ import type {
   MongoIndexInput,
   MongoObjectInput,
   NotificationQueryInput,
+  PostmortemGenerateInput,
+  PostmortemKnowledgeQueryInput,
+  PostmortemQueryInput,
+  PostmortemReviewInput,
   QueryImpactInput,
   QueryInput,
   QueryPageInput,
@@ -56,6 +66,18 @@ import type {
   RedisOverviewInput,
   RedisScanInput,
   RedisWriteInput,
+  ReleaseApplicationInput,
+  ReleaseBatchExecuteInput,
+  ReleaseBatchInput,
+  ReleaseExecuteInput,
+  ReleaseFreezeWindowInput,
+  ReleasePreviewInput,
+  ReleasePromotionInput,
+  ReleaseTicketDecisionInput,
+  ReleaseTicketInput,
+  ReleaseWebhookConfigInput,
+  RunbookInput,
+  RunbookRunInput,
   ScheduledChangeEvent,
   ScheduledRunQueryInput,
   ScheduledTaskInput,
@@ -65,6 +87,10 @@ import type {
   ScriptPrepareInput,
   ScriptRunEvent,
   ScriptRunQueryInput,
+  ServiceActionExecuteInput,
+  ServiceActionPrepareInput,
+  ServiceLogsInput,
+  ServiceStatusInput,
   SshCloseEvent,
   SshConnectInput,
   SshDataEvent,
@@ -81,7 +107,10 @@ import type {
   SqlExplainInput,
   SqlObjectColumnsInput,
   SqlObjectConnectionInput,
-  SqlObjectTablesInput
+  SqlObjectTablesInput,
+  StorageCleanupExecuteInput,
+  StorageCleanupPrepareInput,
+  StorageScanInput
 } from '../shared/api'
 
 /** 去掉 IPC 包装层的前缀，让界面只看到业务错误。 */
@@ -90,9 +119,9 @@ function toError(error: unknown): Error {
   return new Error(raw.replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, ''))
 }
 
-async function invoke<T>(channel: string, payload?: unknown): Promise<T> {
+async function invoke<T>(channel: string, ...payload: unknown[]): Promise<T> {
   try {
-    return (await ipcRenderer.invoke(channel, payload)) as T
+    return (await ipcRenderer.invoke(channel, ...payload)) as T
   } catch (error) {
     throw toError(error)
   }
@@ -153,6 +182,17 @@ const api: DesktopApi = {
     run: (input: InspectionRunInput) => invoke('inspection:run', input),
     exportReport: (input: InspectionExportInput) => invoke('inspection:exportReport', input)
   },
+  handover: {
+    generate: (input?: HandoverGenerateInput) => invoke('handover:generate', input),
+    exportReport: (input: HandoverExportInput) => invoke('handover:exportReport', input)
+  },
+  storage: {
+    scan: (input: StorageScanInput) => invoke('storage:scan', input),
+    prepareCleanup: (input: StorageCleanupPrepareInput) =>
+      invoke('storage:prepareCleanup', input),
+    executeCleanup: (input: StorageCleanupExecuteInput) =>
+      invoke('storage:executeCleanup', input)
+  },
   scheduled: {
     list: () => invoke('scheduled:list'),
     save: (input: ScheduledTaskInput) => invoke('scheduled:save', input),
@@ -182,6 +222,7 @@ const api: DesktopApi = {
     removeRule: (id: string) => invoke('alerts:removeRule', id),
     setRuleEnabled: (input: AlertRuleToggleInput) => invoke('alerts:setRuleEnabled', input),
     notifications: (input?: NotificationQueryInput) => invoke('alerts:notifications', input),
+    correlate: (input?: AlertCorrelationQueryInput) => invoke('alerts:correlate', input),
     markRead: (ids: string[]) => invoke('alerts:markRead', ids),
     markAllRead: () => invoke('alerts:markAllRead'),
     clearNotifications: () => invoke('alerts:clearNotifications'),
@@ -259,6 +300,61 @@ const api: DesktopApi = {
     prepareAction: (input: DockerActionPrepareInput) => invoke('docker:prepareAction', input),
     executeAction: (input: DockerActionExecuteInput) => invoke('docker:executeAction', input)
   },
+  service: {
+    status: (input: ServiceStatusInput) => invoke('service:status', input),
+    logs: (input: ServiceLogsInput) => invoke('service:logs', input),
+    prepareAction: (input: ServiceActionPrepareInput) => invoke('service:prepareAction', input),
+    executeAction: (input: ServiceActionExecuteInput) => invoke('service:executeAction', input)
+  },
+  runbooks: {
+    list: () => invoke('runbooks:list'),
+    detail: (id: string, version?: number) => invoke('runbooks:detail', id, version),
+    save: (input: RunbookInput) => invoke('runbooks:save', input),
+    remove: (id: string) => invoke('runbooks:remove', id),
+    run: (input: RunbookRunInput) => invoke('runbooks:run', input),
+    runs: (limit?: number) => invoke('runbooks:runs', limit),
+    runDetail: (runId: string) => invoke('runbooks:runDetail', runId)
+  },
+  releases: {
+    applications: () => invoke('releases:applications'),
+    saveApplication: (input: ReleaseApplicationInput) =>
+      invoke('releases:saveApplication', input),
+    removeApplication: (id: string) => invoke('releases:removeApplication', id),
+    prepare: (input: ReleasePreviewInput) => invoke('releases:prepare', input),
+    execute: (input: ReleaseExecuteInput) => invoke('releases:execute', input),
+    prepareRollback: (applicationId: string) =>
+      invoke('releases:prepareRollback', applicationId),
+    executeRollback: (input: ReleaseExecuteInput) =>
+      invoke('releases:executeRollback', input),
+    list: (applicationId?: string, limit?: number) =>
+      invoke('releases:list', applicationId, limit),
+    detail: (releaseId: string) => invoke('releases:detail', releaseId),
+    promotionTargets: (applicationId: string) =>
+      invoke('releases:promotionTargets', applicationId),
+    preparePromotion: (input: ReleasePromotionInput) =>
+      invoke('releases:preparePromotion', input),
+    prepareBatch: (input: ReleaseBatchInput) => invoke('releases:prepareBatch', input),
+    executeBatch: (input: ReleaseBatchExecuteInput) =>
+      invoke('releases:executeBatch', input),
+    batchList: (limit?: number) => invoke('releases:batchList', limit),
+    batchDetail: (planId: string) => invoke('releases:batchDetail', planId),
+    tickets: (applicationId?: string) => invoke('releases:tickets', applicationId),
+    createTicket: (input: ReleaseTicketInput) => invoke('releases:createTicket', input),
+    approveTicket: (input: ReleaseTicketDecisionInput) =>
+      invoke('releases:approveTicket', input),
+    rejectTicket: (input: ReleaseTicketDecisionInput) =>
+      invoke('releases:rejectTicket', input),
+    cancelTicket: (ticketId: string) => invoke('releases:cancelTicket', ticketId),
+    freezeWindows: () => invoke('releases:freezeWindows'),
+    saveFreezeWindow: (input: ReleaseFreezeWindowInput) =>
+      invoke('releases:saveFreezeWindow', input),
+    removeFreezeWindow: (id: string) => invoke('releases:removeFreezeWindow', id),
+    webhookConfig: () => invoke('releases:webhookConfig'),
+    saveWebhookConfig: (input: ReleaseWebhookConfigInput) =>
+      invoke('releases:saveWebhookConfig', input),
+    rotateWebhookToken: () => invoke('releases:rotateWebhookToken'),
+    webhookLogs: (limit?: number) => invoke('releases:webhookLogs', limit)
+  },
   deploy: {
     prepare: (input: ComposeDeployInput) => invoke('deploy:prepare', input),
     execute: (input: DeployExecuteInput) => invoke('deploy:execute', input),
@@ -293,6 +389,22 @@ const api: DesktopApi = {
         ipcRenderer.removeListener('fault:event', handler)
       }
     }
+  },
+  postmortem: {
+    create: (input: PostmortemGenerateInput) => invoke('postmortem:create', input),
+    list: (input?: PostmortemQueryInput) => invoke('postmortem:list', input),
+    detail: (draftId: string) => invoke('postmortem:detail', draftId),
+    review: (input: PostmortemReviewInput) => invoke('postmortem:review', input),
+    knowledge: (input?: PostmortemKnowledgeQueryInput) =>
+      invoke('postmortem:knowledge', input)
+  },
+  knowledge: {
+    library: (input?: KnowledgeLibraryQueryInput) => invoke('knowledge:library', input),
+    detail: (documentId: string) => invoke('knowledge:detail', documentId),
+    search: (input: KnowledgeSearchInput) => invoke('knowledge:search', input),
+    pickImport: () => invoke('knowledge:pickImport'),
+    update: (input: KnowledgeMetadataInput) => invoke('knowledge:update', input),
+    remove: (documentId: string) => invoke('knowledge:remove', documentId)
   },
   ai: {
     status: () => invoke('ai:status'),

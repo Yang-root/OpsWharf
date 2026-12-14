@@ -1,4 +1,4 @@
-import { Bell, CalendarClock, ClipboardCheck, Command, LayoutDashboard, LayoutGrid, Moon, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
+import { Bell, BookOpen, CalendarClock, ClipboardCheck, ClipboardList, Command, HardDrive, LayoutDashboard, LayoutGrid, Library, Moon, Rocket, Settings2, ShieldAlert, Sparkles, Stethoscope, Sun, Terminal, TrendingUp } from 'lucide-react'
 import { useAlertsStore } from '../../stores/alerts.store'
 import { useLayoutStore } from '../../stores/layout.store'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
@@ -79,6 +79,26 @@ export function IconRail() {
         </button>
         <button
           type="button"
+          onClick={() => setView('handover')}
+          data-tooltip="交接班"
+          aria-label="交接班"
+          className={navClass(view === 'handover')}
+        >
+          {renderIndicator(view === 'handover')}
+          <ClipboardList size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('storage')}
+          data-tooltip="存储治理"
+          aria-label="存储治理"
+          className={navClass(view === 'storage')}
+        >
+          {renderIndicator(view === 'storage')}
+          <HardDrive size={17} />
+        </button>
+        <button
+          type="button"
           onClick={() => setView('diagnosis')}
           data-tooltip="诊断剧本"
           aria-label="诊断剧本"
@@ -96,6 +116,36 @@ export function IconRail() {
         >
           {renderIndicator(view === 'fault')}
           <ShieldAlert size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('runbooks')}
+          data-tooltip="处理手册"
+          aria-label="处理手册"
+          className={navClass(view === 'runbooks')}
+        >
+          {renderIndicator(view === 'runbooks')}
+          <BookOpen size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('releases')}
+          data-tooltip="发布中心"
+          aria-label="发布中心"
+          className={navClass(view === 'releases')}
+        >
+          {renderIndicator(view === 'releases')}
+          <Rocket size={17} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setView('knowledge')}
+          data-tooltip="知识库"
+          aria-label="知识库"
+          className={navClass(view === 'knowledge')}
+        >
+          {renderIndicator(view === 'knowledge')}
+          <Library size={17} />
         </button>
         <button
           type="button"
