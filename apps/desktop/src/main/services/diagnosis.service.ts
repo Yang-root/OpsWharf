@@ -10,7 +10,10 @@ import { appendAiAudit, summarizeAuditArgs } from '../ai/audit'
 import { readConnections, type StoredConnection } from '../models/connection.repository'
 import { runQuery } from './query.service'
 import {
+  GROUP_METRICS,
+  groupConclusion,
   buildConclusion,
+  triageReason,
   evaluateFindings,
   extractLogSignals,
   extractMetricsSignals,
@@ -19,6 +22,7 @@ import {
 } from './diagnosis.model'
 import {
   DIAGNOSIS_STEP_IDS,
+  groupTargets,
   findDiagnosisPlaybook,
   listDiagnosisPlaybooks,
   resolveDiagnosisSteps,
@@ -197,6 +201,17 @@ async function executeSql(
   }
 }
 
+/** 事件只允许采集资源指标或容量，不能扩展为日志与活动 SQL。 */
+export async function collectIncidentSignals(connection: StoredConnection): Promise<Record<string, number>> {
+  if (connection.type === 'ssh') return (await executeSshMetrics(connection.id)).signals ?? {}
+  const dialect = connection.type
+  if (dialect !== 'mysql' && dialect !== 'postgres') throw new Error('不支持的连接')
+  const id = dialect === 'mysql' ? DIAGNOSIS_STEP_IDS.dbCapacity : DIAGNOSIS_STEP_IDS.dbStatus
+  const step = findDiagnosisPlaybook('db-lock')?.steps.find(s => s.id === id)
+  if (!step?.sql) throw new Error('容量检查不可用')
+  return (await executeSql(connection.id, dialect, step, step.sql[dialect])).signals ?? {}
+}
+
 async function executeStep(
   step: DiagnosisStepDefinition,
   connection: StoredConnection,
@@ -220,7 +235,16 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
   const playbook = findDiagnosisPlaybook(input.playbookId)
   if (!playbook) throw new Error('诊断剧本不存在')
 
+  const ids = groupTargets(playbook.id, input)
   const connections = await readConnections()
+  if (ids) {
+    const hosts = ids.map(id => {
+      const host = resolveConnection(connections, id, 'ssh')
+      if (!host) throw new Error('缺少 SSH 连接')
+      return host
+    })
+    return runHostGroup(hosts, playbook.name)
+  }
   const ssh = resolveConnection(connections, input.sshConnectionId, 'ssh')
   const sql = resolveConnection(connections, input.sqlConnectionId, 'sql')
 
@@ -237,7 +261,13 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
   const started = Date.now()
   const steps: DiagnosisStep[] = []
 
+  const omitted: string[] = []
   for (const definition of stepsToRun) {
+    const reason = playbook.id === 'adaptive-triage' ? triageReason(definition.id, steps) : ''
+    if (reason === null) {
+      omitted.push(definition.title)
+      continue
+    }
     const needSsh = definition.kind !== 'sql'
     const connection = needSsh ? ssh : sql
     if (!connection) {
@@ -265,7 +295,7 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
         connectionName: connection.name,
         status: result.status,
         durationMs: Date.now() - stepStarted,
-        summary: result.summary,
+        summary: reason ? reason + '，追加检查。' + result.summary : result.summary,
         ...(result.signals ? { signals: result.signals } : {}),
         ...(result.evidence ? { evidence: result.evidence } : {})
       }
@@ -314,7 +344,56 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
     targets,
     steps: finalSteps,
     findings,
-    conclusion: buildConclusion(findings, finalSteps),
+    conclusion: buildConclusion(findings, finalSteps) +
+      (omitted.length ? ' 未触发追加检查（' + omitted.join('、') + '）。' : ''),
     scopeConnectionIds: targets.map((item) => item.connectionId)
+  }
+}
+
+async function runHostGroup(hosts: StoredConnection[], playbookName: string): Promise<DiagnosisReport> {
+  const started = Date.now()
+  const steps: DiagnosisStep[] = new Array(hosts.length)
+  let cursor = 0
+  async function collect() {
+    while (cursor < hosts.length) {
+      const index = cursor++
+      const host = hosts[index]
+      const start = Date.now()
+      const step: DiagnosisStep = {
+        id: 'ssh-metrics-' + (index + 1), kind: 'ssh-metrics', title: '主机资源指标',
+        connectionId: host.id, connectionName: (index + 1) + ' · ' + host.name,
+        durationMs: 0, status: 'error', summary: '指标采集失败'
+      }
+      try {
+        const metrics = await readConnectionMetrics(host.id)
+        const source = extractMetricsSignals(metrics)
+        const signals: Record<string, number> = {}
+        for (const key of GROUP_METRICS) {
+          if (Number.isFinite(source[key]) && source[key] >= 0) signals[key] = source[key]
+        }
+        const count = Object.keys(signals).length
+        if (!count) {
+          step.error = '没有可比较的资源指标'
+        } else {
+          step.signals = signals
+          step.evidence = { kind: 'metrics', metrics }
+          const partial = count < GROUP_METRICS.length
+          step.summary = (partial ? '部分缺失，' : '') + metricsSummary(signals)
+          step.status = partial || evaluateFindings([step]).length ? 'warn' : 'ok'
+        }
+      } catch {
+        step.error = '无法读取资源指标，请检查 SSH 连接和权限'
+      }
+      step.durationMs = Date.now() - start
+      steps[index] = step
+      auditStep(step, 'host-group')
+    }
+  }
+  await Promise.all([collect(), collect()])
+  return {
+    id: randomUUID(), playbookId: 'host-group', playbookName,
+    startedAt: new Date(started).toISOString(), durationMs: Date.now() - started,
+    targets: hosts.map(targetOf), scopeConnectionIds: hosts.map(host => host.id),
+    steps, findings: evaluateFindings(steps), conclusion: groupConclusion(steps)
   }
 }

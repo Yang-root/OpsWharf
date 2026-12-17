@@ -71,7 +71,11 @@ export function buildDockerVersionCommand(): string {
   return "docker version --format '{{json .Server.Version}}'"
 }
 
-export function buildDockerPsCommand(): string {
+export function buildDockerPsCommand(format?: 'compose-labels'): string {
+  // Labels 的逗号拼接文本可能混入标签值里的逗号，拓扑取证只读两个独立标签。
+  if (format === 'compose-labels') {
+    return `docker ps -a --no-trunc --format '{"ID":{{json .ID}},"State":{{json .State}},"Status":{{json .Status}},"Project":{{json (.Label "com.docker.compose.project")}},"Service":{{json (.Label "com.docker.compose.service")}}}'`
+  }
   return "docker ps -a --no-trunc --format '{{json .}}'"
 }
 
@@ -416,7 +420,7 @@ export function parseDockerVersion(raw: string): string {
   return parsed.trim()
 }
 
-export function parseDockerContainers(raw: string): DockerContainerInfo[] {
+export function parseDockerContainers(raw: string, format?: 'compose-labels'): DockerContainerInfo[] {
   const records = parseJsonLines(
     raw,
     '无法解析 Docker 容器列表输出，请确认 Docker 版本不低于 19.03'
@@ -426,7 +430,11 @@ export function parseDockerContainers(raw: string): DockerContainerInfo[] {
     const id = text(record.ID) || text(record.Id)
     if (!id) throw new Error('Docker 容器列表缺少容器 ID，无法解析')
 
-    const labels = parseLabels(text(record.Labels))
+    // 仅接受原始字符串，不裁剪空白、转换类型或回退到 Labels。
+    const labels = format === 'compose-labels' ? {
+      'com.docker.compose.project': typeof record.Project === 'string' ? record.Project : '',
+      'com.docker.compose.service': typeof record.Service === 'string' ? record.Service : ''
+    } : parseLabels(text(record.Labels))
     const status = text(record.Status)
 
     return {
@@ -610,6 +618,10 @@ export async function probeDockerDaemon(client: Client): Promise<string> {
 
 export async function listDockerContainers(client: Client): Promise<DockerContainerInfo[]> {
   return parseDockerContainers(await runReadCommand(client, buildDockerPsCommand()))
+}
+
+export async function listTopologyContainers(client: Client): Promise<DockerContainerInfo[]> {
+  return parseDockerContainers(await runReadCommand(client, buildDockerPsCommand('compose-labels')), 'compose-labels')
 }
 
 export async function listDockerComposeServices(

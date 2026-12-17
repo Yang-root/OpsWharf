@@ -137,6 +137,8 @@ import { createMaintenanceApi } from './maintenance'
 const api: DesktopApi = {
   worker: {
     status: () => invoke('worker:status'),
+    setLoginStartup: enabled => invoke('worker:login', enabled),
+    setIndependent: enabled => invoke('worker:independent', enabled),
     configure: (enabled) => invoke('worker:configure', enabled)
   },
   maintenance: createMaintenanceApi(invoke),
@@ -229,6 +231,30 @@ const api: DesktopApi = {
     reorderWidgets: (ids) => invoke('dashboard:reorderWidgets', ids),
     setRefreshInterval: (seconds) => invoke('dashboard:setRefreshInterval', seconds)
   },
+  incidents: {
+    impact: input => invoke('incidents:impact', input),
+    health: input => invoke('incidents:health', input),
+    topology: () => invoke('incidents:topology'),
+    saveTopology: input => invoke('incidents:saveTopology', input),
+    case: input => invoke('incidents:case',input),
+    analyze: input => invoke('incidents:analyze',input),
+    policies: () => invoke('incidents:policies'),
+    policy: input => invoke('incidents:policy', input),
+    diagnose: input => invoke('incidents:diagnose', input),
+    investigate: input => invoke('incidents:investigate', input),
+    state: () => invoke('incidents:state'),
+    configure: input => invoke('incidents:configure', input),
+    sync: version => invoke('incidents:sync', version),
+    list: query => invoke('incidents:list', query),
+    detail: id => invoke('incidents:detail', id),
+    update: input => invoke('incidents:update', input)
+  },
+  feishu: {
+    state: () => invoke('feishu:state'),
+    save: input => invoke('feishu:save', input),
+    test: revision => invoke('feishu:test', revision),
+    clear: revision => invoke('feishu:clear', revision)
+  },
   alerts: {
     listRules: () => invoke('alerts:listRules'),
     saveRule: (input: AlertRuleInput) => invoke('alerts:saveRule', input),
@@ -319,6 +345,13 @@ const api: DesktopApi = {
     prepareAction: (input: ServiceActionPrepareInput) => invoke('service:prepareAction', input),
     executeAction: (input: ServiceActionExecuteInput) => invoke('service:executeAction', input)
   },
+  workflow: {
+    list: () => invoke('workflow:list'),
+    start: input => invoke('workflow:start', input),
+    resume: id => invoke('workflow:resume', id),
+    cancel: id => invoke('workflow:cancel', id),
+    reconcile: (id, deployId) => invoke('workflow:reconcile', id, deployId)
+  },
   runbooks: {
     list: () => invoke('runbooks:list'),
     detail: (id: string, version?: number) => invoke('runbooks:detail', id, version),
@@ -326,6 +359,7 @@ const api: DesktopApi = {
     remove: (id: string) => invoke('runbooks:remove', id),
     run: (input: RunbookRunInput) => invoke('runbooks:run', input),
     runs: (limit?: number) => invoke('runbooks:runs', limit),
+    review: (runId: string, outcome: 'confirmed' | 'not-applied') => invoke('runbooks:review', runId, outcome),
     runDetail: (runId: string) => invoke('runbooks:runDetail', runId)
   },
   releases: {

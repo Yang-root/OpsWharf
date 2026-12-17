@@ -1,3 +1,4 @@
+import { containerFacts } from '../domain/container-facts'
 import { writeFile } from 'node:fs/promises'
 import { BrowserWindow, dialog } from 'electron'
 import type {
@@ -41,8 +42,9 @@ export function getInspectionTemplates(): InspectionTemplateSummary[] {
 type TemplateData = Pick<InspectionReportItem, 'query' | 'redis' | 'metrics' | 'containers'>
 
 /** 只读 docker ps；不执行任何容器动作。 */
-async function readContainerHealth(connectionId: string): Promise<InspectionContainerHealth[]> {
-  const { target } = await resolveSshTarget(connectionId)
+async function readContainerHealth(connectionId: string, revision: string): Promise<InspectionContainerHealth[]> {
+  const { target, connection } = await resolveSshTarget(connectionId)
+  if (connection.updatedAt !== revision) throw new Error('连接已更新，请重新巡检')
   const client = await connectSshClient(target)
   try {
     const containers = await listDockerContainers(client)
@@ -63,7 +65,8 @@ async function readContainerHealth(connectionId: string): Promise<InspectionCont
 
 async function runTemplate(
   template: InspectionTemplate,
-  connectionId: string
+  connectionId: string,
+  revision: string
 ): Promise<TemplateData> {
   if (template.sql) {
     const result = await runQuery({ connectionId, sql: template.sql })
@@ -83,7 +86,7 @@ async function runTemplate(
   }
 
   if (template.docker === 'container-health') {
-    return { containers: await readContainerHealth(connectionId) }
+    return { containers: await readContainerHealth(connectionId, revision) }
   }
 
   if (template.type === 'ssh') {
@@ -97,7 +100,7 @@ async function runTemplate(
  * 批量巡检：先校验全部连接的存在性与类型，再逐台串行执行。
  * 单台失败只标记该项，不影响其他主机；不执行任何写操作。
  */
-export async function runInspection(input: InspectionRunInput): Promise<InspectionReport> {
+export async function runInspection(input: InspectionRunInput, revisions?: Record<string,string>): Promise<InspectionReport> {
   const template = findInspectionTemplate(input.templateId)
   if (!template) throw new Error('巡检模板不存在')
 
@@ -123,14 +126,24 @@ export async function runInspection(input: InspectionRunInput): Promise<Inspecti
 
   for (const connection of targets) {
     const itemStarted = Date.now()
+    const sample = (missing?: string) => template.docker === 'container-health' ? {
+      containerSample: { source: 'docker-ps' as const, collectedAt: new Date().toISOString(),
+        targetRevision: connection.updatedAt, missing }
+    } : {}
     try {
-      const data = await runTemplate(template, connection.id)
+      if (revisions && (!revisions[connection.id] || revisions[connection.id] !== connection.updatedAt))
+        throw new Error('连接已变化，请核对目标后重新保存巡检计划')
+      const data = await runTemplate(template, connection.id, connection.updatedAt)
+      const missing = data.containers?.length
+        ? [...new Set(data.containers.map(c => containerFacts(c).missing).filter(Boolean))].join('、') || undefined
+        : '未发现容器'
       items.push({
         connectionId: connection.id,
         name: connection.name,
         type: template.type,
         ok: true,
         durationMs: Date.now() - itemStarted,
+        ...sample(missing),
         ...data
       })
     } catch (error) {
@@ -139,6 +152,7 @@ export async function runInspection(input: InspectionRunInput): Promise<Inspecti
         name: connection.name,
         type: template.type,
         ok: false,
+        ...sample('采集失败'),
         durationMs: Date.now() - itemStarted,
         error: error instanceof Error ? error.message : String(error)
       })
@@ -264,6 +278,9 @@ function toMarkdown(report: InspectionReport): string {
       ''
     )
 
+    const sample = item.containerSample
+    if (sample) lines.push(['Docker ps', sample.collectedAt, '连接修订 ' + sample.targetRevision,
+      sample.missing].filter(Boolean).join(' · '), '')
     if (!item.ok) {
       lines.push(`> 失败：${item.error ?? '未知错误'}`, '')
       continue

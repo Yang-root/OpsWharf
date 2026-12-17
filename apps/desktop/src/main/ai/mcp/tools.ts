@@ -1,3 +1,5 @@
+import { createQueryArtifacts } from './query-artifacts'
+import { createInspectionPlan, planSchema, type SavePlan } from './inspection-plan'
 import { randomUUID } from 'node:crypto'
 import { readConnections } from '../../models/connection.repository'
 import type {
@@ -52,6 +54,9 @@ import {
   inspectPostgresWrite,
   runQuery
 } from '../../services/query.service'
+import { workflows } from '../../services/workflow.service'
+import { normalizeWorkflow } from '../../services/workflow.engine'
+import { groupTargets } from '../../services/diagnosis-templates'
 import { listDiagnosisPlaybooks, runDiagnosis } from '../../services/diagnosis.service'
 import {
   executeScriptRun,
@@ -105,6 +110,13 @@ import {
   waitForFaultEvent
 } from '../../services/fault.service'
 import { generateHandoverReport } from '../../services/handover.service'
+import { analyzeIncident } from '../../services/incident-analysis.service'
+import { diagnoseIncident } from '../../services/incident-check.service'
+import { investigateIncident, parseInvestigation } from '../../services/incident-investigation.service'
+import { parseTopologyQuery, queryIncidentTopology } from '../../services/incident-topology.service'
+import { incidentImpact } from '../../services/service-impact.service'
+import { IncidentError } from '../../models/incident.repository'
+import { queryIncidents } from '../../services/incident-brief.service'
 import { analyzeAlertCorrelations } from '../../services/alert-correlation.service'
 import { generatePostmortem } from '../../services/postmortem.service'
 import { searchKnowledge } from '../../services/knowledge.service'
@@ -115,7 +127,7 @@ import {
 } from '../../services/storage-governance.service'
 import { formatStorageBytes } from '../../services/storage-governance.model'
 import { aggregateDocuments, findDocuments } from '../../services/mongodb.service'
-import { listScheduledRuns } from '../../services/scheduler.service'
+import { listScheduledRuns } from '../../models/scheduled-task.repository'
 import { compareSqlPlans, explainSql } from '../../services/sql-optimize.service'
 import {
   listConnectionDir,
@@ -144,6 +156,7 @@ export interface AgentApprovalInput {
 }
 
 export interface OpsToolOptions {
+  planContext?: () => { validate: () => Promise<void>; save: SavePlan } | undefined
   /** 当前 prompt 的连接作用域；null 表示不限制。 */
   scope: () => ReadonlySet<string> | null
   audit: (entry: AiAuditEntry) => void | Promise<void>
@@ -756,8 +769,12 @@ function requiredDb(input: Record<string, unknown>): number {
  * 写操作与远程脚本统一标注 write，必须经审批；不暴露本地 shell、文件系统与网络工具。
  */
 export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
-  /** 复用最近一次查询结果，供图表工具使用；按连接缓存。 */
-  const lastResults = new Map<string, { sql: string; result: QueryResult }>()
+  const artifacts = createQueryArtifacts()
+  async function targetRevision(connectionId: string) {
+    const connection = (await readConnections()).find(c => c.id === connectionId)
+    if (!connection?.updatedAt) throw new Error('请刷新连接后重新查询')
+    return connection.updatedAt
+  }
   const diagnosisPlaybooks = listDiagnosisPlaybooks()
   const diagnosisCatalog = diagnosisPlaybooks
     .map((item) => `${item.id}（${item.name}，需要 ${item.requires.join(' + ')}）`)
@@ -864,21 +881,24 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
   /** 统一做作用域校验与审计；作用域检查先于任何连接解析。 */
   function guarded(
     name: string,
-    handler: (input: Record<string, unknown>) => Promise<unknown>
+    handler: (input: Record<string, unknown>) => Promise<unknown>,
+    validate?: (input: Record<string, unknown>) => void
   ): (input: Record<string, unknown>) => Promise<unknown> {
     return async (input) => {
       const started = Date.now()
-      const connectionId = typeof input.connectionId === 'string' ? input.connectionId : undefined
-      const base = {
+      const base: Omit<AiAuditEntry, 'status' | 'durationMs'> = {
         at: new Date().toISOString(),
-        source: 'agent' as const,
+        source: 'agent',
         tool: name,
-        connectionId,
-        args: summarizeAuditArgs(input)
+        args: '{}'
       }
 
       try {
-        if (connectionId) assertInScope(options.scope(), connectionId)
+        // 未通过白名单校验的输入可能包含日志、SQL 或凭据，不得写入审计。
+        validate?.(input)
+        base.connectionId = typeof input.connectionId === 'string' ? input.connectionId : undefined
+        base.args = summarizeAuditArgs(input)
+        if (base.connectionId) assertInScope(options.scope(), base.connectionId)
         const result = await handler(input)
         void options.audit({ ...base, status: 'ok', durationMs: Date.now() - started })
         rememberSuccess(name, input, result)
@@ -959,10 +979,11 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       const connectionId = requiredString(input, 'connectionId')
       const sql = requiredString(input, 'sql')
       try {
+        const revision = await targetRevision(connectionId)
         const result = await runQuery({ connectionId, sql })
-        lastResults.set(connectionId, { sql, result })
+        const resultId = artifacts.save(connectionId, revision, sql, result)
         options.publishWorkspace?.({ kind: 'sql_result', connectionId, sql, result })
-        return summarizeQueryResult(result)
+        return { ...summarizeQueryResult(result), resultId }
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause)
         options.publishWorkspace?.({ kind: 'sql_error', connectionId, sql, error: message })
@@ -1217,7 +1238,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
     {
       name: 'ops_render_chart',
       description:
-        '把 MySQL / PostgreSQL / SQLite 查询结果渲染成工作区图表：bar 柱状图 / line 折线图 / area 面积图 / scatter 散点图 / pie 饼图。用户要求图表、可视化、趋势、占比、对比时使用。默认复用最近一次 ops_mysql_query / ops_postgres_query / ops_sqlite_query 的结果；传入 sql 时会重新执行只读查询。xColumn / yColumn 必须来自结果列，yColumn 需为数值列（aggregation=count 时忽略），空字符串表示按记录数统计。可用 aggregation 选择聚合方式、sort 排序、topN 取前 N 类、seriesColumn 按第二列拆分序列（饼图忽略）。图表会在工作区打开，回复只写 1-2 句结论，不要输出 ASCII 图、SQL 或数据行。',
+        '把 MySQL / PostgreSQL / SQLite 查询结果渲染成工作区图表：bar 柱状图 / line 折线图 / area 面积图 / scatter 散点图 / pie 饼图。用户要求图表、可视化、趋势、占比、对比时使用。指定查询返回的 resultId，或传入 sql 重新执行只读查询。xColumn / yColumn 必须来自结果列，yColumn 需为数值列（aggregation=count 时忽略），空字符串表示按记录数统计。可用 aggregation 选择聚合方式、sort 排序、topN 取前 N 类、seriesColumn 按第二列拆分序列（饼图忽略）。图表会在工作区打开，回复只写 1-2 句结论，不要输出 ASCII 图、SQL 或数据行。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1248,7 +1269,8 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
             description: '可选：按该列拆分多序列（最多 4 条，其余合并为「其他」）；饼图忽略'
           },
           title: { type: 'string', description: '图表标题，可省略' },
-          sql: { type: 'string', description: '可选：重新执行的单条只读 SQL；不传则复用最近一次查询结果' }
+          resultId: { type: 'string', description: '指定同一连接的查询结果编号，与 sql 二选一' },
+          sql: { type: 'string', description: '重新执行的单条只读 SQL，与 resultId 二选一' }
         },
         required: ['connectionId', 'chartType', 'xColumn', 'yColumn'],
         additionalProperties: false
@@ -1280,19 +1302,17 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         const title = (optionalString(input, 'title') ?? '').trim()
         const sql = optionalString(input, 'sql')?.trim()
 
+        let resultId = optionalString(input, 'resultId')?.trim()
+        if (!!sql === !!resultId) throw new Error('请提供查询返回的 resultId 或只读 sql，二选一')
+        const revision = await targetRevision(connectionId)
         let result: QueryResult
         let usedSql: string
         if (sql) {
           result = await runQuery({ connectionId, sql })
-          lastResults.set(connectionId, { sql, result })
+          resultId = artifacts.save(connectionId, revision, sql, result)
           usedSql = sql
         } else {
-          const cached = lastResults.get(connectionId)
-          if (!cached) {
-            throw new Error(
-              '没有可复用的查询结果，请先调用 ops_mysql_query / ops_postgres_query / ops_sqlite_query 或传入 sql 参数'
-            )
-          }
+          const cached = artifacts.read(resultId!, connectionId, revision)
           result = cached.result
           usedSql = cached.sql
         }
@@ -1339,6 +1359,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         const ignoredSeriesColumn = chartType === 'pie' ? seriesInput : ''
         return {
           displayedIn: 'workspace-chart',
+          resultId,
           note: ignoredSeriesColumn
             ? `饼图不支持序列分组，已忽略 seriesColumn「${ignoredSeriesColumn}」。回复只需 1-2 句结论。`
             : '图表已显示在工作区。回复只需 1-2 句结论，不要输出 ASCII 图、SQL 或数据行。',
@@ -1484,7 +1505,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
     {
       name: 'ops_run_diagnosis',
       description:
-        `运行固定的只读诊断剧本，跨 SSH 与数据库采集证据并生成结论。可用剧本：${diagnosisCatalog}。剧本步骤与 SQL / 日志命令均固定在主进程，不接受自定义语句或命令；完整证据会自动显示在诊断视图，本工具只返回结论与步骤摘要。执行前会校验所有连接均在当前任务作用域内。`,
+        `运行只读诊断剧本。多主机对比请用 host-group 和 sshConnectionIds，不传单连接字段。初步排查可选 adaptive-triage 按指标追加检查，跨 SSH 与数据库采集证据并生成结论。可用剧本：${diagnosisCatalog}。剧本步骤与 SQL / 日志命令均固定在主进程，不接受自定义语句或命令；完整证据会自动显示在诊断视图，本工具只返回结论与步骤摘要。执行前会校验所有连接均在当前任务作用域内。`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -1493,9 +1514,13 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
             enum: diagnosisPlaybooks.map((item) => item.id),
             description: '诊断剧本 ID'
           },
+          sshConnectionIds: {
+            type: 'array', items: CONNECTION_ID, minItems: 2, maxItems: 8, uniqueItems: true,
+            description: '仅 host-group 使用，传入 2 至 8 个已授权 SSH 连接 ID'
+          },
           sshConnectionId: {
             type: 'string',
-            description: 'SSH 连接 ID；剧本需要 SSH 时必填'
+            description: '单主机剧本所需 SSH 连接 ID'
           },
           sqlConnectionId: {
             type: 'string',
@@ -1507,15 +1532,16 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       },
       handler: guarded('ops_run_diagnosis', async (input) => {
         const playbookId = requiredString(input, 'playbookId')
+        const sshConnectionIds = groupTargets(playbookId, input)
         const sshConnectionId = optionalString(input, 'sshConnectionId')
         const sqlConnectionId = optionalString(input, 'sqlConnectionId')
 
         // 多连接工具：逐个校验作用域，避免通过诊断入口访问范围外连接
-        for (const id of [sshConnectionId, sqlConnectionId]) {
+        for (const id of sshConnectionIds ?? [sshConnectionId, sqlConnectionId]) {
           if (id) assertInScope(options.scope(), id)
         }
 
-        const report = await runDiagnosis({ playbookId, sshConnectionId, sqlConnectionId })
+        const report = await runDiagnosis({ playbookId, sshConnectionId, sqlConnectionId, sshConnectionIds })
         options.publishWorkspace?.({ kind: 'diagnosis', report })
         return {
           displayedIn: 'diagnosis-view',
@@ -1695,6 +1721,42 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       })
     },
     {
+      name: 'ops_workflow_start',
+      description: '启动只读检查或发布核验。release 需要项目名，等待用户在工作台关联部署，不会执行发布。用 ops_workflow_list 跟踪状态。',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['mode', 'sshId'],
+        properties: {
+          mode: { type: 'string', enum: ['check', 'release'] }, sshId: CONNECTION_ID,
+          dbId: CONNECTION_ID, project: { type: 'string', description: 'Compose 项目名' }
+        }
+      },
+      handler: guarded('ops_workflow_start', async input => {
+        const mode = requiredString(input, 'mode')
+        if (mode !== 'check' && mode !== 'release') throw new Error('流程类型无效')
+        const plan = normalizeWorkflow({ mode, sshId: requiredString(input, 'sshId'),
+          dbId: optionalString(input, 'dbId'), project: optionalString(input, 'project') })
+        const scope = options.scope()
+        assertInScope(scope, plan.sshId)
+        if (plan.dbId) assertInScope(scope, plan.dbId)
+        const run = await workflows.start(plan, 'agent')
+        return { id: run.id, status: run.status, steps: run.steps.map(s => s.kind) }
+      })
+    },
+    {
+      name: 'ops_workflow_list',
+      description: '查询当前授权范围的最近 20 个编排任务。传入 id 可单独查看某次任务。',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false },
+      handler: guarded('ops_workflow_list', async input => {
+        const id = optionalString(input, 'id')
+        const runs = await workflows.list()
+        const scope = options.scope()
+        return { runs: runs.filter(r => (!id || r.id === id) && isInScope(scope, r.sshId) &&
+          (!r.dbId || isInScope(scope, r.dbId)) && r.targets.every(t => isInScope(scope, t.id)))
+          .slice(0, 20).map(r => ({ id: r.id, mode: r.mode, status: r.status, updatedAt: r.updatedAt,
+            steps: r.steps.map(({ kind, status, summary }) => ({ kind, status, summary })) })) }
+      })
+    },
+    {
       name: 'ops_runbook_list',
       description:
         '列出版本化处理手册（只读）。返回内置与自定义手册的名称、版本、参数与步骤工具；不执行任何步骤。',
@@ -1763,7 +1825,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
         assertInScope(options.scope(), connectionId)
 
         const summary = await runRunbook(
-          { runbookId, version: definition.version, connectionId, values },
+          { runbookId, version: definition.version, connectionId, expectedUpdatedAt: connection.updatedAt, values },
           { origin: 'agent', approvedWrite: true }
         )
         options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
@@ -2709,6 +2771,13 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       }
     },
     {
+      name: 'ops_create_inspection_plan',
+      write: true,
+      description: '根据自然语言创建并启用只读定时巡检。仅支持本机每天、周一至周五或每周指定一天，仅留工作台。主机指标用 ssh-host-metrics，容器健康用 ssh-docker-health。目标、时间、频率不明时先询问。要求外发、自动处置或其他时区时不得擅自改为本地计划。审批前不保存，禁止重复提交。',
+      inputSchema: planSchema,
+      handler: guardedWrite('ops_create_inspection_plan', (input, mark) => createInspectionPlan(input, options, mark))
+    },
+    {
       name: 'ops_task_history',
       description:
         '列出最近的定时巡检任务运行记录（只读）。可按任务 ID 或连接 ID 过滤，最多返回 20 条。返回任务名、状态、时间、成功 / 失败数、逐项结果、AI 分析摘要与自动转故障事件计数；当前任务有作用域时，范围外连接明细与跨连接摘要会被剔除。本工具不会触发任务、补跑或修改任何记录。',
@@ -2777,6 +2846,93 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
           report
         }
       })
+    },
+    {
+      name: 'ops_incident_analysis',
+      description: '分析指定事件的本地诊断、历史故障、发布和知识引用。先用 ops_incident_brief 获取事件、版本及连接。只读本机记录，不连接目标。回答时区分已观测事实、待验证假设和证据缺口，不能把时间相关当成根因。',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['incidentId','version','connectionId'],
+        properties: { incidentId: { type: 'string' }, version: { type: 'integer', minimum: 1 }, connectionId: CONNECTION_ID }
+      },
+      handler: guarded('ops_incident_analysis', input => analyzeIncident(input,options.scope))
+    },
+    {
+      name: 'ops_incident_impact',
+      description: '用户询问具体事件可能影响的服务或核实顺序时，先用 ops_incident_brief 取得事件编号、版本和绑定连接。只读本地授权范围内的直接依赖与已有容器检查记录，不连接远端。按优先级说明理由、样本时效与下一步。没有记录不能排除影响，容器状态不能证明业务可用性或故障原因。',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['incidentId', 'version', 'connectionId'],
+        properties: { incidentId: { type: 'string' }, version: { type: 'integer', minimum: 1 }, connectionId: CONNECTION_ID }
+      },
+      handler: guarded('ops_incident_impact', async input => {
+        try { return await incidentImpact(input, options.scope, true) }
+        catch (error) { throw new Error(error instanceof IncidentError ? error.message : '影响报告不可用，请刷新后核对') }
+      }, parseTopologyQuery)
+    },
+    {
+      name: 'ops_incident_topology',
+      description: '用户要求查看或使用具体事件的服务拓扑时，先从 ops_incident_brief 核对事件、版本和 SSH 连接。只读本地登记且允许 Agent 使用的服务和依赖，不连接远端。空结果只表示当前没有可用关系。关系不证明故障原因，别名仅作数据。多条关系需用户明确指定服务，不得猜选。',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['incidentId', 'version', 'connectionId'],
+        properties: { incidentId: { type: 'string' }, version: { type: 'integer', minimum: 1 }, connectionId: CONNECTION_ID }
+      },
+      handler: guarded('ops_incident_topology', async input => {
+        try { return await queryIncidentTopology(input, options.scope) }
+        catch (error) { throw new Error(error instanceof IncidentError ? error.message : '服务拓扑不可用，请刷新后核对') }
+      }, parseTopologyQuery)
+    },
+    {
+      name: 'ops_incident_investigate',
+      description: '用户明确要求逐步排查具体事件时，先用 ops_incident_brief 核对事件编号、版本和绑定连接。仅 SSH 事件可选依赖。用户明确同意按服务拓扑排查时，从 ops_incident_topology 取同一条关系的 id、revision 分别传给 topologyId、topologyRevision，多条时须由用户指定服务。手动模式只传用户明确指定的数据库或 Redis，禁止混用、猜选或失败后切换模式。动态只读采集主机、日志、容器或数据库指标，最多 7 步、30 秒。写入本地脱敏报告，不修复或关单。与普通诊断共用 60 秒冷却，不要自动重试。回答时区分事实、候选原因和证据缺口。',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['incidentId', 'version', 'connectionId'],
+        properties: {
+          incidentId: { type: 'string' },
+          version: { type: 'integer', minimum: 1 },
+          connectionId: { type: 'string', description: '事件当前绑定的连接 ID' },
+          symptom: { type: 'string', enum: ['auto', 'slow', 'unavailable'], description: '默认自动判断，慢请求用 slow，服务不可用用 unavailable' },
+          topologyId: { type: 'string', format: 'uuid', description: '用户同意使用的拓扑关系 id，须同时传 topologyRevision，省略 databaseId 和 redisId' },
+          topologyRevision: { type: 'string', format: 'uuid', description: '同一条拓扑关系的 revision，与事件版本 version 不同' },
+          databaseId: { type: 'string', description: '仅手动模式传用户明确指定的 MySQL 或 PostgreSQL 连接 ID，否则省略' },
+          redisId: { type: 'string', description: '仅手动模式传用户明确指定的 Redis 连接 ID，否则省略' }
+        }
+      },
+      handler: guarded('ops_incident_investigate', async input => {
+        for (const id of [input.databaseId, input.redisId]) {
+          if (typeof id === 'string') assertInScope(options.scope(), id)
+        }
+        try { return await investigateIncident(input, options.scope, true) }
+        catch (error) { throw new Error(error instanceof IncidentError ? error.message : '事件取证不可用，请刷新后核对') }
+      }, parseInvestigation)
+    },
+    {
+      name: 'ops_incident_diagnose',
+      description: '仅在用户要求诊断具体事件时使用。先从 ops_incident_brief 获取事件编号、版本、连接。实际连接绑定目标，一次只读采集 SSH 主机资源或 MySQL/PostgreSQL 连接容量，将脱敏诊断写入事件证据。不会修复或关闭事件。60 秒冷却，不要自动重试。',
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['incidentId','version','connectionId'],
+        properties: { incidentId: { type: 'string' }, version: { type: 'integer', minimum: 1 }, connectionId: CONNECTION_ID }
+      },
+      handler: guarded('ops_incident_diagnose', async input => {
+        try { return await diagnoseIncident(input, options.scope) }
+        catch (error) { throw new Error(error instanceof IncidentError ? error.message : '事件诊断不可用，请刷新后核对') }
+      })
+    },
+    {
+      name: 'ops_incident_brief',
+      description: '只读查询事件中心的站内和 Alertmanager 值班事件、积压、认领情况、采集时效和下一步核查建议。默认仅未关闭，指定编号时包含已关闭。按严重程度和最近观察时间排序。受连接范围限制，不发起同步或处置。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connectionId: CONNECTION_ID,
+          incidentId: { type: 'string', description: '事件中心编号' },
+          source: { type: 'string', enum: ['local','external'] },
+          status: { type: 'string', enum: ['open','claimed','closed','all'] },
+          severity: { type: 'string', enum: ['critical','warning','info'] },
+          hours: { type: 'integer', minimum: 1, maximum: 720, description: '最近观察距今小时数上限' },
+          limit: { type: 'integer', minimum: 1, maximum: 30 }
+        },
+        additionalProperties: false
+      },
+      handler: guarded('ops_incident_brief', input => queryIncidents(input, options.scope()))
     },
     {
       name: 'ops_alert_correlation',

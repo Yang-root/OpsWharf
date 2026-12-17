@@ -2,7 +2,7 @@ import type { AiWorkspaceAction } from '../../shared/api'
 import { runDiagnosis } from '../services/diagnosis.service'
 import { runQuery } from '../services/query.service'
 import { getOverview } from '../services/redis.service'
-import { listScheduledRuns } from '../services/scheduler.service'
+import { listScheduledRuns } from '../models/scheduled-task.repository'
 import { readConnectionMetrics } from '../services/ssh.service'
 import { summarizeAuditArgs, type AiAuditEntry } from './audit'
 import {

@@ -1,4 +1,6 @@
+import { referenceIssue } from '@shared/dependency-validity'
 import { useState } from 'react'
+import { ResourceRelations } from './ResourceRelations'
 import type { DependencyInput, Resource } from '@shared/insights'
 import { card, connectionLabel, envLabels, grid, time, type InsightProps } from './presentation'
 
@@ -9,7 +11,8 @@ const kinds: Record<Resource['kind'], string> = { host: '主机', container: '�
 export function DependencyPanel({ connections, data, perform }: InsightProps) {
   const [draft, setDraft] = useState(empty)
   const [history, setHistory] = useState(false)
-  const find = (id: string) => connections.find((row) => row.id === id)
+  const targets = new Map(connections.map(row => [row.id, row]))
+  const find = (id: string) => targets.get(id)
   const links = data.links.filter((row) => history || !row.removedAt)
 
   function resourceForm(side: 'source' | 'target') {
@@ -53,6 +56,7 @@ export function DependencyPanel({ connections, data, perform }: InsightProps) {
 
   return (
     <div className="space-y-3">
+      <ResourceRelations refreshKey={data.links} />
       <form className={card + ' space-y-3'} onSubmit={(event) => {
         event.preventDefault()
         void perform(async () => { await window.api.insights.link(draft); setDraft(empty) })
@@ -73,7 +77,7 @@ export function DependencyPanel({ connections, data, perform }: InsightProps) {
       </form>
       <section className={card}>
         <div className="flex flex-wrap justify-between gap-2">
-          <h2 className="font-semibold">资源关系 · {links.length}</h2>
+          <h2 className="font-semibold">维护人工依赖 · {links.length}</h2>
           <label className="flex items-center gap-1"><input type="checkbox" checked={history}
             onChange={(e) => setHistory(e.target.checked)} />包含历史</label>
         </div>
@@ -84,9 +88,7 @@ export function DependencyPanel({ connections, data, perform }: InsightProps) {
               <strong>{envLabels[link.env]} · {describe(link.source)} → {describe(link.target)}</strong>
               <p>人工登记 · {link.basis} · {time(link.at)}</p>
               {link.removedAt ? <p className="text-muted">已归档 · {time(link.removedAt)}</p>
-                : ([link.source, link.target].some((node) => find(node.connectionId)?.env !== link.env)
-                  || Date.now() - Date.parse(link.at) > 30 * 86400000) &&
-                  <p className="text-warn">连接已变更或超过复核期限</p>}
+                : <p className="text-warn">{referenceIssue(link, targets, Date.now())}</p>}
             </div>
             {!link.removedAt && <>
               <button className="btn btn-secondary" onClick={() => setDraft({

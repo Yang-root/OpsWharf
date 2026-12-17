@@ -208,7 +208,15 @@ export async function downloadObject(client: S3Client, target: Storage, input: E
     ensure(await hashFile(file, size) === sha, '下载文件落盘校验失败')
     await file.close()
     // 利用同目录硬链接原子发布，避免覆盖现有文件。
-    await link(tmp, output)
+    try {
+      await link(tmp, output)
+    } catch (error) {
+      // Windows 的 link 在目标文件已存在时返回 EISDIR，统一成 EEXIST 以复用冲突提示。
+      if ((error as NodeJS.ErrnoException)?.code === 'EISDIR') {
+        throw Object.assign(new Error('本地文件已存在，请另选文件名'), { code: 'EEXIST' })
+      }
+      throw error
+    }
     return '下载完成 · ' + (expected ? '远端 SHA-256 与落盘校验一致' : '长度与落盘校验通过，远端无 SHA-256') + ' · ' + sha
   } finally {
     await file.close().catch(() => {})

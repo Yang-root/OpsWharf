@@ -13,6 +13,8 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 interface LayoutState {
+  classicNav: boolean
+  toggleNavigation: () => void
   sidebarWidth: number
   aiWidth: number
   aiCollapsed: boolean
@@ -26,6 +28,8 @@ interface LayoutState {
 }
 
 export const useLayoutStore = create<LayoutState>()(persist((set) => ({
+  classicNav: false,
+  toggleNavigation: () => set(state => ({ classicNav: !state.classicNav })),
   sidebarWidth: 268,
   aiWidth: 420,
   aiCollapsed: true,
@@ -38,9 +42,12 @@ export const useLayoutStore = create<LayoutState>()(persist((set) => ({
   resetLayout: () => set({ sidebarWidth: 268, aiWidth: 420, aiCollapsed: true })
 }), {
   name: 'ops.layout.v1',
-  partialize: (state) => ({ sidebarWidth: state.sidebarWidth, aiWidth: state.aiWidth, aiCollapsed: state.aiCollapsed }),
+  partialize: (state) => ({ classicNav: state.classicNav, sidebarWidth: state.sidebarWidth, aiWidth: state.aiWidth, aiCollapsed: state.aiCollapsed }),
   merge: (persisted, current) => {
     const saved = persisted && typeof persisted === 'object' ? persisted as Partial<LayoutState> : {}
-    return { ...current, sidebarWidth: Number.isFinite(saved.sidebarWidth) ? clamp(saved.sidebarWidth!, SIDEBAR_MIN, SIDEBAR_MAX) : 268, aiWidth: Number.isFinite(saved.aiWidth) ? clamp(saved.aiWidth!, AI_MIN, AI_MAX) : 420, aiCollapsed: typeof saved.aiCollapsed === 'boolean' ? saved.aiCollapsed : true }
+    return { ...current, classicNav: saved.classicNav === true,
+      sidebarWidth: Number.isFinite(saved.sidebarWidth) ? clamp(saved.sidebarWidth!, SIDEBAR_MIN, SIDEBAR_MAX) : 268,
+      aiWidth: Number.isFinite(saved.aiWidth) ? clamp(saved.aiWidth!, AI_MIN, AI_MAX) : 420,
+      aiCollapsed: typeof saved.aiCollapsed === 'boolean' ? saved.aiCollapsed : true }
   }
 }))

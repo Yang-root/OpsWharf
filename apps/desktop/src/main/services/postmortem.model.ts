@@ -287,9 +287,14 @@ function addStatement(
   bucket.push({ ...statement, kind })
 }
 
+export function verificationPassed(event: FaultEventDetail): boolean {
+  return event.status === 'recovered' && event.verification?.result === 'recovered' &&
+    Number.isSafeInteger(event.verification.attempts) && event.verification.attempts > 0
+}
+
 function verifyStatusText(event: FaultEventDetail): string {
   const verification = event.verification
-  if (verification.result === 'recovered') return '已恢复'
+  if (verification.result === 'recovered') return verificationPassed(event) ? '已恢复' : '待核实'
   if (verification.result === 'not-recovered') return '未恢复'
   if (verification.result === 'uncertain') return '结果不确定'
   if (verification.result === 'stopped') return '已停止'
@@ -399,7 +404,7 @@ function collectEventStatements(
     })
   }
 
-  if (event.verification.result === 'recovered') {
+  if (verificationPassed(event)) {
     addStatement(sink, 'fact', {
       id: 'verification-passed',
       title: '恢复验证通过',
@@ -414,7 +419,7 @@ function collectEventStatements(
   } else if (event.verification.result !== null) {
     addStatement(sink, 'gap', {
       id: 'verification-failed',
-      title: '恢复验证未通过',
+      title: event.verification.result === 'recovered' ? '恢复验证待核实' : '恢复验证未通过',
       detail: `验证结果为${verifyStatusText(event)}：${clip(
         event.verification.detail || '未达到恢复判定条件'
       )}（探测 ${event.verification.attempts} 次），需要人工接管或补充验证。`,
@@ -950,7 +955,12 @@ export function buildPostmortemDraft(input: PostmortemBuildInput): PostmortemDra
   const sourceErrors = input.sourceErrors ?? {}
 
   const releases = input.releases
-    .filter((item) => item.connectionId === event.connectionId && inWindow(item.startedAt, window))
+    .filter((item) => item.connectionId === event.connectionId && item.env === event.env && inWindow(item.startedAt, window))
+    .map(item => ({
+      ...item,
+      applicationName: typeof item.applicationName === 'string' && item.applicationName.trim() ? item.applicationName : '应用名缺失',
+      imageTag: typeof item.imageTag === 'string' && item.imageTag.trim() ? item.imageTag : '标签缺失'
+    }))
     .sort((a, b) => timeOf(a.startedAt) - timeOf(b.startedAt))
   const notifications = input.notifications
     .filter(

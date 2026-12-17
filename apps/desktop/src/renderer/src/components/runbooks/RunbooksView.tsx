@@ -1,3 +1,6 @@
+import { ExecutionRecord } from './ExecutionRecord'
+import { useUiStore } from '../../stores/ui.store'
+import { WorkflowView } from './WorkflowView'
 import { RunbookEditor } from './RunbookEditor'
 import { confirmAction } from '../../lib/feedback'
 import { BookOpen, CheckCircle2, History, Loader2, Play, XCircle } from 'lucide-react'
@@ -15,6 +18,9 @@ function hasWriteStep(definition: RunbookDefinition): boolean {
   )
 }
 
+const runStates = { succeeded: '执行成功', failed: '执行失败', cancelled: '已取消',
+  interrupted: '已中断', running: '执行中', 'needs-review': '待人工核对' }
+
 function statusIcon(status: string) {
   if (status === 'succeeded') return <CheckCircle2 size={13} className="text-success" />
   if (status === 'failed') return <XCircle size={13} className="text-danger" />
@@ -22,6 +28,18 @@ function statusIcon(status: string) {
 }
 
 export function RunbooksView() {
+  const destination = useUiStore(s => s.destination)
+  const navigate = useUiStore(s => s.navigate)
+  if (destination?.section === 'workflow') return <WorkflowView destination={destination}
+    back={() => navigate({ view:'runbooks', section:'manual' })} />
+  return <Manuals key={destination?.section === 'manual' ? destination.id : undefined} open={() => navigate({ view:'runbooks', section:'workflow' })} />
+}
+
+function Manuals({ open }: { open: () => void }) {
+  const destination = useUiStore(s => s.destination)
+  const linkedId = destination?.section === 'manual' ? destination.id : undefined
+  const [loadedFor, setLoadedFor] = useState<string>()
+  const leaveRecord = () => useUiStore.getState().setView('runbooks')
   const connections = useConnectionStore((s) => s.items).filter((item) => item.type === 'ssh')
   const [runbooks, setRunbooks] = useState<RunbookDefinition[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -30,7 +48,8 @@ export function RunbooksView() {
   const [approvedWrite, setApprovedWrite] = useState(false)
   const [confirmedName, setConfirmedName] = useState('')
   const [runs, setRuns] = useState<RunbookRunSummary[]>([])
-  const [result, setResult] = useState<RunbookRunSummary | null>(null)
+  const [recentResult, setResult] = useState<RunbookRunSummary | null>(null)
+  const result = linkedId ? runs.find(r => r.id === linkedId) : recentResult
   const [editor, setEditor] = useState<RunbookDefinition | null | undefined>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -42,11 +61,28 @@ export function RunbooksView() {
   const connection = connections.find((item) => item.id === connectionId) ?? null
   const requiresWrite = selected ? hasWriteStep(selected) : false
 
-  const loadRuns = async () => {
+  async function review(run: RunbookRunSummary, outcome: 'confirmed' | 'not-applied') {
+    const label = outcome === 'confirmed' ? '已执行' : '未执行'
+    if (!await confirmAction({ title: '记录人工核对结果', confirmLabel: '登记结果', message:
+      '已独立核实 ' + run.connectionName + ' 上的操作' + label + '？仅登记结论，手册仍为中断状态。' })) return
+    setBusy(true)
     try {
-      setRuns(await window.api.runbooks.runs(20))
+      setResult(await window.api.runbooks.review(run.id, outcome))
+      await loadRuns()
+    } catch (err) { setError(toMessage(err)) }
+    finally { setBusy(false) }
+  }
+
+  const loadRuns = async (active = () => true) => {
+    try {
+      const recent = await window.api.runbooks.runs(linkedId ? 200 : 20)
+      if (!active()) return
+      setLoadedFor(linkedId)
+      setRuns(recent)
+      const refresh = (old: RunbookRunSummary | null) => recent.find(r => r.id === old?.id) ?? old
+      setResult(refresh)
     } catch (loadError) {
-      setError(toMessage(loadError))
+      if (active()) setError(toMessage(loadError))
     }
   }
 
@@ -56,7 +92,6 @@ export function RunbooksView() {
         const list = await window.api.runbooks.list()
         setRunbooks(list)
         setSelectedId(list[0]?.id ?? null)
-        await loadRuns()
       } catch (loadError) {
         setError(toMessage(loadError))
       }
@@ -84,6 +119,20 @@ export function RunbooksView() {
     setConfirmedName('')
     setResult(null)
   }, [connectionId, values, connection?.env, connection?.name])
+
+  useEffect(() => {
+    let active = true
+    setLoadedFor(undefined)
+    setError(null)
+    setResult(null)
+    if (linkedId) {
+      setEditor(undefined)
+      setApprovedWrite(false)
+      setConfirmedName('')
+    }
+    void loadRuns(() => active)
+    return () => { active = false }
+  }, [destination])
 
   async function remove(book: RunbookDefinition) {
     if (!await confirmAction({ title: '删除自定义手册', message: '确认删除「' + book.name + '」及其全部版本？', danger: true })) return
@@ -116,6 +165,7 @@ export function RunbooksView() {
       const summary = await window.api.runbooks.run({
         runbookId: selected.id,
         version: selected.version,
+        expectedUpdatedAt: connection?.updatedAt,
         connectionId,
         values,
         approvedWrite,
@@ -125,6 +175,7 @@ export function RunbooksView() {
       await loadRuns()
     } catch (runError) {
       setError(toMessage(runError))
+      await loadRuns()
     } finally {
       setApprovedWrite(false)
       setConfirmedName('')
@@ -139,16 +190,17 @@ export function RunbooksView() {
           <BookOpen size={14} className="text-brand" />
           <span className="text-[12px] font-medium text-ink">处理手册</span>
           <span className="ml-auto text-[12px] text-muted">{runbooks.length}</span>
-          <button className="btn" disabled={busy || editor !== undefined} onClick={() => setEditor(null)}>新建</button>
+          <button className="btn" disabled={busy || editor !== undefined} onClick={() => { leaveRecord(); setEditor(null) }}>新建</button>
         </div>
+        <button className="btn mx-2 mt-2 bg-brand-soft text-brand" disabled={busy || editor !== undefined} onClick={open}>任务编排</button>
         <div className="min-h-0 flex-1 overflow-auto p-1.5">
           {runbooks.map((item) => (
             <button
               key={item.id}
               type="button"
-              disabled={busy || editor !== undefined} onClick={() => setSelectedId(item.id)}
+              disabled={busy || editor !== undefined} onClick={() => { leaveRecord(); setSelectedId(item.id) }}
               className={`mb-1 w-full rounded px-2 py-2 text-left transition-colors ${
-                item.id === selectedId ? 'bg-brand-soft text-brand' : 'hover:bg-canvas'
+                !linkedId && item.id === selectedId ? 'bg-brand-soft text-brand' : 'hover:bg-canvas'
               }`}
             >
               <span className="flex items-center gap-1.5 text-[12px] font-medium">
@@ -180,7 +232,13 @@ export function RunbooksView() {
             setEditor(undefined)
             setError(null)
           }} />}
-        {editor === undefined && selected && (
+        {linkedId && <div className="flex items-center gap-2 text-[12px]">
+          <button className="btn" onClick={leaveRecord}>返回手册</button>
+          {!result && !error && (loadedFor === linkedId
+            ? <span role="alert">该手册记录已不可用，请刷新记录</span>
+            : <span>正在读取手册记录…</span>)}
+        </div>}
+        {!linkedId && editor === undefined && selected && (
           <section className="rounded-lg border border-line bg-panel p-4">
             <div className="flex items-start gap-2">
               <div className="min-w-0">
@@ -282,22 +340,29 @@ export function RunbooksView() {
         )}
 
         {result && (
-          <section className="rounded-lg border border-line bg-panel p-4">
+          <section data-run-detail={result.id} className="rounded-lg border border-line bg-panel p-4">
             <div className="flex items-center gap-2">
               <span className={`text-[12px] font-medium ${result.status === 'succeeded' ? 'text-success' : 'text-danger'}`}>
-                执行{result.status === 'succeeded' ? '成功' : '失败'}
+                {runStates[result.status]}
               </span>
               <span className="text-[12px] text-muted">
                 {result.runbookName} v{result.runbookVersion} · {result.connectionName}
               </span>
             </div>
+            <ExecutionRecord run={result} />
+            {result.status === 'needs-review' && <div className="my-2 space-y-2 text-[12px] text-warn">
+              <p>请先核对服务状态和操作日志。结果不明时保留待核对，切勿重复执行。</p>
+              <button className="btn" disabled={busy} onClick={() => void review(result, 'confirmed')}>已核实执行</button>
+              <button className="btn" disabled={busy} onClick={() => void review(result, 'not-applied')}>已核实未执行</button>
+            </div>}
+            {result.review && <p className="text-[12px] text-muted">人工核对 · {result.review.outcome === 'confirmed' ? '已执行' : '未执行'} · {new Date(result.review.at).toLocaleString()}</p>}
             <div className="mt-2 space-y-1">
               {result.steps.map((step) => (
                 <div key={`${step.stepId}-${step.title}`} className="flex items-start gap-2 text-[12px]">
                   <span className="mt-0.5">{statusIcon(step.status)}</span>
-                  <span className="w-40 shrink-0">{step.title}</span>
+                  <span className="w-40 shrink-0">{step.phase === 'verify' && '验证 · '}{step.title} {step.action}</span>
                   <span className={step.status === 'failed' ? 'text-danger' : 'text-muted'}>
-                    {step.error ?? step.summary ?? step.status}
+                    {result.review && step.uncertain ? '原操作未收到可靠回执，已人工核对' : step.error ?? step.summary ?? step.status}
                   </span>
                   {step.durationMs !== undefined && (
                     <span className="ml-auto shrink-0 text-[12px] text-muted">{step.durationMs}ms</span>
@@ -312,13 +377,15 @@ export function RunbooksView() {
           <div className="mb-2 flex items-center gap-2">
             <History size={13} className="text-brand" />
             <span className="text-[12px] font-medium text-ink">最近执行</span>
+            <button className="btn ml-auto" onClick={() => void loadRuns()}>刷新记录</button>
           </div>
           {runs.length === 0 ? (
             <p className="text-[12px] text-muted">暂无执行记录</p>
           ) : (
             <div className="space-y-1">
               {runs.map((run) => (
-                <div key={run.id} className="flex items-center gap-2 text-[12px]">
+                <button key={run.id} onClick={() => useUiStore.getState().navigate({ view: 'runbooks', section: 'manual', id: run.id })} className="flex w-full items-center gap-2 rounded p-1 text-left text-[12px] hover:bg-hover">
+                  <span className={run.status === 'needs-review' ? 'text-warn' : 'text-muted'}>{runStates[run.status]}</span>
                   {statusIcon(run.status)}
                   <span>{run.runbookName}</span>
                   <span className="text-muted">v{run.runbookVersion}</span>
@@ -326,7 +393,7 @@ export function RunbooksView() {
                   <span className="ml-auto text-[12px] text-muted">
                     {new Date(run.startedAt).toLocaleString()}
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           )}

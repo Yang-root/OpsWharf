@@ -8,11 +8,13 @@ import type {
   ScheduledFaultOutcome,
   ScheduledRunConnectionResult,
   ScheduledRunRecord,
+  ScheduledRunQueryInput,
   ScheduledRunStatus
 } from '../../shared/api'
 import { readJsonFile, writeJsonFile } from './json-file'
 
 export interface StoredScheduledTask {
+  localRevisions?: Record<string, string>
   id: string
   name: string
   templateId: string
@@ -22,6 +24,7 @@ export interface StoredScheduledTask {
   maxRetries: number
   concurrency: number
   aiAnalysis: boolean
+  catchUp?: boolean
   autoFault: boolean
   createdAt: string
   updatedAt: string
@@ -35,6 +38,7 @@ interface TaskStoreFile {
 interface RunStoreFile {
   version: number
   runs: ScheduledRunRecord[]
+  pending?: ScheduledRunRecord[]
 }
 
 export const MAX_RUN_HISTORY = 200
@@ -80,8 +84,11 @@ function sanitizeTask(value: unknown): StoredScheduledTask | null {
     enabled: value.enabled === true,
     maxRetries: clampInteger(value.maxRetries, 0, 0, 3),
     concurrency: clampInteger(value.concurrency, 1, 1, 3),
-    aiAnalysis: value.aiAnalysis === true,
-    autoFault: value.autoFault === true,
+    ...(value.localRevisions !== undefined ? { localRevisions: Object.fromEntries(connectionIds.map(id =>
+      [id, isRecord(value.localRevisions) ? text(value.localRevisions[id], 80) : ''])) } : {}),
+    aiAnalysis: value.localRevisions === undefined && value.aiAnalysis === true,
+    catchUp: value.localRevisions === undefined && value.catchUp === true,
+    autoFault: value.localRevisions === undefined && value.autoFault === true,
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : now,
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : now
   }
@@ -92,7 +99,15 @@ function sanitizeRunItem(value: unknown): ScheduledRunConnectionResult | null {
   const connectionId = typeof value.connectionId === 'string' ? value.connectionId : ''
   const name = typeof value.name === 'string' ? value.name : ''
   if (!connectionId) return null
+  const sample = value.containerSample
+  const containerSample = isRecord(sample) && sample.source === 'docker-ps' &&
+    typeof sample.collectedAt === 'string' && Number.isFinite(Date.parse(sample.collectedAt)) &&
+    typeof sample.targetRevision === 'string' ? {
+      source: 'docker-ps' as const, collectedAt: text(sample.collectedAt, 40),
+      targetRevision: text(sample.targetRevision, 80), missing: text(sample.missing, 200) || undefined
+    } : undefined
   return {
+    ...(containerSample ? { containerSample } : {}),
     connectionId,
     name,
     ok: value.ok === true,
@@ -205,7 +220,7 @@ function sanitizeRun(value: unknown): ScheduledRunRecord | null {
     taskName: typeof value.taskName === 'string' ? value.taskName : '',
     templateId: typeof value.templateId === 'string' ? value.templateId : '',
     templateName: typeof value.templateName === 'string' ? value.templateName : '',
-    trigger: value.trigger === 'manual' ? 'manual' : 'schedule',
+    trigger: value.trigger === 'recovery' ? 'recovery' : value.trigger === 'manual' ? 'manual' : 'schedule',
     status,
     startedAt: typeof value.startedAt === 'string' ? value.startedAt : '',
     finishedAt: typeof value.finishedAt === 'string' ? value.finishedAt : '',
@@ -245,7 +260,47 @@ export async function readScheduledRuns(): Promise<ScheduledRunRecord[]> {
 }
 
 export async function writeScheduledRuns(runs: ScheduledRunRecord[]): Promise<void> {
-  await writeJsonFile(runsPath(), { version: 1, runs: runs.slice(0, MAX_RUN_HISTORY) })
+  const pending = await readPending()
+  const done = new Set(runs.map(run => run.id))
+  await writeJsonFile(runsPath(), {
+    version: 1, runs: runs.slice(0, MAX_RUN_HISTORY),
+    pending: pending.filter(run => !done.has(run.id))
+  })
+}
+
+async function readPending(): Promise<ScheduledRunRecord[]> {
+  const file = await readJsonFile<RunStoreFile>(runsPath(), { version: 1, runs: [] })
+  if (file.pending === undefined) return []
+  if (!Array.isArray(file.pending)) throw new Error('巡检检查点格式异常')
+  return file.pending.map(value => {
+    const record = sanitizeRun(value)
+    if (!record) throw new Error('无法读取巡检检查点')
+    return record
+  })
+}
+
+// 最终结果与检查点删除通过一次 rename 提交。
+export function checkpointRun(record: ScheduledRunRecord) {
+  return withStoreLock(async () => {
+    const runs = await readScheduledRuns()
+    const pending = await readPending()
+    await writeJsonFile(runsPath(), { version: 1, runs, pending: [record, ...pending] })
+  })
+}
+
+export function reconcileRuns(now = new Date()) {
+  return withStoreLock(async () => {
+    const pending = await readPending()
+    if (!pending.length) return
+    const runs = await readScheduledRuns()
+    const interrupted = pending.map(run => ({
+      ...run, finishedAt: now.toISOString(), status: 'failed' as const,
+      message: '上次运行中断，实际耗时和执行结果未知。请核对故障事件与目标状态后再操作。'
+    }))
+    await writeJsonFile(runsPath(), {
+      version: 1, runs: [...interrupted, ...runs].slice(0, MAX_RUN_HISTORY), pending: []
+    })
+  })
 }
 
 let storeQueue: Promise<unknown> = Promise.resolve()
@@ -258,4 +313,18 @@ export function withStoreLock<T>(operation: () => Promise<T>): Promise<T> {
     () => undefined
   )
   return next
+}
+
+export async function listScheduledRuns(
+  input?: ScheduledRunQueryInput
+): Promise<ScheduledRunRecord[]> {
+  const runs = await readScheduledRuns()
+  const filtered = input?.taskId ? runs.filter((item) => item.taskId === input.taskId) : runs
+
+  const rawLimit = input?.limit
+  const limit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+      ? Math.min(MAX_RUN_HISTORY, Math.max(1, Math.trunc(rawLimit)))
+      : 50
+  return filtered.slice(0, limit)
 }

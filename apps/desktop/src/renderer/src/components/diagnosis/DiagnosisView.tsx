@@ -236,6 +236,46 @@ function StepCard({ step, index }: { step: DiagnosisStep; index: number }) {
   )
 }
 
+function HostComparison({ report }: { report: DiagnosisReport }) {
+  const value = (number?: number, unit = '') => number === undefined ? '—' : number + unit
+  return (
+    <div className="overflow-x-auto rounded-xl border border-line bg-panel">
+      <table aria-label="主机资源对比" className="w-full whitespace-nowrap text-right text-[12px] tabular-nums">
+        <thead className="bg-panel-soft text-muted">
+          <tr>{['SSH 主机', '每核负载', '内存', '磁盘', '采集结果'].map(label =>
+            <th key={label} className="px-3 py-2 font-medium first:text-left">{label}</th>)}</tr>
+        </thead>
+        <tbody>
+          {report.steps.map((step, index) => {
+            const target = report.targets[index]
+            const s = step.signals
+            const partial = !s || [s.loadPerCpu, s.memoryPercent, s.diskPercent].some(metric => !Number.isFinite(metric))
+            const findings = report.findings.filter(f => f.evidenceStepIds.includes(step.id))
+            const critical = findings.some(f => f.severity === 'critical')
+            const failed = step.status === 'error'
+            const label = failed ? '采集失败' : [
+              critical ? '严重' : findings.length ? '警告' : '', partial ? '部分缺失' : ''
+            ].filter(Boolean).join(' · ') || '正常'
+            return (
+              <tr key={step.id} className="border-t border-line">
+                <td className="max-w-[220px] px-3 py-2 text-left">
+                  <p className="truncate" title={step.connectionName}>{step.connectionName}</p>
+                  <p className="truncate text-muted" title={target.host}>{target.host}:{target.port}</p>
+                </td>
+                <td className="px-3">{value(s?.loadPerCpu)}</td>
+                <td className="px-3">{value(s?.memoryPercent, '%')}</td>
+                <td className="px-3">{value(s?.diskPercent, '%')}</td>
+                <td className={`px-3 ${failed || critical ? 'text-danger' : partial || findings.length ? 'text-warn' : 'text-muted'}`}>{label}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <p className="border-t border-line px-3 py-2 text-[12px] text-muted">按连接计数，采样时间略有差异。— 表示未采到该指标。</p>
+    </div>
+  )
+}
+
 function ReportPanel({ report }: { report: DiagnosisReport }) {
   const setAiCollapsed = useLayoutStore((s) => s.setAiCollapsed)
   const setAiMode = useLayoutStore((s) => s.setAiMode)
@@ -280,7 +320,7 @@ function ReportPanel({ report }: { report: DiagnosisReport }) {
               ))}
               <span className="chip">严重 {critical}</span>
               <span className="chip">警告 {warning}</span>
-              {severe === 0 ? <span className="chip">无异常发现</span> : null}
+              {severe === 0 && report.steps.every(step => step.status === 'ok') ? <span className="chip">无异常发现</span> : null}
             </div>
           </div>
           <button
@@ -295,6 +335,7 @@ function ReportPanel({ report }: { report: DiagnosisReport }) {
         </div>
       </div>
 
+      {report.playbookId === 'host-group' && <HostComparison report={report} />}
       {report.findings.length > 0 ? (
         <div className="space-y-1.5">
           {report.findings.map((finding) => {
@@ -339,6 +380,8 @@ export function DiagnosisView() {
   const loadConnections = useConnectionStore((s) => s.load)
 
   const [playbookId, setPlaybookId] = useState('')
+  const [selectedHosts, setSelectedHosts] = useState<string[]>([])
+  const group = playbookId === 'host-group'
   const [sshId, setSshId] = useState('')
   const [sqlId, setSqlId] = useState('')
 
@@ -376,17 +419,18 @@ export function DiagnosisView() {
     }
   }, [needSql, sqlConnections, sqlId])
 
+  const groupIds = selectedHosts.filter(id => sshConnections.some(c => c.id === id))
   const canRun =
     Boolean(playbook) &&
     !running &&
-    (!needSsh || Boolean(sshId)) &&
+    (group ? groupIds.length >= 2 && groupIds.length <= 8 : !needSsh || Boolean(sshId)) &&
     (!needSql || Boolean(sqlId))
 
   const start = (): void => {
     if (!playbook || !canRun) return
     void run({
       playbookId: playbook.id,
-      ...(needSsh ? { sshConnectionId: sshId } : {}),
+      ...(group ? { sshConnectionIds: groupIds } : needSsh ? { sshConnectionId: sshId } : {}),
       ...(needSql ? { sqlConnectionId: sqlId } : {})
     })
   }
@@ -400,7 +444,7 @@ export function DiagnosisView() {
             诊断剧本
           </h1>
           <p className="mt-1 text-[12px] leading-5 text-muted">
-            固定只读步骤，跨主机与数据库采集指标、日志与连接状态，生成结论与证据时间线。
+            可按异常线索追加只读检查，也可选择完整剧本。每一步都保留采集结果。
           </p>
         </div>
         {report ? (
@@ -421,6 +465,8 @@ export function DiagnosisView() {
                   <button
                     key={item.id}
                     type="button"
+                    disabled={running}
+                    aria-pressed={active}
                     onClick={() => setPlaybookId(item.id)}
                     className={`w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
                       active
@@ -458,7 +504,28 @@ export function DiagnosisView() {
 
           <div className="space-y-2.5 rounded-xl border border-line bg-panel p-3">
             <p className="text-[12px] font-medium text-muted">目标连接</p>
-            {needSsh ? (
+            {group ? (
+              <fieldset disabled={running} className="min-w-0">
+                <legend className="mb-1 text-[12px] text-muted">SSH 主机 · 已选 {groupIds.length} / 8，至少 2 台</legend>
+                <div className="max-h-56 overflow-y-auto">
+                  {sshConnections.length < 2 && <p className="py-2 text-[12px] text-muted">请先添加至少两个 SSH 连接。</p>}
+                  {sshConnections.map(item => {
+                    const index = groupIds.indexOf(item.id)
+                    const checked = index >= 0
+                    return (
+                      <label key={item.id} className="flex items-center gap-2 rounded-md px-1 py-1 text-[12px] hover:bg-panel-soft">
+                        <input type="checkbox" checked={checked} disabled={!checked && groupIds.length >= 8}
+                          onChange={() => setSelectedHosts(checked ? groupIds.filter(id => id !== item.id) : [...groupIds, item.id])} />
+                        <span className="min-w-0">
+                          <span className="block truncate" title={item.name}>{checked && (index + 1) + ' · '}{item.name}</span>
+                          <span className="block truncate text-muted">{item.host}:{item.port}</span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </fieldset>
+            ) : needSsh ? (
               <label className="block">
                 <span className="mb-1 flex items-center gap-1 text-[12px] text-muted">
                   <Server size={10} /> SSH 主机

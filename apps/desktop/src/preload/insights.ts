@@ -10,6 +10,7 @@ export function createInsightsApi(
   }
   return {
     state: () => call('state'),
+    relations: (id) => call('relations', id),
     draft: (input) => call('draft', input),
     review: (input) => call('review', input),
     run: (input) => call('run', input),

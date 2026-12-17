@@ -1,3 +1,4 @@
+import { containerFacts } from '../domain/container-facts'
 import { randomUUID } from 'node:crypto'
 import type {
   DockerContainerInfo,
@@ -55,6 +56,7 @@ import {
   markPolicyTriggered,
   normalizePolicyCounter,
   policyAllowsAutoRecover,
+  validRecoveryQuota,
   toFaultEventSummary,
   upsertFaultTimeline,
   type NormalizedFaultPolicyInput,
@@ -76,6 +78,8 @@ interface PendingFaultPreview {
   previewId: string
   eventId: string
   dockerPreviewId: string
+  policySnapshot: string
+  automatic: boolean
   evidenceHash: string
   expiresAtMs: number
   plan: NonNullable<FaultEventDetail['plan']>
@@ -83,7 +87,21 @@ interface PendingFaultPreview {
 
 const pendingPreviews = new Map<string, PendingFaultPreview>()
 const eventListeners = new Set<(event: FaultEventSummary) => void>()
-const recoveringEvents = new Set<string>()
+// 只有本地读改写进入队列，远端重启、探测和等待不占用队列。
+let mutationQueue: Promise<void> = Promise.resolve()
+function mutate<T>(operation: () => Promise<T>): Promise<T> {
+  const next = mutationQueue.then(operation, operation)
+  mutationQueue = next.then(() => undefined, () => undefined)
+  return next
+}
+
+function whileStatus<T>(id: string, expected: FaultEventDetail['status'],
+  operation: (event: FaultEventDetail) => Promise<T>): Promise<T | undefined> {
+  return mutate(async () => {
+    const current = await getFaultEventDetail(id)
+    if (current.status === expected) return operation(current)
+  })
+}
 
 function emitFaultEvent(detail: FaultEventDetail): void {
   const summary = toFaultEventSummary(detail)
@@ -249,58 +267,60 @@ export async function createFaultEvent(input: FaultCreateInput): Promise<FaultEv
     client.end()
   }
 
-  // 同目标未结束事件只更新，不重复建立
-  const active = (await listStoredFaultEvents({ connectionId, limit: 200 })).find(
-    (item) =>
-      item.targetContainerId === container.id &&
-      !isTerminalFaultStatus(item.status)
-  )
-  if (active) {
-    active.timeline = appendFaultTimeline(active.timeline, {
-      id: `duplicate-${Date.now()}`,
-      label: '重复触发',
-      status: 'succeeded',
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      detail: input.note?.slice(0, 200) ?? '已有未结束事件，更新原事件'
-    })
-    return saveAndEmit(active)
-  }
+  return mutate(async () => {
+    // 同目标未结束事件只更新，不重复建立
+    const active = (await listStoredFaultEvents({ connectionId, targetContainerId: container.id, limit: 200 })).find(
+      (item) =>
+        item.targetContainerId === container.id &&
+        !isTerminalFaultStatus(item.status)
+    )
+    if (active) {
+      active.timeline = appendFaultTimeline(active.timeline, {
+        id: `duplicate-${Date.now()}`,
+        label: '重复触发',
+        status: 'succeeded',
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        detail: input.note?.slice(0, 200) ?? '已有未结束事件，更新原事件'
+      })
+      return saveAndEmit(active)
+    }
 
-  const policy = await currentPolicy(connection.id)
-  const inPolicy = policy?.targets.some((item) => item.containerId === container.id) ?? false
-  const now = new Date().toISOString()
-  const event: FaultEventDetail = {
-    id: randomUUID(),
-    connectionId: connection.id,
-    connectionName: connection.name,
-    env: connection.env,
-    source: input.source,
-    status: 'open',
-    severity: 'info',
-    title: `容器 ${container.name} 健康异常`,
-    targetContainerId: container.id,
-    targetContainerName: container.name,
-    project: container.project,
-    policyId: inPolicy && policy ? policy.id : null,
-    createdAt: now,
-    updatedAt: now,
-    conclusion: '',
-    evidence: [],
-    findings: [],
-    timeline: baseTimeline(now),
-    plan: null,
-    verification: verificationDefaults(policy),
-    approvalId: null,
-    handover: null,
-    autoRecovered: false
-  }
-  if (input.note?.trim()) {
-    event.timeline = upsertFaultTimeline(event.timeline, 'created', {
-      detail: input.note.trim().slice(0, 200)
-    })
-  }
-  return saveAndEmit(event)
+    const policy = await currentPolicy(connection.id)
+    const inPolicy = policy?.targets.some((item) => item.containerId === container.id) ?? false
+    const now = new Date().toISOString()
+    const event: FaultEventDetail = {
+      id: randomUUID(),
+      connectionId: connection.id,
+      connectionName: connection.name,
+      env: connection.env,
+      source: input.source,
+      status: 'open',
+      severity: 'info',
+      title: `容器 ${container.name} 健康异常`,
+      targetContainerId: container.id,
+      targetContainerName: container.name,
+      project: container.project,
+      policyId: inPolicy && policy ? policy.id : null,
+      createdAt: now,
+      updatedAt: now,
+      conclusion: '',
+      evidence: [],
+      findings: [],
+      timeline: baseTimeline(now),
+      plan: null,
+      verification: verificationDefaults(policy),
+      approvalId: null,
+      handover: null,
+      autoRecovered: false
+    }
+    if (input.note?.trim()) {
+      event.timeline = upsertFaultTimeline(event.timeline, 'created', {
+        detail: input.note.trim().slice(0, 200)
+      })
+    }
+    return saveAndEmit(event)
+  })
 }
 
 /* -------------------------------- 诊断 -------------------------------- */
@@ -479,17 +499,21 @@ function diskInfo(metrics: SshMetrics | null): { free: number | null; percent: n
 
 /** 采集证据并做确定性判定；采集失败不阻断判定，但形成证据缺口。 */
 export async function diagnoseFaultEvent(input: FaultDiagnoseInput): Promise<FaultEventDetail> {
-  const event = await getFaultEventDetail(input?.eventId)
-  if (event.status !== 'open') {
-    throw new Error(`当前状态为 ${event.status}，不能重新诊断`)
-  }
-  assertFaultTransition(event.status, 'diagnosing')
-  event.status = 'diagnosing'
-  event.timeline = upsertFaultTimeline(event.timeline, 'diagnose', {
-    status: 'running',
-    startedAt: new Date().toISOString()
+  const event = await mutate(async () => {
+    const event = await getFaultEventDetail(input?.eventId)
+    if (event.status !== 'open') {
+      throw new Error(`当前状态为 ${event.status}，不能重新诊断`)
+    }
+    assertFaultTransition(event.status, 'diagnosing')
+    event.status = 'diagnosing'
+    event.timeline = upsertFaultTimeline(event.timeline, 'diagnose', {
+      status: 'running',
+      startedAt: new Date().toISOString()
+    })
+    await saveAndEmit(event)
+    return event
   })
-  await saveAndEmit(event)
+  const finish = async () => (await whileStatus(event.id, 'diagnosing', () => saveAndEmit(event))) ?? getFaultEventDetail(event.id)
 
   let bundle: EvidenceBundle
   try {
@@ -508,7 +532,7 @@ export async function diagnoseFaultEvent(input: FaultDiagnoseInput): Promise<Fau
       finishedAt: new Date().toISOString(),
       detail: message
     })
-    return saveAndEmit(event)
+    return finish()
   }
 
   const policy = await currentPolicy(event.connectionId)
@@ -525,7 +549,7 @@ export async function diagnoseFaultEvent(input: FaultDiagnoseInput): Promise<Fau
       finishedAt: new Date().toISOString(),
       detail: '容器不存在'
     })
-    return saveAndEmit(event)
+    return finish()
   }
 
   const disk = diskInfo(bundle.metrics)
@@ -569,7 +593,7 @@ export async function diagnoseFaultEvent(input: FaultDiagnoseInput): Promise<Fau
     finishedAt: new Date().toISOString(),
     detail: result.conclusion
   })
-  return saveAndEmit(event)
+  return finish()
 }
 
 /* -------------------------------- 恢复 -------------------------------- */
@@ -581,16 +605,32 @@ function eventHasFinding(event: FaultEventDetail, id: string): boolean {
   return event.findings.some((item) => item.id === id)
 }
 
+function autoDenial(event: FaultEventDetail, policy: StoredFaultPolicy | null): string | null {
+  if (event.source !== 'monitor' && event.source !== 'inspection') return '此来源必须人工确认'
+  if (!policy || policy.id !== event.policyId || policy.env !== event.env ||
+      !policyAllowsAutoRecover(policy, event.targetContainerId, event.env)) return '策略未允许自动恢复'
+  if (eventHasFinding(event, STATEFUL_FINDING)) return '疑似有状态容器，禁止自动恢复'
+  const required = ['container', 'inspect', 'logs', 'metrics', 'deploy']
+  if (eventHasFinding(event, MISSING_HEALTH_FINDING) || evidenceFailureCount(event.evidence) ||
+      required.some(id => !event.evidence.some(item => item.id === id && item.status === 'ok'))) {
+    return '证据不足，请人工核对'
+  }
+  return null
+}
+
 async function assertRecoveryAllowed(
   event: FaultEventDetail,
   policy: StoredFaultPolicy | null
 ): Promise<StoredFaultPolicy> {
-  if (!policy || !policy.enabled) {
+  if (!policy || policy.enabled !== true) {
     throw new Error('请先在故障处理策略中启用该连接的健康观察')
   }
-  if (!policy.targets.some((item) => item.containerId === event.targetContainerId)) {
+  if (policy.env !== event.env || policy.connectionName !== event.connectionName ||
+      !policy.targets.some(item => item.containerId === event.targetContainerId &&
+        item.containerName === event.targetContainerName)) {
     throw new Error('目标容器不在策略范围内，拒绝恢复')
   }
+  if (!validRecoveryQuota(policy)) throw new Error('恢复额度记录异常，请人工核对策略')
   const cooldown = faultCooldownUntil(policy)
   if (cooldown) {
     throw new Error(`恢复冷却中，请在 ${cooldown.toLocaleString()} 后重试`)
@@ -604,12 +644,19 @@ async function assertRecoveryAllowed(
 export async function prepareFaultRecovery(input: {
   eventId: string
 }): Promise<FaultRecoveryPreview> {
-  const event = await getFaultEventDetail(input?.eventId)
+  return prepareRecovery(input?.eventId, false)
+}
+
+async function prepareRecovery(eventId: string, automatic: boolean): Promise<FaultRecoveryPreview> {
+  const event = await getFaultEventDetail(eventId)
   if (event.status !== 'waiting-confirm') {
     throw new Error(`当前状态为 ${event.status}，不能生成恢复预览`)
   }
 
-  const policy = await assertRecoveryAllowed(event, await currentPolicy(event.connectionId))
+  const stored = await currentPolicy(event.connectionId)
+  const denial = automatic && autoDenial(event, stored)
+  if (denial) throw new Error(denial)
+  const policy = await assertRecoveryAllowed(event, stored)
   const warnings: string[] = []
   if (eventHasFinding(event, STATEFUL_FINDING)) {
     warnings.push('容器疑似有状态服务，重启前请确认数据与依赖安全')
@@ -624,6 +671,10 @@ export async function prepareFaultRecovery(input: {
     { origin: 'ui' }
   )
 
+  if (dockerPreview.containerId !== event.targetContainerId ||
+      dockerPreview.containerName !== event.targetContainerName ||
+      dockerPreview.connectionId !== event.connectionId || dockerPreview.env !== event.env ||
+      dockerPreview.connectionName !== event.connectionName) throw new Error('目标已变化，请重新诊断')
   const plan: NonNullable<FaultEventDetail['plan']> = {
     action: 'restart',
     containerId: dockerPreview.containerId,
@@ -636,22 +687,25 @@ export async function prepareFaultRecovery(input: {
   }
   const evidenceHash = computeFaultEvidenceHash(event, plan)
   const previewId = randomUUID()
-  const expiresAtMs = Date.now() + FAULT_PREVIEW_TTL_MS
-  pendingPreviews.set(previewId, {
-    previewId,
-    eventId: event.id,
-    dockerPreviewId: dockerPreview.previewId,
-    evidenceHash,
-    expiresAtMs,
-    plan
+  const expiresAtMs = Math.min(Date.parse(dockerPreview.expiresAt), Date.now() + FAULT_PREVIEW_TTL_MS)
+  if (!Number.isFinite(expiresAtMs)) throw new Error('容器动作预览有效期异常')
+  const saved = await whileStatus(event.id, 'waiting-confirm', async latest => {
+    if (computeFaultEvidenceHash(latest, plan) !== evidenceHash) throw new Error('事件证据已变化')
+    latest.plan = plan
+    latest.timeline = upsertFaultTimeline(latest.timeline, 'recover', {
+      status: 'pending', detail: automatic ? '正在复核预授权' : '等待确认恢复'
+    })
+    await saveAndEmit(latest)
+    for (const [id, preview] of pendingPreviews) {
+      if (preview.expiresAtMs <= Date.now()) pendingPreviews.delete(id)
+    }
+    pendingPreviews.set(previewId, {
+      previewId, eventId, dockerPreviewId: dockerPreview.previewId,
+      evidenceHash, expiresAtMs, plan, automatic, policySnapshot: JSON.stringify(policy)
+    })
+    return true
   })
-
-  event.plan = plan
-  event.timeline = upsertFaultTimeline(event.timeline, 'recover', {
-    status: 'pending',
-    detail: '等待确认恢复'
-  })
-  await saveAndEmit(event)
+  if (!saved) throw new Error('事件状态已变化，请刷新')
 
   return {
     previewId,
@@ -694,142 +748,129 @@ async function auditRecovery(
   })
 }
 
-async function startRecovery(
-  event: FaultEventDetail,
-  pending: PendingFaultPreview,
-  confirmedName: string | undefined,
-  approvalId: string | undefined,
-  auto: boolean
-): Promise<{ ok: boolean; message: string }> {
-  const policy = await assertRecoveryAllowed(event, await currentPolicy(event.connectionId))
-  if (recoveringEvents.has(event.id)) throw new Error('该事件正在恢复中')
-  recoveringEvents.add(event.id)
+/** 先持久化执行意图，再占用额度。两者都完成后才能提交远端动作。 */
+async function reserveRecovery(input: FaultRecoverInput, automatic: boolean) {
+  return mutate(async () => {
+    if (!input.previewId) throw new Error('请先生成恢复预览')
+    const pending = pendingPreviews.get(input.previewId)
+    if (!pending) throw new Error('恢复预览不存在或已执行，请重新生成')
+    if (pending.eventId !== input.eventId || pending.automatic !== automatic) {
+      throw new Error('恢复预览与事件或授权路径不匹配')
+    }
+    pendingPreviews.delete(input.previewId)
+    const event = await getFaultEventDetail(input.eventId)
+    if (event.status !== 'waiting-confirm') throw new Error('当前事件状态不能执行恢复')
+    if (computeFaultEvidenceHash(event, event.plan) !== pending.evidenceHash) {
+      throw new Error('事件证据已变化，请重新生成恢复预览')
+    }
+    const policy = await assertRecoveryAllowed(event, await currentPolicy(event.connectionId))
+    if (JSON.stringify(policy) !== pending.policySnapshot) throw new Error('策略已变化，请重新生成预览')
+    if (automatic) {
+      const denial = autoDenial(event, policy)
+      if (denial) throw new Error(denial)
+    } else {
+      if (input.requireConfirm !== true) throw new Error('请先确认恢复操作')
+      if (event.env === 'prod' && input.confirmedName !== event.connectionName) {
+        throw new Error('生产连接需输入连接名确认')
+      }
+    }
+    if (Date.now() >= pending.expiresAtMs) throw new Error('恢复预览已过期，请重新生成')
+    assertFaultTransition(event.status, 'recovering')
+    event.status = 'recovering'
+    event.approvalId = input.approvalId ?? null
+    event.autoRecovered = automatic
+    event.handover = null
+    event.timeline = upsertFaultTimeline(event.timeline, 'recover', {
+      status: 'running', startedAt: new Date().toISOString(),
+      detail: automatic ? '策略预授权，准备提交重启' : '用户确认，准备提交重启'
+    })
+    await saveAndEmit(event)
+    try {
+      await updateStoredFaultPolicy(markPolicyTriggered(policy))
+    } catch {
+      event.autoRecovered = false
+      await failAction(event, '无法保存恢复额度，未提交重启，请检查本地存储后人工核对。')
+      throw new Error('无法保存恢复额度，未提交重启')
+    }
+    return { event, policy, pending }
+  })
+}
 
-  assertFaultTransition(event.status, 'recovering')
-  event.status = 'recovering'
-  event.approvalId = approvalId ?? null
-  event.autoRecovered = auto
+async function failAction(event: FaultEventDetail, reason: string) {
+  const now = new Date().toISOString()
+  event.status = 'failed'
+  event.handover = reason
   event.timeline = upsertFaultTimeline(event.timeline, 'recover', {
-    status: 'running',
-    startedAt: new Date().toISOString(),
-    detail: auto ? '由策略自动执行' : '用户确认执行'
+    status: 'failed', finishedAt: now, detail: reason
+  })
+  event.timeline = upsertFaultTimeline(event.timeline, 'result', {
+    status: 'failed', startedAt: now, finishedAt: now, detail: reason
   })
   await saveAndEmit(event)
+}
 
+export async function executeFaultRecovery(input: FaultRecoverInput) {
+  if (!input || typeof input !== 'object') throw new Error('执行参数无效')
+  return submitRecovery(input, false)
+}
+
+async function submitRecovery(input: FaultRecoverInput, automatic: boolean) {
+  const { event, policy, pending } = await reserveRecovery(input, automatic)
+  const confirmedName = automatic && event.env === 'prod' ? event.connectionName : input.confirmedName
+  let succeeded = false
   try {
     const result = await executeDockerAction({
       previewId: pending.dockerPreviewId,
-      ...(approvalId ? { approvalId } : {}),
+      ...(input.approvalId ? { approvalId: input.approvalId } : {}),
       ...(confirmedName ? { confirmedName } : {})
     })
-    if (!result.ok) throw new Error(result.message || '容器重启失败')
+    succeeded = result.ok
+  } catch {
+    // 远端可能已经执行，不能返还额度或重试，也不向界面暴露底层错误。
+  }
+  const failure = '恢复执行失败或结果未知，已计入本次尝试。请人工核对容器状态。'
+  await auditRecovery(event, policy, automatic, succeeded ? null : new Error(failure))
+    .catch(() => console.error('故障恢复审计写入失败'))
+  const result = await whileStatus(event.id, 'recovering', async latest => {
+    if (!succeeded) {
+      await failAction(latest, failure)
+      return { ok: false, message: failure }
+    }
+    const now = new Date().toISOString()
+    latest.status = 'verifying'
+    latest.verification = { ...verificationDefaults(policy), detail: '重启完成，开始观察' }
+    latest.timeline = upsertFaultTimeline(latest.timeline, 'recover', {
+      status: 'succeeded', finishedAt: now, detail: '容器已重启，已计次'
+    })
+    latest.timeline = upsertFaultTimeline(latest.timeline, 'verify', {
+      status: 'running', startedAt: now, detail: '观察窗口 ' + policy.health.windowSec + ' 秒'
+    })
+    await saveAndEmit(latest)
+    return { ok: true, message: '容器已重启，正在验证服务状态' }
+  })
+  if (!result) return { ok: false, message: '事件已停止，请人工核对已提交的重启动作' }
+  if (result.ok) {
+    void verifyFaultEvent(event.id, policy).catch(() => console.error('恢复验证状态保存失败，请人工核对'))
+  }
+  return result
+}
 
-    const triggered = markPolicyTriggered(policy)
-    await updateStoredFaultPolicy(triggered)
-    await auditRecovery(event, policy, auto, null)
+export async function autoRecoverFaultEvent(eventId: string): Promise<{ started: boolean; message: string }> {
+  try {
+    const preview = await prepareRecovery(eventId, true)
+    const result = await submitRecovery({ eventId, previewId: preview.previewId, requireConfirm: false }, true)
+    return { started: result.ok, message: result.message }
   } catch (error) {
-    await auditRecovery(event, policy, auto, error).catch(() => {})
-    event.status = 'failed'
-    event.handover = `恢复执行失败：${errorMessage(error)}。请人工核对容器状态。`
-    event.timeline = upsertFaultTimeline(event.timeline, 'recover', {
-      status: 'failed',
-      finishedAt: new Date().toISOString(),
-      detail: errorMessage(error)
+    const message = errorMessage(error)
+    const reason = /^(策略未允许|此来源|证据不足|疑似有状态|恢复冷却中|今日恢复次数|策略已变化|事件证据已变化)/.test(message)
+      ? message : '自动恢复未能确认执行状态'
+    await whileStatus(eventId, 'waiting-confirm', async event => {
+      event.handover = reason + '，请人工核对。'
+      event.timeline = upsertFaultTimeline(event.timeline, 'recover', { status: 'pending', detail: event.handover })
+      await saveAndEmit(event)
     })
-    event.timeline = upsertFaultTimeline(event.timeline, 'result', {
-      status: 'failed',
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      detail: '恢复执行失败'
-    })
-    recoveringEvents.delete(event.id)
-    await saveAndEmit(event)
-    return { ok: false, message: event.handover ?? '恢复执行失败' }
+    return { started: false, message: reason }
   }
-
-  event.status = 'verifying'
-  event.verification = {
-    windowMs: policy.health.windowSec * 1000,
-    intervalMs: policy.health.pollSec * 1000,
-    attempts: 0,
-    lastProbeAt: null,
-    result: null,
-    detail: '重启完成，开始观察'
-  }
-  event.timeline = upsertFaultTimeline(event.timeline, 'recover', {
-    status: 'succeeded',
-    finishedAt: new Date().toISOString(),
-    detail: '容器已重启'
-  })
-  event.timeline = upsertFaultTimeline(event.timeline, 'verify', {
-    status: 'running',
-    startedAt: new Date().toISOString(),
-    detail: `观察窗口 ${policy.health.windowSec} 秒`
-  })
-  await saveAndEmit(event)
-
-  recoveringEvents.delete(event.id)
-  void verifyFaultEvent(event.id, policy)
-  return { ok: true, message: '容器已重启，正在验证服务状态' }
-}
-
-export async function executeFaultRecovery(
-  input: FaultRecoverInput,
-  auto = false
-): Promise<{ ok: boolean; message: string }> {
-  if (!input || typeof input !== 'object') throw new Error('执行参数无效')
-  const previewId = typeof input.previewId === 'string' ? input.previewId : ''
-  const pending = previewId ? pendingPreviews.get(previewId) : null
-  if (!pending) throw new Error('恢复预览不存在或已执行，请重新生成')
-  if (pending.eventId !== input.eventId) throw new Error('恢复预览与事件不匹配')
-  if (Date.now() > pending.expiresAtMs) {
-    pendingPreviews.delete(previewId)
-    throw new Error('恢复预览已过期，请重新生成')
-  }
-  pendingPreviews.delete(previewId)
-
-  const event = await getFaultEventDetail(input.eventId)
-  if (event.status !== 'waiting-confirm') {
-    throw new Error(`当前状态为 ${event.status}，不能执行恢复`)
-  }
-  const evidenceHash = computeFaultEvidenceHash(event, event.plan)
-  if (evidenceHash !== pending.evidenceHash) {
-    throw new Error('事件证据已变化，请重新生成恢复预览')
-  }
-
-  return startRecovery(event, pending, input.confirmedName, input.approvalId, auto)
-}
-
-/** 策略自动恢复入口：只允许 monitor 事件、无证据缺口与有状态风险。 */
-export async function autoRecoverFaultEvent(
-  eventId: string
-): Promise<{ started: boolean; message: string }> {
-  const event = await getFaultEventDetail(eventId)
-  if (event.status !== 'waiting-confirm') return { started: false, message: '事件不在待确认状态' }
-  const policy = await currentPolicy(event.connectionId)
-  if (!policy || !policyAllowsAutoRecover(policy, event.targetContainerId, event.env)) {
-    return { started: false, message: '策略未允许自动恢复' }
-  }
-  if (eventHasFinding(event, STATEFUL_FINDING)) {
-    return { started: false, message: '疑似有状态容器，禁止自动恢复' }
-  }
-  if (eventHasFinding(event, MISSING_HEALTH_FINDING) || evidenceFailureCount(event.evidence) > 0) {
-    return { started: false, message: '证据不足，已转人工' }
-  }
-
-  const preview = await prepareFaultRecovery({ eventId })
-  const pending = pendingPreviews.get(preview.previewId)
-  if (!pending) return { started: false, message: '恢复预览生成失败' }
-  await executeFaultRecovery(
-    {
-      eventId,
-      previewId: preview.previewId,
-      requireConfirm: false,
-      ...(event.env === 'prod' ? { confirmedName: event.connectionName } : {})
-    },
-    true
-  )
-  return { started: true, message: '已按策略自动恢复' }
 }
 
 /* -------------------------------- 验证 -------------------------------- */
@@ -838,18 +879,19 @@ export async function autoRecoverFaultEvent(
 export async function probePolicyTarget(
   policy: StoredFaultPolicy,
   containerId: string
-): Promise<{ ok: boolean; detail: string }> {
+): Promise<{ ok: boolean; detail: string; unavailable?: boolean }> {
   const { target } = await resolveSshTarget(policy.connectionId)
   const client = await connectSshClient(target)
   try {
     if (policy.health.type === 'http' && policy.health.url) {
       const code = await probeHttpHealth(client, policy.health.url)
-      if (code === null) return { ok: false, detail: 'HTTP 探针无响应' }
+      if (code === null) return { ok: false, detail: 'HTTP 探针无响应', unavailable: true }
       return { ok: code >= 200 && code < 400, detail: `HTTP ${code}` }
     }
     const containers = await listDockerContainers(client)
     const container = matchContainer(containers, containerId)
-    if (container.state !== 'running') {
+    const sample = containerFacts(container)
+    if (!sample.running) {
       return { ok: false, detail: `容器状态 ${container.state}` }
     }
     // 启动中不算恢复；无 healthcheck 也不能当健康，避免误判
@@ -860,124 +902,110 @@ export async function probePolicyTarget(
       return { ok: false, detail: '容器健康状态 unhealthy' }
     }
     if (container.health === 'none') {
-      return { ok: false, detail: '容器没有 healthcheck，无法确认恢复' }
+      return { ok: false, detail: '容器没有 healthcheck，无法确认恢复', unavailable: true }
     }
-    return { ok: true, detail: `容器健康 ${container.health}` }
+    if (!sample.healthy) {
+      return { ok: false, detail: '无法识别容器健康状态', unavailable: true }
+    }
+    return { ok: true, detail: '容器健康 healthy' }
   } finally {
     client.end()
   }
 }
 
-async function probeHealth(event: FaultEventDetail, policy: StoredFaultPolicy): Promise<{
-  ok: boolean
-  detail: string
-}> {
-  return probePolicyTarget(policy, event.targetContainerId)
+/** 超过截止点后忽略底层尚未结束的探测。只读连接由原探测器负责关闭。 */
+async function boundedProbe(policy: StoredFaultPolicy, containerId: string, deadline: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()))
+    })
+    const probe = await Promise.race([probePolicyTarget(policy, containerId), timeout])
+    if (probe && Date.now() < deadline) return probe
+  } catch {
+    return { ok: false, detail: '探测不可用，请核对连接和权限', unavailable: true }
+  } finally {
+    clearTimeout(timer)
+  }
+  return { ok: false, detail: '探测超出观察窗口，未采用迟到结果', unavailable: true }
 }
 
-/** 异步验证：只有观察窗口内健康通过才记 recovered。 */
 async function verifyFaultEvent(eventId: string, policy: StoredFaultPolicy): Promise<void> {
   const deadline = Date.now() + policy.health.windowSec * 1000
   const interval = Math.max(1, policy.health.pollSec) * 1000
-  let attempts = 0
-  let sawSuccessfulProbe = false
-  let lastDetail = ''
-
+  let observed = false
   while (Date.now() < deadline) {
     const current = await getFaultEvent(eventId)
     if (!current || current.status !== 'verifying') return
-
-    attempts += 1
-    let ok = false
-    try {
-      const probe = await probeHealth(current, policy)
-      ok = probe.ok
-      lastDetail = probe.detail
-      sawSuccessfulProbe = true
-    } catch (error) {
-      lastDetail = errorMessage(error)
-    }
-
-    current.verification = {
-      windowMs: policy.health.windowSec * 1000,
-      intervalMs: interval,
-      attempts,
-      lastProbeAt: new Date().toISOString(),
-      result: null,
-      detail: lastDetail
-    }
-    await saveAndEmit(current)
-
-    if (ok) {
-      const latest = await getFaultEvent(eventId)
-      if (!latest || latest.status !== 'verifying') return
-      latest.verification = { ...latest.verification, result: 'recovered', detail: lastDetail }
-      latest.status = 'recovered'
-      latest.handover = null
-      latest.timeline = upsertFaultTimeline(latest.timeline, 'verify', {
-        status: 'succeeded',
-        finishedAt: new Date().toISOString(),
-        detail: lastDetail
-      })
-      latest.timeline = upsertFaultTimeline(latest.timeline, 'result', {
-        status: 'succeeded',
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        detail: '已恢复'
-      })
+    const probe = await boundedProbe(policy, current.targetContainerId, deadline)
+    const at = new Date().toISOString()
+    if (!probe.unavailable) observed = true
+    const proceed = await whileStatus(eventId, 'verifying', async latest => {
+      latest.verification = {
+        ...latest.verification, attempts: latest.verification.attempts + 1,
+        lastProbeAt: at, detail: probe.detail
+      }
+      if (probe.ok) {
+        latest.status = 'recovered'
+        latest.handover = null
+        latest.verification.result = 'recovered'
+        latest.timeline = upsertFaultTimeline(latest.timeline, 'verify', {
+          status: 'succeeded', finishedAt: at, detail: probe.detail
+        })
+        latest.timeline = upsertFaultTimeline(latest.timeline, 'result', {
+          status: 'succeeded', startedAt: at, finishedAt: at, detail: '已恢复'
+        })
+      }
       await saveAndEmit(latest)
-      return
-    }
-
-    await delay(interval)
+      return !probe.ok
+    })
+    if (!proceed) return
+    const remaining = deadline - Date.now()
+    if (remaining > 0) await delay(Math.min(interval, remaining))
   }
 
-  const latest = await getFaultEvent(eventId)
-  if (!latest || latest.status !== 'verifying') return
-  latest.verification = {
-    ...latest.verification,
-    attempts,
-    result: sawSuccessfulProbe ? 'not-recovered' : 'uncertain',
-    detail: lastDetail || '观察窗口结束仍未通过'
-  }
-  latest.status = 'failed'
-  latest.handover = sawSuccessfulProbe
-    ? '重启后观察窗口内健康检查未通过，请人工接管并检查容器日志。'
-    : '无法完成健康检查，恢复结果不确定，请人工核对容器状态。'
-  latest.timeline = upsertFaultTimeline(latest.timeline, 'verify', {
-    status: 'failed',
-    finishedAt: new Date().toISOString(),
-    detail: latest.verification.detail
+  await whileStatus(eventId, 'verifying', async latest => {
+    latest.verification.result = observed ? 'not-recovered' : 'uncertain'
+    latest.status = 'failed'
+    latest.handover = observed
+      ? '观察窗口内未通过健康检查，请人工接管并检查容器日志。'
+      : '无法完成健康检查，恢复结果不确定，请人工核对容器状态。'
+    const at = new Date().toISOString()
+    latest.timeline = upsertFaultTimeline(latest.timeline, 'verify', {
+      status: 'failed', finishedAt: at, detail: latest.verification.detail
+    })
+    latest.timeline = upsertFaultTimeline(latest.timeline, 'result', {
+      status: 'failed', startedAt: at, finishedAt: at, detail: latest.handover
+    })
+    await saveAndEmit(latest)
   })
-  latest.timeline = upsertFaultTimeline(latest.timeline, 'result', {
-    status: 'failed',
-    startedAt: new Date().toISOString(),
-    finishedAt: new Date().toISOString(),
-    detail: latest.handover
-  })
-  await saveAndEmit(latest)
 }
 
 /* -------------------------------- 停止 -------------------------------- */
 
 export async function stopFaultEvent(input: { eventId: string; reason: string }): Promise<void> {
-  const event = await getFaultEventDetail(input?.eventId)
-  if (isTerminalFaultStatus(event.status)) throw new Error('事件已结束，不能再次停止')
-  const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 300) : ''
-  event.status = 'stopped'
-  event.handover = reason || '用户主动停止，转人工处理'
-  event.timeline = event.timeline.map((step) =>
-    step.status === 'running'
-      ? { ...step, status: 'skipped' as const, finishedAt: new Date().toISOString(), detail: '已停止' }
-      : step
-  )
-  event.timeline = upsertFaultTimeline(event.timeline, 'result', {
-    status: 'skipped',
-    startedAt: new Date().toISOString(),
-    finishedAt: new Date().toISOString(),
-    detail: event.handover
+  return mutate(async () => {
+    const event = await getFaultEventDetail(input?.eventId)
+    if (isTerminalFaultStatus(event.status)) throw new Error('事件已结束，不能再次停止')
+    const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 300) : ''
+    if (event.status === 'verifying' || event.status === 'recovering') {
+      event.verification = { ...event.verification, result: 'stopped', detail: '已停止跟踪，请人工核对远端状态' }
+    }
+    event.status = 'stopped'
+    event.handover = reason || '用户主动停止，转人工处理'
+    event.timeline = event.timeline.map((step) =>
+      step.status === 'running'
+        ? { ...step, status: 'skipped' as const, finishedAt: new Date().toISOString(), detail: '已停止' }
+        : step
+    )
+    event.timeline = upsertFaultTimeline(event.timeline, 'result', {
+      status: 'skipped',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      detail: event.handover
+    })
+    await saveAndEmit(event)
   })
-  await saveAndEmit(event)
 }
 
 /* -------------------------------- 策略 -------------------------------- */
@@ -1032,54 +1060,55 @@ export async function saveFaultPolicy(input: FaultPolicyInput): Promise<FaultPol
     throw new Error('生产连接需输入连接名确认')
   }
 
+  const before = await currentPolicy(connection.id)
   await validatePolicyTargets(connection.id, normalized)
 
-  const existing = await currentPolicy(connection.id)
-  const now = new Date().toISOString()
-  const base = existing
-    ? normalizePolicyCounter(existing)
-    : {
-        id: randomUUID(),
-        usedToday: 0,
-        counterDate: now.slice(0, 10),
-        lastTriggeredAt: null
-      }
+  return mutate(async () => {
+    const existing = await currentPolicy(connection.id)
+    if (before?.id !== existing?.id || before?.updatedAt !== existing?.updatedAt) {
+      throw new Error('策略在校验期间已变化，请刷新后再保存')
+    }
+    const now = new Date(Math.max(Date.now(), (Date.parse(existing?.updatedAt ?? '') || 0) + 1)).toISOString()
+    const base = existing
+      ? normalizePolicyCounter(existing)
+      : {
+          id: randomUUID(),
+          usedToday: 0,
+          counterDate: now.slice(0, 10),
+          lastTriggeredAt: null
+        }
 
-  const stored: StoredFaultPolicy = {
-    id: base.id,
-    connectionId: connection.id,
-    connectionName: connection.name,
-    env: connection.env,
-    enabled: normalized.enabled,
-    targets: normalized.targets,
-    health: normalized.health,
-    autoRecover: normalized.autoRecover,
-    cooldownMin: normalized.cooldownMin,
-    maxPerDay: normalized.maxPerDay,
-    prodAutoConfirmedAt:
-      connection.env === 'prod' && normalized.autoRecover
-        ? (existing?.prodAutoConfirmedAt ?? now)
-        : null,
-    lastTriggeredAt: base.lastTriggeredAt,
-    usedToday: base.usedToday,
-    updatedAt: now,
-    counterDate: base.counterDate
-  }
+    const stored: StoredFaultPolicy = {
+      id: base.id,
+      connectionId: connection.id,
+      connectionName: connection.name,
+      env: connection.env,
+      enabled: normalized.enabled,
+      targets: normalized.targets,
+      health: normalized.health,
+      autoRecover: normalized.autoRecover,
+      cooldownMin: normalized.cooldownMin,
+      maxPerDay: normalized.maxPerDay,
+      prodAutoConfirmedAt:
+        connection.env === 'prod' && normalized.autoRecover
+          ? (existing?.prodAutoConfirmedAt ?? now)
+          : null,
+      lastTriggeredAt: base.lastTriggeredAt,
+      usedToday: base.usedToday,
+      updatedAt: now,
+      counterDate: base.counterDate
+    }
 
-  await saveStoredPolicy(stored)
-  const { counterDate: _counterDate, ...policy } = stored
-  return policy
+    await saveStoredPolicy(stored)
+    const { counterDate: _counterDate, ...policy } = stored
+    return policy
+  })
 }
 
 export async function removeFaultPolicy(policyId: string): Promise<void> {
   const id = typeof policyId === 'string' ? policyId.trim() : ''
   if (!id) throw new Error('策略 ID 不能为空')
-  await removeStoredPolicy(id)
-}
-
-/** 策略计数在服务重启后仍需保留；启动时只做中断恢复。 */
-export async function refreshStoredPolicy(policy: StoredFaultPolicy): Promise<void> {
-  await updateStoredFaultPolicy(policy)
+  await mutate(() => removeStoredPolicy(id))
 }
 
 /** 供观察任务读取单条策略。 */

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Layers,
   Loader2,
+  Send,
   Pause,
   Pencil,
   Play,
@@ -20,6 +21,9 @@ import {
   describeAlertCondition
 } from '@shared/alert-meta'
 import { useAlertsStore } from '../../stores/alerts.store'
+import { FeishuPanel } from './FeishuPanel'
+import { IncidentPanel } from './IncidentPanel'
+import { useUiStore } from '../../stores/ui.store'
 import { AlertRuleDialog } from './AlertRuleDialog'
 import { AlertCorrelationDialog } from './AlertCorrelationDialog'
 
@@ -104,6 +108,22 @@ export function AlertsView() {
   const clearNotice = useAlertsStore((s) => s.clearNotice)
 
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [feishuOpen, setFeishuOpen] = useState(false)
+  const [incidentsOpen, setIncidentsOpen] = useState(() => !!useUiStore.getState().incidentPosition)
+  function togglePanel(name: 'incidents' | 'feishu') {
+    const showIncidents = name === 'incidents' && !incidentsOpen
+    if (destination?.section === 'topology') useUiStore.getState().setView('alerts')
+    if (!showIncidents) useUiStore.setState({ incidentPosition: undefined })
+    setIncidentsOpen(showIncidents)
+    setFeishuOpen(name === 'feishu' && !feishuOpen)
+  }
+  const destination = useUiStore(s => s.destination)
+  useEffect(() => {
+    if (destination?.section === 'topology') {
+      setIncidentsOpen(true)
+      setFeishuOpen(false)
+    }
+  }, [destination])
   const [analysisOpen, setAnalysisOpen] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
@@ -151,7 +171,11 @@ export function AlertsView() {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button type="button" className="btn btn-secondary h-8 px-3 text-[12px]" aria-expanded={incidentsOpen}
+            onClick={() => togglePanel('incidents')}><AlertCircle size={13} />事件中心</button>
+          <button type="button" className="btn btn-secondary h-8 px-3 text-[12px]" aria-expanded={feishuOpen}
+            onClick={() => togglePanel('feishu')}><Send size={13} />飞书通知</button>
           <button
             type="button"
             onClick={() => setAnalysisOpen(true)}
@@ -180,6 +204,8 @@ export function AlertsView() {
           </button>
         </div>
       </header>
+      {feishuOpen && <FeishuPanel />}
+      {incidentsOpen && <IncidentPanel />}
 
       {error && (
         <div className="mt-4 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">

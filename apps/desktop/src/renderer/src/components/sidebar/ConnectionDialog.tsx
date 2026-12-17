@@ -110,6 +110,7 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
     if (editing) {
       const initial: ConnectionInput = {
         id: editing.id,
+        expectedUpdatedAt: editing.updatedAt,
         name: editing.name,
         type: editing.type,
         host: editing.host,

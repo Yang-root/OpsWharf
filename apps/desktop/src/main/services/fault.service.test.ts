@@ -4,6 +4,9 @@ import type {
   FaultEventDetail,
   SshMetrics
 } from '../../shared/api'
+import { updateStoredFaultPolicy, saveFaultEvent } from '../models/fault.repository'
+import { listDockerContainers } from '../connectors/docker.connector'
+import { executeDockerAction, prepareDockerAction } from './docker.service'
 import type { StoredConnection } from '../models/connection.repository'
 import type { StoredFaultPolicy } from './fault.model'
 
@@ -424,6 +427,7 @@ describe('fault.service 恢复与验证', () => {
     const detail = await getFaultEventDetail(event.id)
     expect(detail.status).toBe('failed')
     expect(detail.handover).toContain('恢复执行失败')
+    expect(state.policies.get('policy-1')?.usedToday).toBe(1)
   })
 
   it('停止事件后不可再次恢复', async () => {
@@ -529,5 +533,138 @@ describe('fault.service 策略', () => {
     expect(saved.usedToday).toBe(2)
     expect('counterDate' in saved).toBe(false)
     expect(saved.health.intervalSec).toBe(60)
+  })
+})
+
+describe('064 预授权边界与恢复结算', () => {
+  async function waiting(source: FaultEventDetail['source'] = 'monitor') {
+    state.policies.set('policy-1', policy({ autoRecover: true }))
+    const created = await createFaultEvent({
+      connectionId: state.connection.id, source, containerId: 'abc123def456'
+    })
+    return diagnoseFaultEvent({ eventId: created.id })
+  }
+
+  async function preview(eventId: string) {
+    const { previewId } = await prepareFaultRecovery({ eventId })
+    return { previewId, eventId, requireConfirm: true }
+  }
+
+  it.each(['manual', 'deploy'] as const)('%s 事件不可走预授权，也不能跳过逐次确认', async source => {
+    const event = await waiting(source)
+    expect((await autoRecoverFaultEvent(event.id)).started).toBe(false)
+    await expect(executeFaultRecovery({ ...await preview(event.id), requireConfirm: false })).rejects.toThrow('确认')
+    expect(state.executeCalls).toHaveLength(0)
+    expect(state.policies.get('policy-1')?.usedToday).toBe(0)
+  })
+
+  it('巡检按预授权提交，动作失败不报成功且保留额度使用记录', async () => {
+    const event = await waiting('inspection')
+    state.dockerExecuteFails = true
+    expect((await autoRecoverFaultEvent(event.id)).started).toBe(false)
+    expect(state.executeCalls).toHaveLength(1)
+    expect(state.policies.get('policy-1')).toMatchObject({ usedToday: 1, lastTriggeredAt: expect.any(String) })
+    expect(state.events.get(event.id)).toMatchObject({ status: 'failed', autoRecovered: true })
+    expect(state.events.get(event.id)?.handover).toContain('人工')
+  })
+
+  it('风险容器及缺证据不进入自动预览', async () => {
+    state.inspect.mounts = ['data']
+    const event = await waiting()
+    expect((await autoRecoverFaultEvent(event.id)).message).toContain('有状态')
+    const stored = state.events.get(event.id)!
+    stored.findings = []
+    stored.evidence = []
+    expect((await autoRecoverFaultEvent(event.id)).message).toContain('证据')
+    expect(state.prepareCalls).toHaveLength(0)
+    expect(state.executeCalls).toHaveLength(0)
+  })
+
+  it('创建预览期间撤销授权，提交前复查阻断', async () => {
+    const event = await waiting()
+    const original = vi.mocked(prepareDockerAction).getMockImplementation()!
+    vi.mocked(prepareDockerAction).mockImplementationOnce(async input => {
+      state.policies.get('policy-1')!.autoRecover = false
+      return original(input)
+    })
+    expect((await autoRecoverFaultEvent(event.id)).started).toBe(false)
+    expect(state.executeCalls).toHaveLength(0)
+    expect(state.events.get(event.id)?.handover).toContain('策略')
+  })
+
+  it('策略换版使旧的人工预览失效', async () => {
+    const event = await waiting()
+    const input = await preview(event.id)
+    state.policies.set('policy-1', policy({ id: 'replacement' }))
+    await expect(executeFaultRecovery(input)).rejects.toThrow('策略已变化')
+    expect(state.executeCalls).toHaveLength(0)
+  })
+
+  it('两个事件共享策略，重复提交和竞争提交仅扣一次并进入冷却', async () => {
+    const first = await waiting()
+    const other = { ...structuredClone(first), id: 'another-event' }
+    state.events.set(other.id, other)
+    const a = await preview(first.id)
+    const b = await preview(other.id)
+    state.dockerExecuteFails = true
+    const results = await Promise.allSettled([executeFaultRecovery(a), executeFaultRecovery(a), executeFaultRecovery(b)])
+    expect(results.filter(r => r.status === 'rejected')).toHaveLength(2)
+    expect(state.executeCalls).toHaveLength(1)
+    expect(state.policies.get('policy-1')?.usedToday).toBe(1)
+    await expect(preview(other.id)).rejects.toThrow('冷却')
+  })
+
+  it('保存执行状态失败不能提交或扣次', async () => {
+    const input = await preview((await waiting()).id)
+    vi.mocked(saveFaultEvent).mockRejectedValueOnce(new Error('busy'))
+    await expect(executeFaultRecovery(input)).rejects.toThrow('busy')
+    expect(state.executeCalls).toHaveLength(0)
+    expect(state.policies.get('policy-1')?.usedToday).toBe(0)
+  })
+
+  it('额度损坏时拒绝提交，不能依赖 NaN 比较', async () => {
+    const event = await waiting()
+    state.policies.get('policy-1')!.usedToday = Number.NaN
+    await expect(preview(event.id)).rejects.toThrow('额度记录异常')
+    expect(state.executeCalls).toHaveLength(0)
+  })
+
+  it('额度落盘失败不能执行远端动作', async () => {
+    const input = await preview((await waiting()).id)
+    vi.mocked(updateStoredFaultPolicy).mockRejectedValueOnce(new Error('busy'))
+    await expect(executeFaultRecovery(input)).rejects.toThrow('未提交')
+    expect(state.executeCalls).toHaveLength(0)
+    expect(state.events.get(input.eventId)?.handover).toContain('未提交')
+  })
+
+  it('动作返回前停止，不会覆盖人工接管', async () => {
+    const input = await preview((await waiting()).id)
+    vi.mocked(executeDockerAction).mockImplementationOnce(async () => {
+      await stopFaultEvent({ eventId: input.eventId, reason: '人工核对' })
+      return { ok: true, message: '已提交' }
+    })
+    expect((await executeFaultRecovery(input)).ok).toBe(false)
+    expect(state.events.get(input.eventId)).toMatchObject({ status: 'stopped', handover: '人工核对' })
+  })
+
+  it.each(['stop', 'timeout', 'denied'] as const)('验证期间 %s，迟到结果不记恢复', async mode => {
+    const input = await preview((await waiting()).id)
+    vi.useFakeTimers()
+    try {
+      vi.mocked(listDockerContainers).mockImplementationOnce(async () => {
+        if (mode === 'denied') throw new Error('secret-probe')
+        if (mode === 'stop') await stopFaultEvent({ eventId: input.eventId, reason: '人工接管' })
+        await new Promise(resolve => setTimeout(resolve, 1200))
+        return state.containers
+      })
+      await executeFaultRecovery(input)
+      await vi.advanceTimersByTimeAsync(1500)
+      const event = state.events.get(input.eventId)!
+      expect(event.status).toBe(mode === 'stop' ? 'stopped' : 'failed')
+      expect(event.verification.result).toBe(mode === 'stop' ? 'stopped' : 'uncertain')
+      expect(event.handover).toContain('人工')
+      expect(JSON.stringify(event.verification)).not.toContain('secret-probe')
+      if (mode === 'timeout') expect(event.verification.detail).toContain('超出观察窗口')
+    } finally { vi.useRealTimers() }
   })
 })

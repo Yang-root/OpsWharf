@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>OpsWharf</title>
+  <path fill="#354457" stroke="#647487" stroke-width="1.4" d="M42 2H86Q110 2 118 10Q126 18 126 42V86Q126 110 118 118Q110 126 86 126H42Q18 126 10 118Q2 110 2 86V42Q2 18 10 10Q18 2 42 2Z"/>
+  <path d="M32 32L55 52L32 72M69 72H94" fill="none" stroke="#F4F6F8" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M86 21C89 33 91 35 103 38Q106 39 103 40C91 43 89 45 86 57Q85 60 84 57C81 45 79 43 67 40Q64 39 67 38C79 35 81 33 84 21Q85 18 86 21Z" fill="#F4F6F8"/>
+  <path d="M24 92C38 103 50 86 64 92S90 103 104 92" fill="none" stroke="#F4F6F8" stroke-width="9" stroke-linecap="round"/>
+</svg>

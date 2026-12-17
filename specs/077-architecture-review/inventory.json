@@ -1,0 +1,1084 @@
+{
+  "summary": {
+    "files": 331,
+    "count": {
+      "main/ai": 31,
+      "main/connectors": 18,
+      "main/controllers": 31,
+      "main": 2,
+      "main/models": 26,
+      "main/services": 97,
+      "preload": 4,
+      "renderer": 114,
+      "shared": 8
+    },
+    "largest": [
+      [
+        3669,
+        "shared/api.ts"
+      ],
+      [
+        3552,
+        "main/ai/mcp/tools.ts"
+      ],
+      [
+        2921,
+        "renderer/src/components/releases/ReleaseCenterView.tsx"
+      ],
+      [
+        1511,
+        "renderer/src/components/workspace/DockerWorkspace.tsx"
+      ],
+      [
+        1259,
+        "renderer/src/stores/workspace.store.ts"
+      ],
+      [
+        1256,
+        "renderer/src/components/fault/FaultView.tsx"
+      ],
+      [
+        1232,
+        "main/services/postmortem.model.ts"
+      ],
+      [
+        1186,
+        "main/services/release.service.ts"
+      ],
+      [
+        1117,
+        "main/services/fault.service.ts"
+      ],
+      [
+        1097,
+        "main/services/knowledge.model.ts"
+      ],
+      [
+        1093,
+        "main/services/handover.model.ts"
+      ],
+      [
+        1049,
+        "main/ai/engine.ts"
+      ]
+    ],
+    "handles": 226,
+    "invokes": 226,
+    "unmatched": [],
+    "toolCount": 59,
+    "reverse": [
+      {
+        "from": "main/connectors/redis.connector.ts",
+        "line": 10,
+        "to": "main/services/redis-guard.ts"
+      },
+      {
+        "from": "main/connectors/redis.connector.ts",
+        "line": 11,
+        "to": "main/services/redis-write-guard.ts"
+      },
+      {
+        "from": "main/models/dashboard.repository.ts",
+        "line": 4,
+        "to": "main/services/dashboard.model.ts"
+      },
+      {
+        "from": "main/models/fault.repository.ts",
+        "line": 11,
+        "to": "main/services/fault.model.ts"
+      },
+      {
+        "from": "main/models/knowledge.repository.ts",
+        "line": 4,
+        "to": "main/services/knowledge.model.ts"
+      },
+      {
+        "from": "main/models/postmortem.repository.ts",
+        "line": 5,
+        "to": "main/services/postmortem.model.ts"
+      },
+      {
+        "from": "main/models/release.repository.ts",
+        "line": 12,
+        "to": "main/services/release.model.ts"
+      }
+    ],
+    "viewToMain": [],
+    "cycles": [
+      [
+        "main/ai/mcp/tools.ts",
+        "main/ai/engine.ts",
+        "main/services/scheduled-analysis.ts",
+        "main/services/scheduler.service.ts",
+        "main/ai/collaboration.ts"
+      ]
+    ]
+  },
+  "tools": {
+    "ops_list_connections": 1054,
+    "ops_mysql_query": 1076,
+    "ops_postgres_query": 1091,
+    "ops_sqlite_query": 1106,
+    "ops_mongodb_find": 1121,
+    "ops_mongodb_aggregate": 1141,
+    "ops_explain_query": 1163,
+    "ops_compare_sql_plans": 1184,
+    "ops_render_chart": 1231,
+    "ops_redis_overview": 1365,
+    "ops_redis_scan": 1387,
+    "ops_redis_inspect": 1431,
+    "ops_redis_command": 1453,
+    "ops_ssh_metrics": 1481,
+    "ops_run_diagnosis": 1498,
+    "ops_mysql_write": 1556,
+    "ops_postgres_write": 1587,
+    "ops_redis_write": 1621,
+    "ops_ssh_list_dir": 1657,
+    "ops_sftp_write": 1678,
+    "ops_workflow_start": 1716,
+    "ops_workflow_list": 1738,
+    "ops_runbook_list": 1752,
+    "ops_runbook_detail": 1761,
+    "ops_runbook_run": 1779,
+    "ops_release_list": 1835,
+    "ops_release_detail": 1861,
+    "ops_release_observation": 1896,
+    "ops_release_deploy": 1923,
+    "ops_release_rollback": 1977,
+    "ops_release_promote": 2024,
+    "ops_release_tickets": 2076,
+    "ops_release_batch": 2108,
+    "ops_release_batch_detail": 2211,
+    "ops_docker_ps": 2230,
+    "ops_docker_logs": 2247,
+    "ops_docker_action": 2278,
+    "ops_service_status": 2336,
+    "ops_service_logs": 2363,
+    "ops_service_action": 2388,
+    "ops_docker_deploy": 2457,
+    "ops_ssh_run_script": 2605,
+    "ops_task_history": 2766,
+    "ops_handover_report": 2807,
+    "ops_incident_analysis": 2836,
+    "ops_incident_impact": 2845,
+    "ops_incident_topology": 2857,
+    "ops_incident_investigate": 2869,
+    "ops_incident_diagnose": 2893,
+    "ops_incident_brief": 2905,
+    "ops_alert_correlation": 2923,
+    "ops_knowledge_search": 2963,
+    "ops_storage_scan": 3032,
+    "ops_storage_cleanup": 3115,
+    "ops_fault_list": 3275,
+    "ops_fault_detail": 3324,
+    "ops_fault_recover": 3378,
+    "ops_postmortem_draft": 3438,
+    "ops_collaborate": 3479
+  },
+  "channels": {
+    "ai:status": {
+      "handle": "main/controllers/ai.controller.ts:19",
+      "invoke": "preload/index.ts:456"
+    },
+    "ai:setApiKey": {
+      "handle": "main/controllers/ai.controller.ts:20",
+      "invoke": "preload/index.ts:457"
+    },
+    "ai:models": {
+      "handle": "main/controllers/ai.controller.ts:21",
+      "invoke": "preload/index.ts:458"
+    },
+    "ai:models:saveProvider": {
+      "handle": "main/controllers/ai.controller.ts:22",
+      "invoke": "preload/index.ts:459"
+    },
+    "ai:models:removeProvider": {
+      "handle": "main/controllers/ai.controller.ts:25",
+      "invoke": "preload/index.ts:460"
+    },
+    "ai:models:setKey": {
+      "handle": "main/controllers/ai.controller.ts:28",
+      "invoke": "preload/index.ts:461"
+    },
+    "ai:models:setActive": {
+      "handle": "main/controllers/ai.controller.ts:31",
+      "invoke": "preload/index.ts:462"
+    },
+    "ai:start": {
+      "handle": "main/controllers/ai.controller.ts:34",
+      "invoke": "preload/index.ts:463"
+    },
+    "ai:copilot": {
+      "handle": "main/controllers/ai.controller.ts:35",
+      "invoke": "preload/index.ts:464"
+    },
+    "ai:prompt": {
+      "handle": "main/controllers/ai.controller.ts:36",
+      "invoke": "preload/index.ts:465"
+    },
+    "ai:approval": {
+      "handle": "main/controllers/ai.controller.ts:37",
+      "invoke": "preload/index.ts:466"
+    },
+    "ai:cancel": {
+      "handle": "main/controllers/ai.controller.ts:38",
+      "invoke": "preload/index.ts:467"
+    },
+    "ai:exportAudit": {
+      "handle": "main/controllers/ai.controller.ts:39",
+      "invoke": "preload/index.ts:468"
+    },
+    "ai:audit": {
+      "handle": "main/controllers/ai.controller.ts:40",
+      "invoke": "preload/index.ts:469"
+    },
+    "ai:usage": {
+      "handle": "main/controllers/ai.controller.ts:41",
+      "invoke": "preload/index.ts:470"
+    },
+    "ai:memory": {
+      "handle": "main/controllers/ai.controller.ts:42",
+      "invoke": "preload/index.ts:471"
+    },
+    "ai:clearMemory": {
+      "handle": "main/controllers/ai.controller.ts:43",
+      "invoke": "preload/index.ts:472"
+    },
+    "ai:policy": {
+      "handle": "main/controllers/ai.controller.ts:44",
+      "invoke": "preload/index.ts:473"
+    },
+    "ai:setPolicy": {
+      "handle": "main/controllers/ai.controller.ts:45",
+      "invoke": "preload/index.ts:474"
+    },
+    "feishu:state": {
+      "handle": "main/controllers/alert.controller.ts:24",
+      "invoke": "preload/index.ts:253"
+    },
+    "feishu:save": {
+      "handle": "main/controllers/alert.controller.ts:25",
+      "invoke": "preload/index.ts:254"
+    },
+    "feishu:test": {
+      "handle": "main/controllers/alert.controller.ts:26",
+      "invoke": "preload/index.ts:255"
+    },
+    "feishu:clear": {
+      "handle": "main/controllers/alert.controller.ts:27",
+      "invoke": "preload/index.ts:256"
+    },
+    "alerts:listRules": {
+      "handle": "main/controllers/alert.controller.ts:28",
+      "invoke": "preload/index.ts:259"
+    },
+    "alerts:saveRule": {
+      "handle": "main/controllers/alert.controller.ts:29",
+      "invoke": "preload/index.ts:260"
+    },
+    "alerts:removeRule": {
+      "handle": "main/controllers/alert.controller.ts:30",
+      "invoke": "preload/index.ts:261"
+    },
+    "alerts:setRuleEnabled": {
+      "handle": "main/controllers/alert.controller.ts:31",
+      "invoke": "preload/index.ts:262"
+    },
+    "alerts:notifications": {
+      "handle": "main/controllers/alert.controller.ts:34",
+      "invoke": "preload/index.ts:263"
+    },
+    "alerts:correlate": {
+      "handle": "main/controllers/alert.controller.ts:37",
+      "invoke": "preload/index.ts:264"
+    },
+    "alerts:markRead": {
+      "handle": "main/controllers/alert.controller.ts:40",
+      "invoke": "preload/index.ts:265"
+    },
+    "alerts:markAllRead": {
+      "handle": "main/controllers/alert.controller.ts:41",
+      "invoke": "preload/index.ts:266"
+    },
+    "alerts:clearNotifications": {
+      "handle": "main/controllers/alert.controller.ts:42",
+      "invoke": "preload/index.ts:267"
+    },
+    "app:getInfo": {
+      "handle": "main/controllers/app.controller.ts:6",
+      "invoke": "preload/index.ts:155"
+    },
+    "attachments:pick": {
+      "handle": "main/controllers/attachment.controller.ts:12",
+      "invoke": "preload/index.ts:148"
+    },
+    "attachments:add": {
+      "handle": "main/controllers/attachment.controller.ts:13",
+      "invoke": "preload/index.ts:149"
+    },
+    "attachments:remove": {
+      "handle": "main/controllers/attachment.controller.ts:18",
+      "invoke": "preload/index.ts:150"
+    },
+    "attachments:open": {
+      "handle": "main/controllers/attachment.controller.ts:22",
+      "invoke": "preload/index.ts:151"
+    },
+    "attachments:readImage": {
+      "handle": "main/controllers/attachment.controller.ts:26",
+      "invoke": "preload/index.ts:152"
+    },
+    "connections:list": {
+      "handle": "main/controllers/connection.controller.ts:14",
+      "invoke": "preload/index.ts:158"
+    },
+    "connections:save": {
+      "handle": "main/controllers/connection.controller.ts:15",
+      "invoke": "preload/index.ts:159"
+    },
+    "connections:remove": {
+      "handle": "main/controllers/connection.controller.ts:16",
+      "invoke": "preload/index.ts:160"
+    },
+    "connections:test": {
+      "handle": "main/controllers/connection.controller.ts:17",
+      "invoke": "preload/index.ts:161"
+    },
+    "connections:pickSqliteFile": {
+      "handle": "main/controllers/connection.controller.ts:18",
+      "invoke": "preload/index.ts:162"
+    },
+    "connections:exportConfig": {
+      "handle": "main/controllers/connection.controller.ts:19",
+      "invoke": "preload/index.ts:163"
+    },
+    "connections:importConfig": {
+      "handle": "main/controllers/connection.controller.ts:20",
+      "invoke": "preload/index.ts:164"
+    },
+    "dashboard:list": {
+      "handle": "main/controllers/dashboard.controller.ts:12",
+      "invoke": "preload/index.ts:228"
+    },
+    "dashboard:saveWidget": {
+      "handle": "main/controllers/dashboard.controller.ts:13",
+      "invoke": "preload/index.ts:229"
+    },
+    "dashboard:removeWidget": {
+      "handle": "main/controllers/dashboard.controller.ts:16",
+      "invoke": "preload/index.ts:230"
+    },
+    "dashboard:reorderWidgets": {
+      "handle": "main/controllers/dashboard.controller.ts:17",
+      "invoke": "preload/index.ts:231"
+    },
+    "dashboard:setRefreshInterval": {
+      "handle": "main/controllers/dashboard.controller.ts:18",
+      "invoke": "preload/index.ts:232"
+    },
+    "diagnosis:playbooks": {
+      "handle": "main/controllers/diagnosis.controller.ts:6",
+      "invoke": "preload/index.ts:277"
+    },
+    "diagnosis:run": {
+      "handle": "main/controllers/diagnosis.controller.ts:7",
+      "invoke": "preload/index.ts:278"
+    },
+    "docker:overview": {
+      "handle": "main/controllers/docker.controller.ts:43",
+      "invoke": "preload/index.ts:337"
+    },
+    "docker:logs": {
+      "handle": "main/controllers/docker.controller.ts:46",
+      "invoke": "preload/index.ts:338"
+    },
+    "docker:prepareAction": {
+      "handle": "main/controllers/docker.controller.ts:47",
+      "invoke": "preload/index.ts:339"
+    },
+    "docker:executeAction": {
+      "handle": "main/controllers/docker.controller.ts:50",
+      "invoke": "preload/index.ts:340"
+    },
+    "deploy:prepare": {
+      "handle": "main/controllers/docker.controller.ts:54",
+      "invoke": "preload/index.ts:405"
+    },
+    "deploy:execute": {
+      "handle": "main/controllers/docker.controller.ts:55",
+      "invoke": "preload/index.ts:406"
+    },
+    "deploy:cancel": {
+      "handle": "main/controllers/docker.controller.ts:56",
+      "invoke": "preload/index.ts:407"
+    },
+    "deploy:list": {
+      "handle": "main/controllers/docker.controller.ts:57",
+      "invoke": "preload/index.ts:408"
+    },
+    "deploy:detail": {
+      "handle": "main/controllers/docker.controller.ts:60",
+      "invoke": "preload/index.ts:409"
+    },
+    "deploy:composeVersion": {
+      "handle": "main/controllers/docker.controller.ts:63",
+      "invoke": "preload/index.ts:411"
+    },
+    "fault:listEvents": {
+      "handle": "main/controllers/fault.controller.ts:45",
+      "invoke": "preload/index.ts:421"
+    },
+    "fault:detail": {
+      "handle": "main/controllers/fault.controller.ts:48",
+      "invoke": "preload/index.ts:422"
+    },
+    "fault:create": {
+      "handle": "main/controllers/fault.controller.ts:51",
+      "invoke": "preload/index.ts:423"
+    },
+    "fault:diagnose": {
+      "handle": "main/controllers/fault.controller.ts:52",
+      "invoke": "preload/index.ts:424"
+    },
+    "fault:prepareRecover": {
+      "handle": "main/controllers/fault.controller.ts:55",
+      "invoke": "preload/index.ts:425"
+    },
+    "fault:executeRecover": {
+      "handle": "main/controllers/fault.controller.ts:58",
+      "invoke": "preload/index.ts:426"
+    },
+    "fault:stop": {
+      "handle": "main/controllers/fault.controller.ts:61",
+      "invoke": "preload/index.ts:427"
+    },
+    "fault:listPolicies": {
+      "handle": "main/controllers/fault.controller.ts:64",
+      "invoke": "preload/index.ts:428"
+    },
+    "fault:savePolicy": {
+      "handle": "main/controllers/fault.controller.ts:65",
+      "invoke": "preload/index.ts:429"
+    },
+    "fault:removePolicy": {
+      "handle": "main/controllers/fault.controller.ts:66",
+      "invoke": "preload/index.ts:430"
+    },
+    "handover:generate": {
+      "handle": "main/controllers/handover.controller.ts:6",
+      "invoke": "preload/index.ts:201"
+    },
+    "handover:exportReport": {
+      "handle": "main/controllers/handover.controller.ts:9",
+      "invoke": "preload/index.ts:202"
+    },
+    "incidents:impact": {
+      "handle": "main/controllers/incident.controller.ts:22",
+      "invoke": "preload/index.ts:235"
+    },
+    "incidents:health": {
+      "handle": "main/controllers/incident.controller.ts:23",
+      "invoke": "preload/index.ts:236"
+    },
+    "incidents:topology": {
+      "handle": "main/controllers/incident.controller.ts:24",
+      "invoke": "preload/index.ts:237"
+    },
+    "incidents:saveTopology": {
+      "handle": "main/controllers/incident.controller.ts:25",
+      "invoke": "preload/index.ts:238"
+    },
+    "incidents:investigate": {
+      "handle": "main/controllers/incident.controller.ts:26",
+      "invoke": "preload/index.ts:244"
+    },
+    "incidents:policies": {
+      "handle": "main/controllers/incident.controller.ts:27",
+      "invoke": "preload/index.ts:241"
+    },
+    "incidents:policy": {
+      "handle": "main/controllers/incident.controller.ts:28",
+      "invoke": "preload/index.ts:242"
+    },
+    "incidents:case": {
+      "handle": "main/controllers/incident.controller.ts:29",
+      "invoke": "preload/index.ts:239"
+    },
+    "incidents:analyze": {
+      "handle": "main/controllers/incident.controller.ts:30",
+      "invoke": "preload/index.ts:240"
+    },
+    "incidents:diagnose": {
+      "handle": "main/controllers/incident.controller.ts:31",
+      "invoke": "preload/index.ts:243"
+    },
+    "incidents:state": {
+      "handle": "main/controllers/incident.controller.ts:32",
+      "invoke": "preload/index.ts:245"
+    },
+    "incidents:configure": {
+      "handle": "main/controllers/incident.controller.ts:33",
+      "invoke": "preload/index.ts:246"
+    },
+    "incidents:sync": {
+      "handle": "main/controllers/incident.controller.ts:34",
+      "invoke": "preload/index.ts:247"
+    },
+    "incidents:list": {
+      "handle": "main/controllers/incident.controller.ts:35",
+      "invoke": "preload/index.ts:248"
+    },
+    "incidents:detail": {
+      "handle": "main/controllers/incident.controller.ts:36",
+      "invoke": "preload/index.ts:249"
+    },
+    "incidents:update": {
+      "handle": "main/controllers/incident.controller.ts:37",
+      "invoke": "preload/index.ts:250"
+    },
+    "infra:profiles": {
+      "handle": "main/controllers/infra.controller.ts:32",
+      "invoke": "preload/infra.ts:5"
+    },
+    "infra:jobs": {
+      "handle": "main/controllers/infra.controller.ts:33",
+      "invoke": "preload/infra.ts:8"
+    },
+    "infra:read": {
+      "handle": "main/controllers/infra.controller.ts:34",
+      "invoke": "preload/infra.ts:6"
+    },
+    "infra:act": {
+      "handle": "main/controllers/infra.controller.ts:35",
+      "invoke": "preload/infra.ts:7"
+    },
+    "insights:state": {
+      "handle": "main/controllers/insights.controller.ts:17",
+      "invoke": "preload/insights.ts:12"
+    },
+    "insights:draft": {
+      "handle": "main/controllers/insights.controller.ts:18",
+      "invoke": "preload/insights.ts:13"
+    },
+    "insights:review": {
+      "handle": "main/controllers/insights.controller.ts:19",
+      "invoke": "preload/insights.ts:14"
+    },
+    "insights:run": {
+      "handle": "main/controllers/insights.controller.ts:20",
+      "invoke": "preload/insights.ts:15"
+    },
+    "insights:logs": {
+      "handle": "main/controllers/insights.controller.ts:21",
+      "invoke": "preload/insights.ts:16"
+    },
+    "insights:link": {
+      "handle": "main/controllers/insights.controller.ts:22",
+      "invoke": "preload/insights.ts:17"
+    },
+    "insights:unlink": {
+      "handle": "main/controllers/insights.controller.ts:23",
+      "invoke": "preload/insights.ts:18"
+    },
+    "inspection:templates": {
+      "handle": "main/controllers/inspection.controller.ts:10",
+      "invoke": "preload/index.ts:196"
+    },
+    "inspection:run": {
+      "handle": "main/controllers/inspection.controller.ts:11",
+      "invoke": "preload/index.ts:197"
+    },
+    "inspection:exportReport": {
+      "handle": "main/controllers/inspection.controller.ts:12",
+      "invoke": "preload/index.ts:198"
+    },
+    "knowledge:library": {
+      "handle": "main/controllers/knowledge.controller.ts:26",
+      "invoke": "preload/index.ts:448"
+    },
+    "knowledge:detail": {
+      "handle": "main/controllers/knowledge.controller.ts:29",
+      "invoke": "preload/index.ts:449"
+    },
+    "knowledge:search": {
+      "handle": "main/controllers/knowledge.controller.ts:33",
+      "invoke": "preload/index.ts:450"
+    },
+    "knowledge:pickImport": {
+      "handle": "main/controllers/knowledge.controller.ts:34",
+      "invoke": "preload/index.ts:451"
+    },
+    "knowledge:update": {
+      "handle": "main/controllers/knowledge.controller.ts:63",
+      "invoke": "preload/index.ts:452"
+    },
+    "knowledge:remove": {
+      "handle": "main/controllers/knowledge.controller.ts:66",
+      "invoke": "preload/index.ts:453"
+    },
+    "maintenance:state": {
+      "handle": "main/controllers/maintenance.controller.ts:22",
+      "invoke": "preload/maintenance.ts:7"
+    },
+    "maintenance:run": {
+      "handle": "main/controllers/maintenance.controller.ts:23",
+      "invoke": "preload/maintenance.ts:8"
+    },
+    "maintenance:lease": {
+      "handle": "main/controllers/maintenance.controller.ts:24",
+      "invoke": "preload/maintenance.ts:9"
+    },
+    "maintenance:export": {
+      "handle": "main/controllers/maintenance.controller.ts:25",
+      "invoke": "preload/maintenance.ts:10"
+    },
+    "mongodb:databases": {
+      "handle": "main/controllers/mongodb.controller.ts:24",
+      "invoke": "preload/index.ts:182"
+    },
+    "mongodb:collections": {
+      "handle": "main/controllers/mongodb.controller.ts:25",
+      "invoke": "preload/index.ts:183"
+    },
+    "mongodb:indexes": {
+      "handle": "main/controllers/mongodb.controller.ts:28",
+      "invoke": "preload/index.ts:184"
+    },
+    "mongodb:find": {
+      "handle": "main/controllers/mongodb.controller.ts:29",
+      "invoke": "preload/index.ts:185"
+    },
+    "mongodb:aggregate": {
+      "handle": "main/controllers/mongodb.controller.ts:30",
+      "invoke": "preload/index.ts:186"
+    },
+    "mongodb:count": {
+      "handle": "main/controllers/mongodb.controller.ts:33",
+      "invoke": "preload/index.ts:187"
+    },
+    "mongodb:distinct": {
+      "handle": "main/controllers/mongodb.controller.ts:34",
+      "invoke": "preload/index.ts:188"
+    },
+    "mongodb:exportJson": {
+      "handle": "main/controllers/mongodb.controller.ts:37",
+      "invoke": "preload/index.ts:189"
+    },
+    "postmortem:create": {
+      "handle": "main/controllers/postmortem.controller.ts:17",
+      "invoke": "preload/index.ts:440"
+    },
+    "postmortem:list": {
+      "handle": "main/controllers/postmortem.controller.ts:20",
+      "invoke": "preload/index.ts:441"
+    },
+    "postmortem:detail": {
+      "handle": "main/controllers/postmortem.controller.ts:23",
+      "invoke": "preload/index.ts:442"
+    },
+    "postmortem:review": {
+      "handle": "main/controllers/postmortem.controller.ts:24",
+      "invoke": "preload/index.ts:443"
+    },
+    "postmortem:knowledge": {
+      "handle": "main/controllers/postmortem.controller.ts:27",
+      "invoke": "preload/index.ts:445"
+    },
+    "query:run": {
+      "handle": "main/controllers/query.controller.ts:24",
+      "invoke": "preload/index.ts:167"
+    },
+    "query:page": {
+      "handle": "main/controllers/query.controller.ts:25",
+      "invoke": "preload/index.ts:168"
+    },
+    "query:impact": {
+      "handle": "main/controllers/query.controller.ts:26",
+      "invoke": "preload/index.ts:169"
+    },
+    "query:write": {
+      "handle": "main/controllers/query.controller.ts:27",
+      "invoke": "preload/index.ts:170"
+    },
+    "query:batch": {
+      "handle": "main/controllers/query.controller.ts:28",
+      "invoke": "preload/index.ts:171"
+    },
+    "query:exportCsv": {
+      "handle": "main/controllers/query.controller.ts:29",
+      "invoke": "preload/index.ts:172"
+    },
+    "query:exportResult": {
+      "handle": "main/controllers/query.controller.ts:30",
+      "invoke": "preload/index.ts:173"
+    },
+    "query:exportAll": {
+      "handle": "main/controllers/query.controller.ts:31",
+      "invoke": "preload/index.ts:174"
+    },
+    "redis:overview": {
+      "handle": "main/controllers/redis.controller.ts:13",
+      "invoke": "preload/index.ts:281"
+    },
+    "redis:scan": {
+      "handle": "main/controllers/redis.controller.ts:14",
+      "invoke": "preload/index.ts:282"
+    },
+    "redis:inspect": {
+      "handle": "main/controllers/redis.controller.ts:15",
+      "invoke": "preload/index.ts:283"
+    },
+    "redis:command": {
+      "handle": "main/controllers/redis.controller.ts:16",
+      "invoke": "preload/index.ts:284"
+    },
+    "redis:analyze": {
+      "handle": "main/controllers/redis.controller.ts:17",
+      "invoke": "preload/index.ts:285"
+    },
+    "redis:write": {
+      "handle": "main/controllers/redis.controller.ts:18",
+      "invoke": "preload/index.ts:286"
+    },
+    "releases:applications": {
+      "handle": "main/controllers/release.controller.ts:54",
+      "invoke": "preload/index.ts:365"
+    },
+    "releases:saveApplication": {
+      "handle": "main/controllers/release.controller.ts:55",
+      "invoke": "preload/index.ts:367"
+    },
+    "releases:removeApplication": {
+      "handle": "main/controllers/release.controller.ts:58",
+      "invoke": "preload/index.ts:368"
+    },
+    "releases:prepare": {
+      "handle": "main/controllers/release.controller.ts:61",
+      "invoke": "preload/index.ts:369"
+    },
+    "releases:execute": {
+      "handle": "main/controllers/release.controller.ts:62",
+      "invoke": "preload/index.ts:370"
+    },
+    "releases:prepareRollback": {
+      "handle": "main/controllers/release.controller.ts:63",
+      "invoke": "preload/index.ts:372"
+    },
+    "releases:executeRollback": {
+      "handle": "main/controllers/release.controller.ts:66",
+      "invoke": "preload/index.ts:374"
+    },
+    "releases:list": {
+      "handle": "main/controllers/release.controller.ts:69",
+      "invoke": "preload/index.ts:376"
+    },
+    "releases:detail": {
+      "handle": "main/controllers/release.controller.ts:72",
+      "invoke": "preload/index.ts:377"
+    },
+    "releases:promotionTargets": {
+      "handle": "main/controllers/release.controller.ts:75",
+      "invoke": "preload/index.ts:379"
+    },
+    "releases:preparePromotion": {
+      "handle": "main/controllers/release.controller.ts:78",
+      "invoke": "preload/index.ts:381"
+    },
+    "releases:prepareBatch": {
+      "handle": "main/controllers/release.controller.ts:81",
+      "invoke": "preload/index.ts:382"
+    },
+    "releases:executeBatch": {
+      "handle": "main/controllers/release.controller.ts:84",
+      "invoke": "preload/index.ts:384"
+    },
+    "releases:batchList": {
+      "handle": "main/controllers/release.controller.ts:87",
+      "invoke": "preload/index.ts:385"
+    },
+    "releases:batchDetail": {
+      "handle": "main/controllers/release.controller.ts:88",
+      "invoke": "preload/index.ts:386"
+    },
+    "releases:tickets": {
+      "handle": "main/controllers/release.controller.ts:92",
+      "invoke": "preload/index.ts:387"
+    },
+    "releases:createTicket": {
+      "handle": "main/controllers/release.controller.ts:95",
+      "invoke": "preload/index.ts:388"
+    },
+    "releases:approveTicket": {
+      "handle": "main/controllers/release.controller.ts:98",
+      "invoke": "preload/index.ts:390"
+    },
+    "releases:rejectTicket": {
+      "handle": "main/controllers/release.controller.ts:101",
+      "invoke": "preload/index.ts:392"
+    },
+    "releases:cancelTicket": {
+      "handle": "main/controllers/release.controller.ts:104",
+      "invoke": "preload/index.ts:393"
+    },
+    "releases:freezeWindows": {
+      "handle": "main/controllers/release.controller.ts:108",
+      "invoke": "preload/index.ts:394"
+    },
+    "releases:saveFreezeWindow": {
+      "handle": "main/controllers/release.controller.ts:109",
+      "invoke": "preload/index.ts:396"
+    },
+    "releases:removeFreezeWindow": {
+      "handle": "main/controllers/release.controller.ts:112",
+      "invoke": "preload/index.ts:397"
+    },
+    "releases:webhookConfig": {
+      "handle": "main/controllers/release.controller.ts:116",
+      "invoke": "preload/index.ts:398"
+    },
+    "releases:saveWebhookConfig": {
+      "handle": "main/controllers/release.controller.ts:117",
+      "invoke": "preload/index.ts:400"
+    },
+    "releases:rotateWebhookToken": {
+      "handle": "main/controllers/release.controller.ts:120",
+      "invoke": "preload/index.ts:401"
+    },
+    "releases:webhookLogs": {
+      "handle": "main/controllers/release.controller.ts:121",
+      "invoke": "preload/index.ts:402"
+    },
+    "runbooks:list": {
+      "handle": "main/controllers/runbook.controller.ts:19",
+      "invoke": "preload/index.ts:356"
+    },
+    "runbooks:detail": {
+      "handle": "main/controllers/runbook.controller.ts:20",
+      "invoke": "preload/index.ts:357"
+    },
+    "runbooks:save": {
+      "handle": "main/controllers/runbook.controller.ts:23",
+      "invoke": "preload/index.ts:358"
+    },
+    "runbooks:remove": {
+      "handle": "main/controllers/runbook.controller.ts:24",
+      "invoke": "preload/index.ts:359"
+    },
+    "runbooks:run": {
+      "handle": "main/controllers/runbook.controller.ts:25",
+      "invoke": "preload/index.ts:360"
+    },
+    "runbooks:runs": {
+      "handle": "main/controllers/runbook.controller.ts:26",
+      "invoke": "preload/index.ts:361"
+    },
+    "runbooks:runDetail": {
+      "handle": "main/controllers/runbook.controller.ts:27",
+      "invoke": "preload/index.ts:362"
+    },
+    "scheduled:list": {
+      "handle": "main/controllers/scheduled.controller.ts:14",
+      "invoke": "preload/index.ts:212"
+    },
+    "scheduled:save": {
+      "handle": "main/controllers/scheduled.controller.ts:15",
+      "invoke": "preload/index.ts:213"
+    },
+    "scheduled:remove": {
+      "handle": "main/controllers/scheduled.controller.ts:16",
+      "invoke": "preload/index.ts:214"
+    },
+    "scheduled:setEnabled": {
+      "handle": "main/controllers/scheduled.controller.ts:17",
+      "invoke": "preload/index.ts:215"
+    },
+    "scheduled:run": {
+      "handle": "main/controllers/scheduled.controller.ts:20",
+      "invoke": "preload/index.ts:216"
+    },
+    "scheduled:runs": {
+      "handle": "main/controllers/scheduled.controller.ts:21",
+      "invoke": "preload/index.ts:217"
+    },
+    "scheduled:previewCron": {
+      "handle": "main/controllers/scheduled.controller.ts:22",
+      "invoke": "preload/index.ts:218"
+    },
+    "scripts:list": {
+      "handle": "main/controllers/script.controller.ts:28",
+      "invoke": "preload/index.ts:320"
+    },
+    "scripts:save": {
+      "handle": "main/controllers/script.controller.ts:29",
+      "invoke": "preload/index.ts:321"
+    },
+    "scripts:remove": {
+      "handle": "main/controllers/script.controller.ts:30",
+      "invoke": "preload/index.ts:322"
+    },
+    "scripts:prepare": {
+      "handle": "main/controllers/script.controller.ts:31",
+      "invoke": "preload/index.ts:323"
+    },
+    "scripts:execute": {
+      "handle": "main/controllers/script.controller.ts:32",
+      "invoke": "preload/index.ts:324"
+    },
+    "scripts:cancel": {
+      "handle": "main/controllers/script.controller.ts:33",
+      "invoke": "preload/index.ts:325"
+    },
+    "scripts:runs": {
+      "handle": "main/controllers/script.controller.ts:34",
+      "invoke": "preload/index.ts:326"
+    },
+    "scripts:runDetail": {
+      "handle": "main/controllers/script.controller.ts:35",
+      "invoke": "preload/index.ts:327"
+    },
+    "service:status": {
+      "handle": "main/controllers/service.controller.ts:16",
+      "invoke": "preload/index.ts:343"
+    },
+    "service:logs": {
+      "handle": "main/controllers/service.controller.ts:17",
+      "invoke": "preload/index.ts:344"
+    },
+    "service:prepareAction": {
+      "handle": "main/controllers/service.controller.ts:18",
+      "invoke": "preload/index.ts:345"
+    },
+    "service:executeAction": {
+      "handle": "main/controllers/service.controller.ts:21",
+      "invoke": "preload/index.ts:346"
+    },
+    "sqlObjects:namespaces": {
+      "handle": "main/controllers/sql-objects.controller.ts:14",
+      "invoke": "preload/index.ts:177"
+    },
+    "sqlObjects:tables": {
+      "handle": "main/controllers/sql-objects.controller.ts:17",
+      "invoke": "preload/index.ts:178"
+    },
+    "sqlObjects:columns": {
+      "handle": "main/controllers/sql-objects.controller.ts:20",
+      "invoke": "preload/index.ts:179"
+    },
+    "sqlOptimize:explain": {
+      "handle": "main/controllers/sql-optimize.controller.ts:6",
+      "invoke": "preload/index.ts:192"
+    },
+    "sqlOptimize:compare": {
+      "handle": "main/controllers/sql-optimize.controller.ts:7",
+      "invoke": "preload/index.ts:193"
+    },
+    "ssh:connect": {
+      "handle": "main/controllers/ssh.controller.ts:32",
+      "invoke": "preload/index.ts:289"
+    },
+    "ssh:write": {
+      "handle": "main/controllers/ssh.controller.ts:33",
+      "invoke": "preload/index.ts:290"
+    },
+    "ssh:resize": {
+      "handle": "main/controllers/ssh.controller.ts:34",
+      "invoke": "preload/index.ts:291"
+    },
+    "ssh:disconnect": {
+      "handle": "main/controllers/ssh.controller.ts:35",
+      "invoke": "preload/index.ts:292"
+    },
+    "ssh:listDir": {
+      "handle": "main/controllers/ssh.controller.ts:36",
+      "invoke": "preload/index.ts:293"
+    },
+    "ssh:upload": {
+      "handle": "main/controllers/ssh.controller.ts:37",
+      "invoke": "preload/index.ts:294"
+    },
+    "ssh:download": {
+      "handle": "main/controllers/ssh.controller.ts:38",
+      "invoke": "preload/index.ts:295"
+    },
+    "ssh:mkdir": {
+      "handle": "main/controllers/ssh.controller.ts:39",
+      "invoke": "preload/index.ts:296"
+    },
+    "ssh:metrics": {
+      "handle": "main/controllers/ssh.controller.ts:40",
+      "invoke": "preload/index.ts:297"
+    },
+    "ssh:metricsHistory": {
+      "handle": "main/controllers/ssh.controller.ts:41",
+      "invoke": "preload/index.ts:298"
+    },
+    "ssh:openTunnel": {
+      "handle": "main/controllers/ssh.controller.ts:44",
+      "invoke": "preload/index.ts:299"
+    },
+    "ssh:closeTunnel": {
+      "handle": "main/controllers/ssh.controller.ts:45",
+      "invoke": "preload/index.ts:300"
+    },
+    "ssh:listTunnels": {
+      "handle": "main/controllers/ssh.controller.ts:48",
+      "invoke": "preload/index.ts:301"
+    },
+    "ssh:batchMetrics": {
+      "handle": "main/controllers/ssh.controller.ts:49",
+      "invoke": "preload/index.ts:302"
+    },
+    "ssh:probeHostKey": {
+      "handle": "main/controllers/ssh.controller.ts:50",
+      "invoke": "preload/index.ts:303"
+    },
+    "storage:scan": {
+      "handle": "main/controllers/storage.controller.ts:14",
+      "invoke": "preload/index.ts:205"
+    },
+    "storage:prepareCleanup": {
+      "handle": "main/controllers/storage.controller.ts:15",
+      "invoke": "preload/index.ts:207"
+    },
+    "storage:executeCleanup": {
+      "handle": "main/controllers/storage.controller.ts:18",
+      "invoke": "preload/index.ts:209"
+    },
+    "worker:status": {
+      "handle": "main/controllers/worker.controller.ts:94",
+      "invoke": "preload/index.ts:139"
+    },
+    "worker:login": {
+      "handle": "main/controllers/worker.controller.ts:95",
+      "invoke": "preload/index.ts:140"
+    },
+    "worker:configure": {
+      "handle": "main/controllers/worker.controller.ts:103",
+      "invoke": "preload/index.ts:142"
+    },
+    "worker:independent": {
+      "handle": "main/controllers/worker.controller.ts:110",
+      "invoke": "preload/index.ts:141"
+    },
+    "workflow:list": {
+      "handle": "main/controllers/workflow.controller.ts:7",
+      "invoke": "preload/index.ts:349"
+    },
+    "workflow:start": {
+      "handle": "main/controllers/workflow.controller.ts:8",
+      "invoke": "preload/index.ts:350"
+    },
+    "workflow:cancel": {
+      "handle": "main/controllers/workflow.controller.ts:9",
+      "invoke": "preload/index.ts:352"
+    },
+    "workflow:resume": {
+      "handle": "main/controllers/workflow.controller.ts:10",
+      "invoke": "preload/index.ts:351"
+    },
+    "workflow:reconcile": {
+      "handle": "main/controllers/workflow.controller.ts:11",
+      "invoke": "preload/index.ts:353"
+    }
+  }
+}

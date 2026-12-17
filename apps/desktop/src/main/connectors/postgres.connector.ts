@@ -218,7 +218,8 @@ export async function listPostgresTables(
 ): Promise<SqlObjectTable[]> {
   return withMetadataClient(target, async (client) => {
     const result = await client.query(
-      `SELECT table_name AS name, table_type AS table_type
+      `SELECT table_name AS name, table_type AS table_type,
+              obj_description((quote_ident(table_schema) || '.' || quote_ident(table_name))::regclass) AS comment
        FROM information_schema.tables
        WHERE table_schema = $1 AND table_type IN ('BASE TABLE', 'VIEW')
        ORDER BY table_name
@@ -227,7 +228,8 @@ export async function listPostgresTables(
     )
     return (result.rows as Array<Record<string, unknown>>).map((row) => ({
       name: String(row.name ?? ''),
-      type: /view/i.test(String(row.table_type ?? '')) ? 'view' : 'table'
+      type: /view/i.test(String(row.table_type ?? '')) ? 'view' : 'table',
+      comment: String(row.comment ?? '').trim() || undefined
     }))
   })
 }
@@ -242,6 +244,8 @@ export async function listPostgresColumns(
       `SELECT c.column_name AS name,
               c.data_type AS data_type,
               c.is_nullable AS is_nullable,
+              col_description((quote_ident(c.table_schema) || '.' || quote_ident(c.table_name))::regclass::oid,
+                              c.ordinal_position) AS comment,
               EXISTS (
                 SELECT 1
                 FROM information_schema.table_constraints tc
@@ -264,7 +268,8 @@ export async function listPostgresColumns(
       name: String(row.name ?? ''),
       type: String(row.data_type ?? ''),
       nullable: String(row.is_nullable ?? '').toUpperCase() === 'YES',
-      primaryKey: row.primary_key === true
+      primaryKey: row.primary_key === true,
+      comment: String(row.comment ?? '').trim() || undefined
     }))
   })
 }

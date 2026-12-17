@@ -14,6 +14,8 @@ import {
 import { searchKnowledge } from './knowledge.service'
 import { assertServiceUnit } from './service.model'
 import { resolveSshTarget } from './ssh.service'
+import { referenceIssue } from '../../shared/dependency-validity'
+import { relationGroups } from '../domain/resource-relations'
 
 const STEP_TIMEOUT = 15000
 const RUN_TIMEOUT = 90000
@@ -44,10 +46,11 @@ async function enrich(
   const related = data.links.filter((link) => !link.removedAt && link.env === connection.env &&
     [link.source, link.target].some((node) => node.connectionId === connection.id &&
       (!unit || node.kind === 'host' || node.name === unit)))
+  const directory = new Map(targets.map(c => [c.id, c]))
   for (const link of related.slice(0, 6)) {
     const nodes = [link.source, link.target].map((node) =>
       targets.find((row) => row.id === node.connectionId && row.env === link.env))
-    if (nodes.some((target) => !target) || Date.now() - Date.parse(link.at) > 30 * 86400000) {
+    if (referenceIssue(link, directory, Date.now())) {
       context.gaps.push('有失效或超过 30 天未复核的依赖，已排除。')
       continue
     }
@@ -181,11 +184,13 @@ async function executeChecklist(input: { id: string; connectionIds: string[] }):
             connectionId: target.id, type: METRICS[rule.metric].type, durationMs: 0, name: target.name
           }
         }
-        cache.set(key, { item, at })
+        cache.set(key, { item, at: item.containerSample?.collectedAt ?? at })
       }
       const sample = skip ? undefined : cache.get(key)
       const row = evaluateRule(rule, sample?.item, skip,
         last?.results.find((previous) => previous.metric === rule.metric), sample?.at)
+      const origin = sample?.item.containerSample
+      if (origin) row.detail += ' · Docker ps · 连接修订 ' + origin.targetRevision
       results.push(row)
       // 仅在已审核的清单内调整下一步，不自动读取依赖节点或增加工具。
       if (row.status === 'abnormal') {
@@ -208,6 +213,15 @@ async function executeChecklist(input: { id: string; connectionIds: string[] }):
 }
 
 export const insightsService: InsightsApi = {
+  async relations(connectionId) {
+    if (connectionId !== undefined && (typeof connectionId !== 'string' || !connectionId.trim())) {
+      throw new Error('请选择有效连接')
+    }
+    const { topologyForConnections } = await import('./incident-topology.service')
+    const [connections, data] = await Promise.all([readConnections(), readInsights()])
+    const topology = await topologyForConnections(connections)
+    return relationGroups(connections, data.links, topology.routes, connectionId)
+  },
   state: readInsights,
   async draft(input) {
     const targets = await readConnections()

@@ -34,13 +34,18 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     }
   },
   save: async (input) => {
-    const saved = await window.api.connections.save(input)
-    await get().load()
-    return saved
+    try {
+      return await window.api.connections.save(input)
+    } finally {
+      await get().load()
+    }
   },
   remove: async (id) => {
-    await window.api.connections.remove(id)
-    await get().load()
+    try {
+      await window.api.connections.remove(id)
+    } finally {
+      await get().load()
+    }
   },
   exportConfig: () => window.api.connections.exportConfig(),
   importConfig: async () => {

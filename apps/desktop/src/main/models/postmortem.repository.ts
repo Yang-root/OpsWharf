@@ -99,6 +99,18 @@ export function savePostmortemDraft(draft: PostmortemDraft): Promise<void> {
   })
 }
 
+// 自动复盘不替换人工内容，也不挤出已有记录。读写和审核共用同一队列。
+export function insertAutomaticDraft(draft: PostmortemDraft, stillLinked: () => Promise<boolean>): Promise<void> {
+  return enqueue(async () => {
+    const path = await draftsPath()
+    const rows = await readJsonFile<unknown>(path, [])
+    if (!Array.isArray(rows) || !rows.every(isDraft)) throw new Error('复盘文件格式异常')
+    if (rows.some(row => row.eventId === draft.eventId)) return
+    if (rows.length >= POSTMORTEM_MAX_DRAFTS) throw new Error('复盘记录已满')
+    if (await stillLinked()) await writeJsonFile(path, sortDrafts([...rows,draft]))
+  })
+}
+
 export async function listPostmortemDrafts(): Promise<PostmortemDraft[]> {
   await writeQueue
   return sortDrafts(await readAllDrafts())

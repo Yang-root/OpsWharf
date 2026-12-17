@@ -1,3 +1,6 @@
+import { onCaseFault } from '../services/incident-case.service'
+import { faultSignals } from '../services/feishu.model'
+import { publishFeishu } from '../services/feishu.service'
 import { BrowserWindow, type IpcMain } from 'electron'
 import type {
   FaultCreateInput,
@@ -30,6 +33,8 @@ function assertId(value: unknown, label: string): string {
 export function registerFaultController(ipc: IpcMain): void {
   // 事件状态变化广播到所有窗口，界面按需补拉详情
   onFaultEvent((event) => {
+    void onCaseFault(event)
+    void publishFeishu(() => faultSignals(event))
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
         win.webContents.send('fault:event', { eventId: event.id, type: 'update', event })
@@ -63,7 +68,10 @@ export function registerFaultController(ipc: IpcMain): void {
   )
 
   // 启动恢复：执行中事件改为 interrupted，再启动在线观察任务
-  void recoverInterruptedFaults()
+  void recoverInterruptedFaults(events => {
+    for (const event of events) void onCaseFault(event)
+    void publishFeishu(() => events.flatMap(faultSignals))
+  })
     .catch((error) => {
       console.error('故障事件恢复失败', error instanceof Error ? error.message : error)
     })

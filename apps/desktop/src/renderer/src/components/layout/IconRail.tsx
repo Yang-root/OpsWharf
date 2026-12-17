@@ -1,4 +1,6 @@
-import { Command, Moon, Settings2, Sparkles, Sun, Terminal } from 'lucide-react'
+import appIcon from '../../../../../resources/icons/opswharf.svg'
+import { Command, Moon, Settings2, Sparkles, Sun, PanelsTopLeft, List } from 'lucide-react'
+import { GroupedNavigation } from './GroupedNavigation'
 import { useEffect, useRef } from 'react'
 import { navigation } from './navigation'
 import { useAlertsStore } from '../../stores/alerts.store'
@@ -11,6 +13,9 @@ export function IconRail() {
   const setView = useUiStore((s) => s.setView)
   const openPalette = useUiStore((s) => s.openPalette)
   const aiCollapsed = useLayoutStore((s) => s.aiCollapsed)
+  const classic = useLayoutStore(s => s.classicNav)
+  const toggleNavigation = useLayoutStore(s => s.toggleNavigation)
+  const switchLabel = classic ? '切换到分组导航' : '切换到经典导航'
   const toggleAi = useLayoutStore((s) => s.toggleAi)
   const toggleTheme = useSettingsStore((s) => s.toggleTheme)
   const resolved = useResolvedTheme()
@@ -19,7 +24,7 @@ export function IconRail() {
   const rail = useRef<HTMLDivElement>(null)
   useEffect(() => {
     rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
-  }, [view])
+  }, [view, classic])
 
   const navClass = (active: boolean): string =>
     `icon-btn relative h-9 w-9 rounded-[10px] ${
@@ -32,17 +37,18 @@ export function IconRail() {
   }
 
   return (
-    <nav className="flex w-[52px] shrink-0 flex-col items-center border-r border-line bg-panel pb-2 pt-3">
+    <nav aria-label="主导航" data-view={view} className={'flex shrink-0 flex-col items-center border-r border-line bg-panel pb-2 pt-3 ' + (classic ? 'w-[52px]' : 'w-[84px]')}>
       <button
         type="button"
         onClick={() => setView('workbench')}
         data-tooltip="OpsWharf"
         aria-label="OpsWharf 工作台"
-        className="mb-3 grid h-8 w-8 place-items-center rounded-[10px] bg-brand text-brand-ink shadow-sm transition-transform hover:scale-105"
+        className="mb-3 grid h-8 w-8 shrink-0 place-items-center rounded-[9px] transition-transform hover:scale-105"
       >
-        <Terminal size={16} strokeWidth={2.2} />
+        <img src={appIcon} width={32} height={32} alt="" draggable={false} />
       </button>
 
+      {!classic ? <GroupedNavigation unread={unreadAlerts} /> :
       <div ref={rail} className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto py-1 [scrollbar-width:thin]">
         {navigation.map(([id, label, Icon]) => {
           const count = id === 'alerts' ? unreadAlerts : 0
@@ -59,7 +65,7 @@ export function IconRail() {
             </button>
           )
         })}
-      </div>
+      </div>}
       <div className="flex shrink-0 flex-col items-center gap-1">
         <div className="my-2 h-px w-6 bg-line" role="separator" />
         <button
@@ -73,7 +79,7 @@ export function IconRail() {
 
           <Sparkles size={17} />
         </button>
-        <button
+        {classic && <button
           type="button"
           onClick={() => setView('settings')}
           data-tooltip="设置"
@@ -82,10 +88,14 @@ export function IconRail() {
         >
           {renderIndicator(view === 'settings')}
           <Settings2 size={17} />
-        </button>
+        </button>}
       </div>
 
       <div className="mt-auto flex flex-col items-center gap-1">
+        <button type="button" className="icon-btn h-9 w-9" aria-label={switchLabel} title={switchLabel}
+          onClick={toggleNavigation}>
+          {classic ? <PanelsTopLeft size={16}/> : <List size={16}/>}
+        </button>
         <button
           type="button"
           onClick={() => openPalette()}

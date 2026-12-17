@@ -290,7 +290,8 @@ async function appendActionAudit(
 
 /** 校验预览、连接、生产确认与当前状态后执行 systemctl 动作，并回读状态。 */
 export async function executeServiceAction(
-  input: ServiceActionExecuteInput
+  input: ServiceActionExecuteInput,
+  guard?: { expectedRevision?: string; beforeSubmit: () => void }
 ): Promise<ServiceActionResult> {
   if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
     throw new Error('执行参数无效')
@@ -308,6 +309,9 @@ export async function executeServiceAction(
   }
 
   const { connection, target } = await resolveSshTarget(pending.preview.connectionId)
+  if (guard?.expectedRevision && guard.expectedRevision !== connection.updatedAt) {
+    throw new Error('手册目标已变更')
+  }
   if (connection.name !== pending.preview.connectionName || connection.env !== pending.preview.env) {
     throw new Error('连接信息已变更，请重新预览')
   }
@@ -340,6 +344,7 @@ export async function executeServiceAction(
     })
     if (fingerprint !== pending.fingerprint) throw new Error('服务信息已变化，请重新预览')
 
+    guard?.beforeSubmit()
     const result = await execSshCommand(
       client,
       buildServiceActionCommand(pending.action, pending.unit),

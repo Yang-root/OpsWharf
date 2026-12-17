@@ -1,4 +1,4 @@
-import { navigation } from './navigation'
+import { navigation, groups, openNavItem } from './navigation'
 import {
   Boxes,
   Database,
@@ -115,10 +115,17 @@ export function CommandPalette() {
 
     const actions: PaletteItem[] = [
       ...navigation.map(([id, label, Icon, hint]): PaletteItem => ({
-        id: 'action-' + id, label, hint: hint ?? '进入' + label, group: '操作',
+        id: 'action-' + id, label, hint: [groups.find(g => g.items.some(item => item.id === id))?.label, hint].filter(Boolean).join(' · '), group: '操作',
         icon: <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink"><Icon size={14} /></span>,
         run: () => { setView(id); closePalette() }
       })),
+      ...groups.flatMap(group => group.items
+        .filter(item => ['connections', 'workflow', 'links', 'topology'].includes(item.id))
+        .map(({id, label, icon: Icon}): PaletteItem => ({
+          id: 'action-' + id, label, hint: group.label, group: '操作',
+          icon: <span className="grid h-7 w-7 place-items-center rounded-lg bg-panel-soft text-ink"><Icon size={14} /></span>,
+          run: () => { openNavItem(id); closePalette() }
+        }))),
       {
         id: 'action-new-connection',
         group: '操作',

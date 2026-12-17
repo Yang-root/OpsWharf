@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { recoverRunbooks, reviewRunbook } from './runbook.repository'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -81,5 +82,22 @@ describe('runbook.repository', () => {
     expect(Object.keys(summaries[0] ?? {})).not.toContain('values')
     expect((await getRunbookRunDetail('run-1')).runbookName).toBe('自定义手册')
     await expect(getRunbookRunDetail('missing')).rejects.toThrow('执行记录不存在')
+  })
+
+  it('重启区分写入未知和验证中断，保留待核对记录直到人工确认', async () => {
+    const action = { ...run('write'), status: 'running' as const, approvalSource: 'ui' as const,
+      steps: [{ stepId: 's', title: '动作', tool: 'service.action' as const, status: 'running' as const }] }
+    const verify = { ...run('verify'), status: 'running' as const, connectionId: 'other',
+      steps: [{ stepId: 'v', title: '验证', tool: 'service.status' as const, status: 'running' as const }] }
+    await writeFile(join(paths.userData,'runbook-runs.json'),
+      JSON.stringify([action, verify, ...Array.from({length:200}, (_,i) => run(String(i)))]))
+    await recoverRunbooks()
+    expect((await getRunbookRunDetail('verify')).status).toBe('interrupted')
+    await expect(appendRunbookRun({...action,id:'retry'})).rejects.toThrow('待核对')
+    await appendRunbookRun(run('latest'))
+    expect((await listRunbookRunSummaries(1))[0]).toMatchObject({id:'write',status:'needs-review'})
+    await recoverRunbooks()
+    expect((await reviewRunbook('write','confirmed')).status).toBe('interrupted')
+    await expect(reviewRunbook('write','not-applied')).rejects.toThrow()
   })
 })

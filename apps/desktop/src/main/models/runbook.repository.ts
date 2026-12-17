@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import type { RunbookDefinition, RunbookRunDetail, RunbookRunSummary } from '../../shared/api'
 import { readJsonFile, writeJsonFile } from './json-file'
+import { withConfigLock } from './config-lock'
 
 const MAX_VERSIONS = 5
 const MAX_RUNS = 200
@@ -47,18 +48,65 @@ export async function removeRunbookVersions(id: string): Promise<void> {
 
 export async function readRunbookRuns(): Promise<RunbookRunDetail[]> {
   const value = await readJsonFile<unknown>(runsPath(), [])
-  if (!Array.isArray(value)) return []
-  return value.filter(isRunbookRunDetail)
+  if (!Array.isArray(value) || !value.every(isRunbookRunDetail)) {
+    throw new Error('手册历史损坏，请检查 runbook-runs.json')
+  }
+  return value
 }
 
+const protectedRun = (run: RunbookRunDetail) =>
+  run.status === 'running' || run.status === 'needs-review'
+
 export async function appendRunbookRun(run: RunbookRunDetail): Promise<void> {
-  const items = await readRunbookRuns()
-  await writeJsonFile(runsPath(), [run, ...items].slice(0, MAX_RUNS))
+  await withConfigLock('runbook-runs', async () => {
+    const items = (await readRunbookRuns()).filter(r => r.id !== run.id)
+    if (run.status === 'running' && run.approvalSource !== 'none' && items.some(r =>
+      protectedRun(r) && r.runbookId === run.runbookId && r.connectionId === run.connectionId &&
+      r.approvalSource !== 'none')) throw new Error('该手册正在执行或有待核对记录，请先查看执行历史')
+    let history = 0
+    const next = [run, ...items].filter(r => protectedRun(r) || ++history <= MAX_RUNS)
+    await writeJsonFile(runsPath(), next)
+  })
+}
+
+// 启动时核对全部遗留记录，运行中只处理已停止的指定任务。此处不调用远程工具。
+export async function recoverRunbooks(id?: string): Promise<void> {
+  await withConfigLock('runbook-runs', async () => {
+    const rows = await readRunbookRuns()
+    const pending = rows.filter(r => r.status === 'running' && (id === undefined || r.id === id))
+    for (const run of pending) {
+      const step = run.steps.find(s => s.status === 'running')
+      const unknown = step?.tool === 'service.action' || run.steps.some(s => s.uncertain)
+      run.status = unknown ? 'needs-review' : 'interrupted'
+      run.finishedAt = new Date().toISOString()
+      if (step) {
+        step.status = 'failed'
+        step.uncertain = unknown
+        step.error = unknown ? '未收到写操作回执，需核对实际状态' : '检查中断，未继续执行'
+      }
+    }
+    if (pending.length) await writeJsonFile(runsPath(), rows)
+  })
+}
+
+export function reviewRunbook(id: string, outcome: 'confirmed' | 'not-applied') {
+  return withConfigLock('runbook-runs', async () => {
+    const rows = await readRunbookRuns()
+    const run = rows.find(r => r.id === id)
+    if (!run || run.status !== 'needs-review' || !['confirmed', 'not-applied'].includes(outcome)) {
+      throw new Error('请选择仍待核对的记录及核对结果')
+    }
+    run.review = { outcome, at: new Date().toISOString() }
+    run.status = 'interrupted'
+    await writeJsonFile(runsPath(), rows)
+    return toSummary(run)
+  })
 }
 
 export async function listRunbookRunSummaries(limit = 50): Promise<RunbookRunSummary[]> {
   const items = await readRunbookRuns()
-  return items.slice(0, Math.max(1, Math.min(200, limit))).map(toSummary)
+  return [...items.filter(protectedRun), ...items.filter(r => !protectedRun(r))
+    .slice(0, Math.max(1, Math.min(200, limit)))].map(toSummary)
 }
 
 export async function getRunbookRunDetail(runId: string): Promise<RunbookRunDetail> {

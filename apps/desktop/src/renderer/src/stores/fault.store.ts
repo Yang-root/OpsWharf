@@ -65,7 +65,7 @@ export const useFaultStore = create<FaultState>((set, get) => ({
     set({ loading: true })
     try {
       const [events, policies] = await Promise.all([
-        window.api.fault.listEvents({ limit: 200 }),
+        window.api.fault.listEvents({ limit: 200, includeAllActive: true }),
         window.api.fault.listPolicies()
       ])
       set({ events, policies, loading: false, error: null })
@@ -142,6 +142,7 @@ export const useFaultStore = create<FaultState>((set, get) => ({
     set({ busy: true, error: null, notice: null })
     try {
       const preview = await window.api.fault.prepareRecover({ eventId })
+      if (get().selectedId !== eventId) { set({ busy: false }); return }
       set({ preview, busy: false })
       await get().loadDetail(eventId)
     } catch (error) {
@@ -170,6 +171,10 @@ export const useFaultStore = create<FaultState>((set, get) => ({
         set({ error: result.message })
       }
     } catch (error) {
+      if (get().selectedId === detail.id) {
+        set({ preview: null })
+        await get().loadDetail(detail.id)
+      }
       set({ busy: false, error: toMessage(error, '执行恢复失败') })
     }
   },

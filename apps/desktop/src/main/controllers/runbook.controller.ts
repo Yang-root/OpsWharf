@@ -1,3 +1,4 @@
+import { reviewRunbook } from '../models/runbook.repository'
 import type { IpcMain } from 'electron'
 import type { RunbookInput, RunbookRunInput } from '../../shared/api'
 import {
@@ -24,5 +25,7 @@ export function registerRunbookController(ipc: IpcMain): void {
   ipc.handle('runbooks:remove', (_event, id: unknown) => removeRunbook(assertId(id)))
   ipc.handle('runbooks:run', (_event, input: RunbookRunInput) => runRunbook(input))
   ipc.handle('runbooks:runs', (_event, limit?: number) => listRunbookRuns(limit))
+  ipc.handle('runbooks:review', (_event, id: string, outcome: 'confirmed' | 'not-applied') =>
+    reviewRunbook(assertId(id), outcome))
   ipc.handle('runbooks:runDetail', (_event, runId: unknown) => getRunbookRun(assertId(runId)))
 }

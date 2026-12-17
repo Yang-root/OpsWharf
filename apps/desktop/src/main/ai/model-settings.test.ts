@@ -49,6 +49,10 @@ describe('默认配置与预设', () => {
       providerId: DEEPSEEK_PROVIDER_ID,
       modelId: DEFAULT_MODEL_ID
     })
+    expect(settings.providers[0].models[0]).toMatchObject({
+      contextWindow: 262_144,
+      maxTokens: 16_384
+    })
   })
 
   it('active 非法时回退到第一个提供商的第一个模型', () => {
@@ -199,12 +203,29 @@ describe('脱敏预览', () => {
 })
 
 describe('生成段渲染', () => {
-  it('仅 DeepSeek 时不生成 llm-pi-ai', () => {
+  it('仅 DeepSeek 时写入 256K 容量且不生成 llm-pi-ai', () => {
     const patch = renderModelPatch(defaultModelSettings())
     expect(patch).not.toContain('llm-pi-ai')
+    expect(patch).toContain('- id: llm-deepseek')
+    expect(patch).toContain('contextWindow: 262144')
+    expect(patch).toContain('maxTokens: 16384')
+    expect(patch).toContain('inputModalities: [text, image]')
+    expect(patch).toContain('systemPromptUpdate: in-history')
+    expect(patch).toContain('toolUpdate: addition-only')
     expect(patch).toContain('- id: acp')
     expect(patch).toContain('provider: "deepseek-official"')
     expect(patch).toContain('model: "deepseek-flash"')
+  })
+
+  it('DeepSeek 显式容量覆盖默认值', () => {
+    const settings = defaultModelSettings()
+    const model = settings.providers[0].models[0]
+    model.contextWindow = 128_000
+    model.maxTokens = 8_192
+    const patch = renderModelPatch(settings)
+    expect(patch).toContain('contextWindow: 128000')
+    expect(patch).toContain('maxTokens: 8192')
+    expect(patch).not.toContain('contextWindow: 262144')
   })
 
   it('自定义提供商写出协议、地址与模型，纯文本省略 input', () => {

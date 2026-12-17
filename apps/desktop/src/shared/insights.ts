@@ -54,6 +54,7 @@ export interface DependencyInput {
   basis: string
 }
 export interface Dependency extends DependencyInput {
+  revisions?: [string, string]
   id: string
   env: Environment
   at: string
@@ -126,7 +127,23 @@ export interface InsightState {
   links: Dependency[]
   reports: CheckReport[]
 }
+export interface RelationGroup {
+  key: string
+  env: string
+  from: string
+  to: string
+  entries: {
+    id: string
+    source: 'reference' | 'topology'
+    description: string
+    reviewedAt?: string
+    revision?: string
+    issue: string
+    agentEligible: boolean
+  }[]
+}
 export interface InsightsApi {
+  relations(connectionId?: string): Promise<RelationGroup[]>
   state(): Promise<InsightState>
   draft(input: ChecklistInput): Promise<Checklist>
   review(input: ReviewInput): Promise<Checklist>

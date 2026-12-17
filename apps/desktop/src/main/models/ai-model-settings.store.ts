@@ -2,7 +2,12 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
 import type { AiModelSettings } from '../../shared/api'
-import { defaultModelSettings, parseAiModelSettings, providerSecretId } from '../ai/model-settings'
+import {
+  defaultModelSettings,
+  parseAiModelSettings,
+  providerSecretId,
+  withBuiltInModelDefaults
+} from '../ai/model-settings'
 import { writeJsonFile } from './json-file'
 import { getSecret, removeSecret, setSecret } from './secret.store'
 
@@ -50,7 +55,7 @@ export async function readAiModelSettings(): Promise<AiModelSettings> {
   try {
     const parsed = parseAiModelSettings(JSON.parse(raw))
     if (!parsed) throw new Error('配置文件结构不合法')
-    return parsed
+    return withBuiltInModelDefaults(parsed)
   } catch (error) {
     console.warn('AI 模型配置损坏，已备份并回退默认值', error instanceof Error ? error.message : error)
     await backupCorrupted(path)

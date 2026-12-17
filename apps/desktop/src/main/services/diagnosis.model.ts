@@ -218,7 +218,7 @@ interface LowRule {
   advice: string
 }
 
-const HIGH_RULES: HighRule[] = [
+export const HIGH_RULES: readonly HighRule[] = [
   {
     key: 'memoryPercent',
     label: '内存使用率',
@@ -424,4 +424,46 @@ export function buildConclusion(
 
   if (failed > 0) conclusion += `，${failed} 项未能采集`
   return `${conclusion}。`
+}
+
+/** 只根据本地结构化信号分支，日志正文不参与选择工具。 */
+export function triageReason(id: string, steps: readonly DiagnosisStep[]): string | null {
+  const ids = DIAGNOSIS_STEP_IDS
+  if (id !== ids.systemLog && id !== ids.dbActivity) return ''
+  const host = id === ids.systemLog
+  const relevant = steps.filter(s => host ? s.id === ids.sshMetrics : s.kind === 'sql')
+  if (!relevant.length || relevant.some(s => s.status === 'error' || !s.signals || !Object.keys(s.signals).length)) {
+    return host ? '主机指标采集不完整' : '数据库基础信息采集不完整'
+  }
+  const finding = evaluateFindings(relevant)[0]
+  if (finding) return finding.title
+  if (!host) {
+    if (!relevant.some(s => Number.isFinite(s.signals?.connectionPercent))) return '连接使用率未知'
+    const load = steps.find(s => s.id === ids.sshMetrics)?.signals?.loadPerCpu
+    if (load !== undefined && load >= 1) return '主机负载偏高，核对数据库活动'
+  }
+  return null
+}
+
+export const GROUP_METRICS = ['loadPerCpu', 'memoryPercent', 'diskPercent'] as const
+
+export function groupConclusion(steps: DiagnosisStep[]): string {
+  const failed = steps.filter(s => s.status === 'error').length
+  if (failed === steps.length) return '全部主机采集失败，无法比较资源状态。请检查 SSH 连接与权限。'
+  const partial = steps.filter(s => s.status !== 'error' &&
+    GROUP_METRICS.some(key => s.signals?.[key] === undefined)).length
+  const parts = ['共 ' + steps.length + ' 台，完整采集 ' + (steps.length - failed - partial) +
+    ' 台，部分缺失 ' + partial + ' 台，失败 ' + failed + ' 台。']
+  for (const rule of HIGH_RULES) {
+    if (!GROUP_METRICS.some(key => key === rule.key)) continue
+    const names = steps.filter(s => {
+      const value = s.signals?.[rule.key]
+      return value !== undefined && severityOf(rule, value)
+    }).map(s => s.connectionName)
+    if (names.length) {
+      parts.push(rule.label + (names.length > 1 ? '多台超限' : '单台超限') + '（' + names.join('、') + '）。')
+    }
+  }
+  if (parts.length === 1) parts.push('已采集的资源指标均未达到警告阈值。')
+  return parts.join('')
 }

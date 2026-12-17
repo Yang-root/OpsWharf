@@ -92,6 +92,7 @@ describe('Compose 部署校验', () => {
   it('哈希对环境变量顺序稳定，对值敏感', () => {
     const base = {
       connectionId: CONNECTION_ID,
+      targetRevision: 'target-1',
       project: 'shop',
       composeContent: 'services: {}',
       health: { type: 'compose' as const, windowMs: 10_000, intervalMs: 1_000 },

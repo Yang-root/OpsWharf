@@ -17,9 +17,9 @@ export interface RedisTarget {
   password: string
 }
 
-export type RedisInfoSection = 'memory' | 'keyspace' | 'replication'
+export type RedisInfoSection = 'memory' | 'keyspace' | 'replication' | 'clients'
 
-const INFO_SECTIONS = new Set<RedisInfoSection>(['memory', 'keyspace', 'replication'])
+const INFO_SECTIONS = new Set<RedisInfoSection>(['memory', 'keyspace', 'replication', 'clients'])
 
 const CONNECT_TIMEOUT = 8_000
 const COMMAND_TIMEOUT = 10_000
@@ -103,7 +103,7 @@ export async function getRedisOverview(target: RedisTarget): Promise<RedisOvervi
   })
 }
 
-/** 巡检专用：只允许固定 INFO 分区，不开放给命令控制台。 */
+/** 巡检和诊断只允许固定 INFO 分区，不开放给命令控制台。 */
 export async function readRedisInfoSection(
   target: RedisTarget,
   section: RedisInfoSection

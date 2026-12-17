@@ -84,6 +84,7 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
         maxRetries: editing.maxRetries,
         concurrency: editing.concurrency,
         aiAnalysis: editing.aiAnalysis,
+        catchUp: editing.catchUp === true,
         autoFault: editing.autoFault
       })
     } else {
@@ -402,7 +403,10 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
             </label>
           </div>
 
-          <div className="mt-3 space-y-2 rounded-lg border border-line bg-canvas/40 px-3 py-2">
+          {editing?.workspaceOnly && <p className="mt-3 text-[12px] text-muted">
+            结果仅保存在定时任务历史，不评估告警或外发。保存将重新绑定所选连接的当前版本。
+          </p>}
+          <fieldset disabled={editing?.workspaceOnly} className="mt-3 space-y-2 rounded-lg border border-line bg-canvas/40 px-3 py-2">
             <label className="flex items-start gap-2 text-[12px] text-muted">
               <input
                 type="checkbox"
@@ -418,6 +422,16 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
               </span>
             </label>
 
+            <label className="flex items-start gap-2 text-[12px] text-muted">
+              <input type="checkbox" className="mt-0.5" checked={!!form.catchUp}
+                onChange={event => patch({ catchUp: event.target.checked })} />
+              <span>
+                <span className="text-ink">恢复后补检一次</span>
+                <span className="mt-0.5 block leading-4">
+                  心跳中断至少一分钟后，合并近 24 小时漏跑的计划。只检查当前状态并评估告警，不调用 AI 或自动转故障。
+                </span>
+              </span>
+            </label>
             <label
               className={`flex items-start gap-2 text-[12px] ${
                 canAutoFault ? 'text-muted' : 'text-muted/60'
@@ -439,7 +453,7 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
                 </span>
               </span>
             </label>
-          </div>
+          </fieldset>
         </div>
 
         <div className="flex items-center gap-2 border-t border-line px-6 py-3">

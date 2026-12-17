@@ -15,6 +15,7 @@ export function registerInsightsController(ipc: IpcMain): void {
     })
   }
   register('state', insightsService.state)
+  register('relations', insightsService.relations)
   register('draft', insightsService.draft)
   register('review', insightsService.review)
   register('run', insightsService.run)

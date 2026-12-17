@@ -1,3 +1,4 @@
+import type { IncidentQuery } from '@shared/incidents'
 import { create } from 'zustand'
 
 export interface Confirmation {
@@ -34,7 +35,17 @@ export type AppView =
   | 'maintenance'
   | 'knowledge'
 
+export type Destination =
+  | { view: 'workbench'; section: 'connections' }
+  | { view: 'runbooks'; section: 'workflow' | 'manual'; id?: string }
+  | { view: 'alerts'; section: 'topology' }
+  | { view: 'insights'; section: 'links' }
+
 interface UiState {
+  // 仅记当前窗口的位置，不缓存详情、授权或编辑内容。
+  incidentPosition?: { query: IncidentQuery; id?: string }
+  destination?: Destination
+  navigate: (destination: Destination) => void
   confirmation: Confirmation | null
   toast: Toast | null
   view: AppView
@@ -55,10 +66,11 @@ export const useUiStore = create<UiState>((set) => ({
   view: 'workbench',
   paletteOpen: false,
   pendingNewConnection: false,
-  setView: (view) => set({ view }),
+  setView: (view) => set({ view, destination: undefined }),
+  navigate: destination => set({ view: destination.view, destination }),
   openPalette: () => set({ paletteOpen: true }),
   closePalette: () => set({ paletteOpen: false }),
   togglePalette: () => set((state) => ({ paletteOpen: !state.paletteOpen })),
-  requestNewConnection: () => set({ pendingNewConnection: true, view: 'workbench' }),
+  requestNewConnection: () => set({ pendingNewConnection: true, view: 'workbench', destination: undefined }),
   consumeNewConnection: () => set({ pendingNewConnection: false })
 }))

@@ -20,7 +20,7 @@ export const INSPECTION_FAULT_COOLDOWN_MS = 30 * 60_000
 export const MAX_INSPECTION_FAULTS_PER_RUN = 5
 
 export interface InspectionFaultDeps {
-  listEvents: (input: { connectionId: string; limit: number }) => Promise<FaultEventSummary[]>
+  listEvents: (input: { connectionId: string; targetContainerId: string; limit: number }) => Promise<FaultEventSummary[]>
   createEvent: (input: {
     connectionId: string
     containerId: string
@@ -89,7 +89,7 @@ export async function handleInspectionFaults(
     }
 
     try {
-      const events = await deps.listEvents({ connectionId: anomaly.connectionId, limit: 200 })
+      const events = await deps.listEvents({ connectionId: anomaly.connectionId, targetContainerId: containerId, limit: 200 })
       const sameTarget = events.filter((item) => item.targetContainerId === containerId)
       if (sameTarget.some((item) => !isTerminalFaultStatus(item.status))) {
         skipped += 1

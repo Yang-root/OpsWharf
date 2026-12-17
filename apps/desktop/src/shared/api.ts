@@ -48,6 +48,8 @@ export interface ConnectionSummary {
 
 export interface ConnectionInput {
   id?: string
+  /** 编辑时提交打开表单时的连接修订，避免覆盖另一个窗口的更改。 */
+  expectedUpdatedAt?: string
   name: string
   type: ConnectionType
   host: string
@@ -214,6 +216,8 @@ export interface SqlObjectNamespace {
 export interface SqlObjectTable {
   name: string
   type: 'table' | 'view'
+  /** 表注释；SQLite 与权限不足时不提供 */
+  comment?: string
 }
 
 export interface SqlObjectColumn {
@@ -221,6 +225,8 @@ export interface SqlObjectColumn {
   type: string
   nullable: boolean
   primaryKey: boolean
+  /** 字段注释；SQLite 与权限不足时不提供 */
+  comment?: string
 }
 
 /** MongoDB 只读结构化查询：不提供 shell 或任意 db.command。 */
@@ -448,6 +454,7 @@ export interface InspectionRedisData {
 }
 
 export interface InspectionReportItem {
+  containerSample?: { source: 'docker-ps'; collectedAt: string; targetRevision: string; missing?: string }
   connectionId: string
   name: string
   type: InspectionType
@@ -547,14 +554,17 @@ export interface ScheduledTaskInput {
   concurrency: number
   /** 运行后 AI 分析，默认 false */
   aiAnalysis: boolean
+  /** 心跳恢复后合并漏跑的计划，默认关闭 */
+  catchUp?: boolean
   /** 异常自动转故障事件，默认 false；仅 supportsFault 模板可用 */
   autoFault: boolean
 }
 
 export type ScheduledRunStatus = 'success' | 'partial' | 'failed' | 'skipped'
-export type ScheduledRunTrigger = 'schedule' | 'manual'
+export type ScheduledRunTrigger = 'schedule' | 'manual' | 'recovery'
 
 export interface ScheduledRunConnectionResult {
+  containerSample?: InspectionReportItem['containerSample']
   connectionId: string
   name: string
   ok: boolean
@@ -587,6 +597,7 @@ export interface ScheduledRunRecord {
 }
 
 export interface ScheduledTask {
+  workspaceOnly?: boolean
   id: string
   name: string
   templateId: string
@@ -597,6 +608,7 @@ export interface ScheduledTask {
   maxRetries: number
   concurrency: number
   aiAnalysis: boolean
+  catchUp?: boolean
   autoFault: boolean
   createdAt: string
   updatedAt: string
@@ -1129,6 +1141,8 @@ export interface DiagnosisPlaybookSummary {
 }
 
 export interface DiagnosisRunInput {
+  /** 仅供 host-group 剧本使用。 */
+  sshConnectionIds?: string[]
   playbookId: string
   sshConnectionId?: string
   sqlConnectionId?: string
@@ -1642,6 +1656,7 @@ export interface RunbookInput {
 }
 
 export interface RunbookRunInput {
+  expectedUpdatedAt?: string
   version?: number
   runbookId: string
   connectionId: string
@@ -1653,6 +1668,9 @@ export interface RunbookRunInput {
 }
 
 export interface RunbookStepResult {
+  phase?: 'execute' | 'verify'
+  action?: string
+  uncertain?: boolean
   stepId: string
   title: string
   tool: RunbookToolId
@@ -1663,13 +1681,16 @@ export interface RunbookStepResult {
 }
 
 export interface RunbookRunSummary {
+  targetRevision?: string
+  approvalSource?: 'ui' | 'agent' | 'none'
+  review?: { outcome: 'confirmed' | 'not-applied'; at: string }
   id: string
   runbookId: string
   runbookName: string
   runbookVersion: number
   connectionId: string
   connectionName: string
-  status: 'running' | 'succeeded' | 'failed' | 'cancelled'
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'needs-review' | 'interrupted'
   steps: RunbookStepResult[]
   startedAt: string
   finishedAt?: string
@@ -2251,12 +2272,17 @@ export interface AiCopilotInput {
   attachmentIds?: string[]
 }
 
+export interface AgentTaskScope {
+  targets: {id:string; updatedAt:string}[]
+  incident?: import('./incidents').CheckInput & {topologyId?:string; topologyRevision?:string}
+}
 export interface AiPromptInput {
+  taskScope?: AgentTaskScope
   sessionId: string
   text: string
   /** 已导入的附件 id；主进程解析，未知 id 直接拒绝 */
   attachmentIds?: string[]
-  /** 本次任务允许访问的连接；不传表示不限制，空数组表示全部禁止 */
+  /** 未传或空数组均不授权连接。 */
   scopeConnectionIds?: string[]
   /** 专家角色，仅追加提示词；缺省为通用 */
   role?: AiExpertRole
@@ -2772,6 +2798,9 @@ export interface FaultEventDetail extends FaultEventSummary {
 }
 
 export interface FaultEventQueryInput {
+  /** 工作台需要看全活动事件，limit 只裁剪终态历史。 */
+  includeAllActive?: boolean
+  targetContainerId?: string
   connectionId?: string
   status?: FaultEventStatus
   limit?: number
@@ -3351,16 +3380,64 @@ export type AiEvent =
   | { type: 'error'; mode?: AiMode; sessionId: string | null; message: string }
 
 
+export type NodeEvent = 'started' | 'stopped' | 'desktop' | 'restarted' | 'exhausted' | 'resumed' |
+  'gap' | 'success' | 'failed' | 'retry' | 'alertError' | 'drainTimeout' | 'startupError' | 'storageError'
+
+export interface NodeHistory {
+  heartbeat: string
+  events: { at: string; kind: NodeEvent }[]
+}
+
 export interface WorkerStatus {
+  independent?: NodeHistory & { enabled: boolean; supported: boolean; error?: string }
+  recoveryError?: string
+  loginStartup?: boolean
   enabled: boolean
   heartbeat: string
-  gap?: { from: string; until: string; pending: string[] }
+  gap?: { from: string; until: string; pending: string[]; recovered?: string[] }
   error?: string
 }
 
+export interface WorkflowInput {
+  mode: 'check' | 'release'
+  sshId: string
+  dbId?: string
+  project?: string
+}
+export interface WorkflowStep {
+  receipt?: { version: number; approvalId: string | null; finishedAt: string }
+  kind: 'host' | 'database' | 'deployment' | 'containers' | 'report'
+  status: 'pending' | 'running' | 'waiting' | 'failed' | 'interrupted' | 'succeeded' | 'cancelled'
+  attempts: number
+  summary: string
+  startedAt?: string
+  finishedAt?: string
+  deployId?: string
+}
+export interface WorkflowRun extends WorkflowInput {
+  id: string
+  source: 'user' | 'agent'
+  targets: { id: string; name: string; type: ConnectionType; updatedAt: string }[]
+  createdAt: string
+  updatedAt: string
+  status: Exclude<WorkflowStep['status'], 'pending'>
+  steps: WorkflowStep[]
+}
+
 export interface DesktopApi {
+  incidents: import('./incidents').IncidentsApi
+  feishu: import('./feishu').FeishuApi
+  workflow: {
+    list: () => Promise<WorkflowRun[]>
+    start: (input: WorkflowInput) => Promise<WorkflowRun>
+    resume: (id: string) => Promise<WorkflowRun>
+    cancel: (id: string) => Promise<WorkflowRun>
+    reconcile: (id: string, deployId: string) => Promise<WorkflowRun>
+  }
   worker: {
     status: () => Promise<WorkerStatus>
+    setLoginStartup: (enabled: boolean) => Promise<WorkerStatus>
+    setIndependent: (enabled: boolean) => Promise<WorkerStatus>
     configure: (enabled: boolean) => Promise<WorkerStatus>
   }
   maintenance: import('./maintenance').MaintenanceApi
@@ -3521,6 +3598,7 @@ export interface DesktopApi {
     run: (input: RunbookRunInput) => Promise<RunbookRunSummary>
     runs: (limit?: number) => Promise<RunbookRunSummary[]>
     runDetail: (runId: string) => Promise<RunbookRunDetail>
+    review: (runId: string, outcome: 'confirmed' | 'not-applied') => Promise<RunbookRunSummary>
   }
   releases: {
     applications: () => Promise<ReleaseApplication[]>

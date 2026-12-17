@@ -17,6 +17,10 @@ export const MAX_MODELS_PER_PROVIDER = 50
 export const MAX_API_KEY_LENGTH = 4096
 export const MAX_BASE_URL_LENGTH = 512
 export const MAX_CONTEXT_WINDOW = 10_000_000
+/** 默认 256K 上下文：低于目录宣称的 1M，避免长期占用却不触发压缩。 */
+export const DEFAULT_CONTEXT_WINDOW = 262_144
+/** 默认单次输出 16K：给 256K 窗口留出压缩触发与摘要生成的空间。 */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 16_384
 
 /** 生成段标记：写入 cordis.patch.yml 的模型配置只允许存在一份。 */
 export const MODEL_SECTION_BEGIN = '# BEGIN OPSWHARF MODELS'
@@ -110,6 +114,8 @@ export function defaultModelSettings(): AiModelSettings {
           {
             id: DEFAULT_MODEL_ID,
             label: 'DeepSeek V4.1 Flash',
+            contextWindow: DEFAULT_CONTEXT_WINDOW,
+            maxTokens: DEFAULT_MAX_OUTPUT_TOKENS,
             input: ['text', 'image']
           }
         ],
@@ -381,6 +387,27 @@ export function findProvider(
   return settings.providers.find((item) => item.providerId === providerId)
 }
 
+/**
+ * 旧配置可能没有容量字段；读取时补齐 DeepSeek 默认 256K / 16K，
+ * 让设置页与运行配置看到同一组值，同时保留用户显式填写的容量。
+ */
+export function withBuiltInModelDefaults(settings: AiModelSettings): AiModelSettings {
+  return {
+    ...settings,
+    providers: settings.providers.map((provider) => {
+      if (provider.source !== 'builtin' || !isDeepSeekProvider(provider.providerId)) return provider
+      return {
+        ...provider,
+        models: provider.models.map((model) => ({
+          ...model,
+          contextWindow: model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+          maxTokens: model.maxTokens ?? DEFAULT_MAX_OUTPUT_TOKENS
+        }))
+      }
+    })
+  }
+}
+
 /** 当前模型是否声明图片输入；最终能力仍以 ACP initialize 为准。 */
 export function activeModelDeclaresImage(settings: AiModelSettings): boolean {
   const active = resolveActiveModel(settings)
@@ -395,14 +422,55 @@ function yamlString(value: string): string {
   return JSON.stringify(value)
 }
 
+/** DeepSeek 内置模型在目录中的通道特性，替换 models 时必须原样保留。 */
+const DEEPSEEK_MODEL_FLAGS: Record<string, { systemPromptUpdate: string; toolUpdate: string }> = {
+  [DEFAULT_MODEL_ID]: {
+    systemPromptUpdate: 'in-history',
+    toolUpdate: 'addition-only'
+  }
+}
+
+/**
+ * DeepSeek 目录默认把上下文窗口声明为 1M，直接使用会长期不触发压缩。
+ * 这里以显式 models 覆盖容量；未填写的模型使用 256K / 16K 默认值。
+ */
+function renderDeepSeekSection(provider: AiProviderConfig, lines: string[]): void {
+  lines.push(
+    '- id: llm-deepseek',
+    '  config:',
+    `    maxTokens: ${DEFAULT_MAX_OUTPUT_TOKENS}`,
+    '    models:'
+  )
+  for (const model of provider.models) {
+    lines.push(`      - id: ${yamlString(model.id)}`)
+    if (model.label && model.label !== model.id) {
+      lines.push(`        name: ${yamlString(model.label)}`)
+    }
+    lines.push(`        contextWindow: ${model.contextWindow ?? DEFAULT_CONTEXT_WINDOW}`)
+    if (model.maxTokens !== undefined) lines.push(`        maxTokens: ${model.maxTokens}`)
+    lines.push(`        inputModalities: [${model.input.join(', ')}]`)
+    const flags = DEEPSEEK_MODEL_FLAGS[model.id]
+    if (flags) {
+      lines.push(`        systemPromptUpdate: ${flags.systemPromptUpdate}`)
+      lines.push(`        toolUpdate: ${flags.toolUpdate}`)
+    }
+  }
+}
+
 /**
  * 渲染写入 cordis.patch.yml 的生成段。
- * 只包含 llm-pi-ai（仅非 DeepSeek 提供商）与 acp 两行，不含任何密钥。
+ * 包含 llm-deepseek（内置 DeepSeek 容量覆盖）、llm-pi-ai（仅非 DeepSeek 提供商）
+ * 与 acp 三行，不含任何密钥。
  */
 export function renderModelPatch(settings: AiModelSettings): string {
   const active = resolveActiveModel(settings)
   const lines: string[] = [MODEL_SECTION_BEGIN]
+  const deepseek = settings.providers.find((item) => isDeepSeekProvider(item.providerId))
   const providers = settings.providers.filter((item) => !isDeepSeekProvider(item.providerId))
+
+  if (deepseek && deepseek.models.length > 0) {
+    renderDeepSeekSection(deepseek, lines)
+  }
 
   if (providers.length > 0) {
     lines.push('- id: llm-pi-ai', '  config:', '    providers:')

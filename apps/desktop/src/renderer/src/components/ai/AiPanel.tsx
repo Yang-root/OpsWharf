@@ -1,4 +1,7 @@
-import { notify } from '../../lib/feedback'
+import { confirmAction, notify } from '../../lib/feedback'
+import { useConnectionStore } from '../../stores/connection.store'
+import { TaskScopePicker } from './TaskScopePicker'
+import { attachmentKey, resolveTargets } from './task-targets'
 import {
   CONTEXT_WARN_KEY,
   CONTEXT_WARN_OPTIONS,
@@ -39,8 +42,8 @@ const MODES: { id: AiMode; label: string }[] = [
 
 const HINT: Record<AiMode, { title: string; body: string }> = {
   copilot: {
-    title: '生成并执行查询',
-    body: '结合当前 SQL 工作区生成只读查询，自动写入查询标签并执行，完整结果直接显示在工作区结果表。'
+    title: '知识问答与 SQL',
+    body: '结合本地知识库回答服务器与容器的操作问题，并生成只读查询；不连接服务器、不执行操作，需要执行请切到 Agent。'
   },
   agent: {
     title: '自主排障',
@@ -143,10 +146,35 @@ export function AiPanel({ onClose }: AiPanelProps) {
 
   const draft = useAiStore((s) => s.drafts[aiMode])
   const updateDraft = useAiStore((s) => s.setDraft)
-  const scopeKey = aiMode + ':' + (activeTab?.connectionId ?? 'none')
+  const taskScope = useAiStore(s => s.taskScope)
+  const taskEpoch = useAiStore(s => s.taskEpoch)
+  const connections = useConnectionStore(s => s.items)
+  const [editingEpoch, setEditingEpoch] = useState<number>()
+  const picking = aiMode === 'agent' && editingEpoch === taskEpoch
+  const invalidScope = aiMode === 'agent' && resolveTargets(taskScope.targets,connections).some(t => !t.valid)
+  const scopeHint = taskScope.targets.length ? '任务范围 · ' + taskScope.targets.length + ' 个连接' : '未授权连接'
+  const scopeKey = attachmentKey(aiMode, taskEpoch, activeTab?.connectionId)
   const [draftFiles, setFiles] = useState<Record<string, AttachmentMeta[]>>({})
   const attachments = draftFiles[scopeKey] ?? []
-  const setAttachments = (items: AttachmentMeta[]) => setFiles(current => ({ ...current, [scopeKey]: items }))
+  const setAttachments = (items: AttachmentMeta[]) => {
+    if (aiMode === 'agent' && useAiStore.getState().taskEpoch !== taskEpoch) return
+    setFiles(current => ({ ...current, [scopeKey]: items }))
+  }
+  useEffect(() => {
+    setFiles(current => Object.fromEntries(Object.entries(current).filter(([key]) =>
+      !key.startsWith('agent:') || key === attachmentKey('agent',taskEpoch))))
+  }, [taskEpoch])
+  async function applyScope(targets: typeof taskScope.targets) {
+    const clear = !!attachments.length || (!!taskScope.incident && !!draft)
+    if (clear && !await confirmAction({
+      title:'切换任务范围？', message:'切换将清空当前草稿和附件。取消可返回原任务。', confirmLabel:'清空并切换'
+    })) return
+    const store = useAiStore.getState()
+    if (store.taskEpoch !== taskEpoch || store.streaming.agent) return
+    if (clear) store.setDraft('agent','')
+    store.setTaskScope({targets})
+    setEditingEpoch(undefined)
+  }
   const setDraft = (text: string): void => {
     updateDraft(aiMode, text)
   }
@@ -269,7 +297,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
     const hasText = draft.trim().length > 0
     const usable = attachments.filter((item) => item.status === 'ready')
     const blocked = attachments.some((item) => item.status === 'failed')
-    if (!ready || streaming || blocked || attachmentDraft.busy) return
+    if (!ready || streaming || blocked || attachmentDraft.busy || picking || invalidScope) return
     if (!hasText && usable.length === 0) return
 
     const text = draft
@@ -288,13 +316,10 @@ export function AiPanel({ onClose }: AiPanelProps) {
           }
         : undefined
 
-    // Agent 默认只允许当前 Tab 的连接；没有打开工作区时显式使用全部连接
     void send(aiMode, text, {
       context,
       attachmentIds,
-      attachmentNames,
-      scopeConnectionIds:
-        aiMode === 'agent' && activeTab ? [activeTab.connectionId] : undefined
+      attachmentNames
     })
   }
 
@@ -389,6 +414,9 @@ export function AiPanel({ onClose }: AiPanelProps) {
 
 
 
+      {aiMode === 'agent' && <TaskScopePicker key={taskEpoch} scope={taskScope} items={connections}
+        disabled={streaming || attachmentDraft.busy} open={picking}
+        changeOpen={open => setEditingEpoch(open ? taskEpoch : undefined)} apply={targets => void applyScope(targets)} />}
       {!configured ? (
         <div className="flex min-h-0 flex-1 items-center justify-center px-6">
           <div className="w-full max-w-[300px] text-center">
@@ -550,9 +578,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                         ? activeSqlTab
                           ? `工作区：${activeSqlTab.title}`
                           : '未关联 SQL 工作区'
-                        : activeTab
-                          ? `作用域：${activeTab.title}`
-                          : '作用域：全部连接'}
+                        : scopeHint}
                     </span>
                   </div>
                 </div>
@@ -741,9 +767,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   ) : null}
                   <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
                     {aiMode === 'agent'
-                      ? activeTab
-                        ? `作用域：${activeTab.title}`
-                        : '作用域：全部连接'
+                      ? scopeHint
                       : activeSqlTab
                         ? `工作区：${activeSqlTab.title}`
                         : '未关联 SQL'}
@@ -842,6 +866,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       onClick={submit}
                       disabled={
                         !ready ||
+                        picking || invalidScope ||
                         attachmentDraft.busy ||
                         !(draft.trim() || attachments.some((item) => item.status === 'ready')) ||
                         attachments.some((item) => item.status === 'failed')

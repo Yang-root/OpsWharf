@@ -1,8 +1,7 @@
 /** Agent 任务允许访问的连接范围。null 表示不限制。 */
 
-/** 规范化作用域：去空白、去重；undefined 表示不限制，空数组表示全部禁止。 */
-export function normalizeScope(ids: readonly string[] | undefined): ReadonlySet<string> | null {
-  if (ids === undefined) return null
+/** 未选择任务目标时禁止访问连接；仅内部显式 null 表示不限制。 */
+export function normalizeScope(ids: readonly string[] = []): ReadonlySet<string> {
   const values = ids
     .filter((id): id is string => typeof id === 'string')
     .map((id) => id.trim())

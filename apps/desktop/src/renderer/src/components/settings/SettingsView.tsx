@@ -1,3 +1,4 @@
+import appIcon from '../../../../../resources/icons/opswharf.svg'
 import { PreferenceBackup } from './PreferenceBackup'
 import { AiModelsSection } from './AiModelsSection'
 import { notify } from '../../lib/feedback'
@@ -361,9 +362,7 @@ export function SettingsView() {
           description="本地直连的 AI 运维工作台。"
         >
           <div className="flex items-center gap-3">
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand text-brand-ink shadow-sm">
-              <Terminal size={20} />
-            </span>
+            <img src={appIcon} width={44} height={44} alt="" className="shrink-0" draggable={false} />
             <div className="min-w-0">
               <p className="text-[12px] font-semibold text-ink">OpsWharf</p>
               <p className="mt-0.5 font-mono text-[12px] text-muted">

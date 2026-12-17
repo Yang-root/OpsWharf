@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   AiApprovalRequest,
+  AgentTaskScope,
   AiEvent,
   AiExpertRole,
   AiGovernancePolicy,
@@ -206,6 +207,10 @@ function assistantMessage(connectionId?: string): AiMessage {
 let subscribed = false
 
 interface AiState {
+  taskScope: AgentTaskScope
+  taskEpoch: number
+  setTaskScope: (scope:AgentTaskScope) => void
+  handoff: (scope:AgentTaskScope,text:string) => boolean
   status: AiStatus | null
   /** 仅在内存中保留草稿，收起面板后仍可继续编辑，不写入会话历史。 */
   drafts: Record<AiMode, string>
@@ -252,6 +257,16 @@ interface AiState {
 }
 
 export const useAiStore = create<AiState>((set, get) => ({
+  taskScope: {targets:[]},
+  taskEpoch: 0,
+  setTaskScope: taskScope => {
+    if (!get().streaming.agent) set(state => ({taskScope,taskEpoch:state.taskEpoch+1}))
+  },
+  handoff: (taskScope,text) => {
+    if (get().streaming.agent || get().starting || get().drafts.agent.trim()) return false
+    set(state => ({taskScope,taskEpoch:state.taskEpoch+1,drafts:{...state.drafts,agent:text}}))
+    return true
+  },
   status: null,
   drafts: { copilot: '', agent: '' },
   setDraft: (mode, text) => set((state) => ({ drafts: { ...state.drafts, [mode]: text } })),
@@ -329,6 +344,7 @@ export const useAiStore = create<AiState>((set, get) => ({
       set({
         status,
         messages: emptyMessages(),
+        taskScope:{targets:[]}, taskEpoch:get().taskEpoch+1,
         sessions: { copilot: null, agent: null },
         starting: false
       })
@@ -371,6 +387,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     clearHistory()
     set({
       status,
+      taskScope:{targets:[]}, taskEpoch:get().taskEpoch+1,
       sessions: { copilot: null, agent: null },
       messages: emptyMessages(),
       streaming: emptyStreaming(),
@@ -388,6 +405,8 @@ export const useAiStore = create<AiState>((set, get) => ({
     try {
       const result = await window.api.ai.start()
       set({
+        ...(sessions.agent && sessions.agent !== result.sessionId ?
+          {taskScope:{targets:[]},taskEpoch:get().taskEpoch+1} : {}),
         sessions: { copilot: result.copilotSessionId, agent: result.sessionId },
         starting: false
       })
@@ -404,6 +423,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     const hasAttachments = (options?.attachmentIds?.length ?? 0) > 0
     if ((!content && !hasAttachments) || get().streaming[mode]) return
 
+    const epoch = get().taskEpoch
     let sessionId = get().sessions[mode]
     if (!sessionId) {
       await get().start()
@@ -411,6 +431,20 @@ export const useAiStore = create<AiState>((set, get) => ({
     }
     if (!sessionId) return
 
+    if (mode === 'agent') {
+      if (epoch !== get().taskEpoch || get().streaming.agent) return
+      if (options?.scopeConnectionIds) {
+        if (get().drafts.agent.trim()) return set({error:'请先处理 Agent 中的草稿，再切换任务范围'})
+        const targets = []
+        for (const id of new Set(options.scopeConnectionIds)) {
+          const target = useConnectionStore.getState().items.find(c => c.id === id)
+          if (!target) return set({error:'连接不存在，请刷新后重试'})
+          targets.push({id,updatedAt:target.updatedAt})
+        }
+        get().setTaskScope({targets})
+      }
+    }
+    const taskScope = get().taskScope
     const context = options?.context
     set((state) => {
       const messages = [...state.messages[mode]]
@@ -447,7 +481,8 @@ export const useAiStore = create<AiState>((set, get) => ({
         await window.api.ai.prompt({
           sessionId,
           text: content,
-          scopeConnectionIds: options?.scopeConnectionIds,
+          scopeConnectionIds: taskScope.targets.map(t => t.id),
+          taskScope,
           attachmentIds: options?.attachmentIds,
           role: get().role
         })

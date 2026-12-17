@@ -1,3 +1,6 @@
+import { containerFacts } from '../domain/container-facts'
+import type { StoredFaultPolicy } from '../domain/fault-history'
+export * from '../domain/fault-history'
 import { createHash } from 'node:crypto'
 import type {
   FaultEventDetail,
@@ -17,8 +20,6 @@ import { assertContainerId } from '../connectors/docker.connector'
 
 /** 恢复预览有效期。 */
 export const FAULT_PREVIEW_TTL_MS = 60_000
-/** 事件最多保留 200 条。 */
-export const FAULT_EVENT_MAX = 200
 /** 每个策略最多声明 20 个容器。 */
 export const FAULT_POLICY_MAX_TARGETS = 20
 
@@ -40,10 +41,7 @@ const STATEFUL_IMAGE = /(mysql|mariadb|postgres|redis|mongo|elasticsearch|rabbit
 
 const CONNECTION_ID = /^[a-zA-Z0-9-]{8,64}$/
 
-/** 持久化策略比对外契约多一个计数日期，用于按自然日重置次数。 */
-export interface StoredFaultPolicy extends FaultPolicy {
-  counterDate: string
-}
+
 
 export interface FaultRuleInput {
   container: {
@@ -74,29 +72,6 @@ export interface FaultRuleResult {
   findings: FaultFinding[]
   conclusion: string
   severity: FaultSeverity
-}
-
-const TERMINAL_STATUSES: readonly FaultEventStatus[] = [
-  'recovered',
-  'failed',
-  'stopped',
-  'interrupted'
-]
-
-const ACTIVE_STATUSES: readonly FaultEventStatus[] = [
-  'open',
-  'diagnosing',
-  'waiting-confirm',
-  'recovering',
-  'verifying'
-]
-
-export function isTerminalFaultStatus(status: FaultEventStatus): boolean {
-  return TERMINAL_STATUSES.includes(status)
-}
-
-export function isActiveFaultStatus(status: FaultEventStatus): boolean {
-  return ACTIVE_STATUSES.includes(status)
 }
 
 const TRANSITIONS: Record<FaultEventStatus, readonly FaultEventStatus[]> = {
@@ -276,7 +251,19 @@ export function faultCooldownUntil(
   return until > now.getTime() ? new Date(until) : null
 }
 
-/** 记录一次实际执行：累加当日次数并刷新触发时间。 */
+/** 防止损坏的额度字段经 NaN 比较绕过次数和冷却限制。 */
+export function validRecoveryQuota(policy: StoredFaultPolicy): boolean {
+  return Number.isInteger(policy.maxPerDay) &&
+    policy.maxPerDay >= FAULT_MAX_PER_DAY_MIN && policy.maxPerDay <= FAULT_MAX_PER_DAY_MAX &&
+    Number.isInteger(policy.cooldownMin) &&
+    policy.cooldownMin >= FAULT_COOLDOWN_MIN_MIN && policy.cooldownMin <= FAULT_COOLDOWN_MAX_MIN &&
+    Number.isInteger(policy.usedToday) && policy.usedToday >= 0 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(policy.counterDate) &&
+    new Date(policy.counterDate).toJSON()?.slice(0, 10) === policy.counterDate &&
+    (policy.lastTriggeredAt === null || Number.isFinite(Date.parse(policy.lastTriggeredAt)))
+}
+
+/** 在提交远端动作前占用当日额度并开始冷却。 */
 export function markPolicyTriggered(
   policy: StoredFaultPolicy,
   now = new Date()
@@ -311,7 +298,7 @@ export function policyAllowsAutoRecover(
   containerId: string,
   env: FaultPolicy['env']
 ): boolean {
-  if (!policy.enabled || !policy.autoRecover) return false
+  if (policy.enabled !== true || policy.autoRecover !== true) return false
   if (env === 'prod' && !policy.prodAutoConfirmedAt) return false
   return policy.targets.some((target) => target.containerId === containerId)
 }
@@ -390,7 +377,8 @@ export function evaluateFaultFindings(input: FaultRuleInput): FaultRuleResult {
   const findings: FaultFinding[] = []
   const { container, metrics, evidenceIds } = input
 
-  if (container.state !== 'running') {
+  const sample = containerFacts(container)
+  if (!sample.running && !sample.completed) {
     findings.push({
       id: 'container-not-running',
       severity: 'critical',
@@ -401,13 +389,13 @@ export function evaluateFaultFindings(input: FaultRuleInput): FaultRuleResult {
     })
   }
 
-  if ((container.restartCount ?? 0) >= 3 || (container.exitCode ?? 0) !== 0) {
+  if ((container.restartCount ?? 0) >= 3 || (sample.exitCode ?? 0) !== 0) {
     findings.push({
       id: 'container-unstable',
       severity: 'warning',
       kind: 'confirmed',
       title: '容器异常退出或反复重启',
-      detail: `重启次数 ${container.restartCount ?? '未知'}，退出码 ${container.exitCode ?? '未知'}`,
+      detail: `重启次数 ${container.restartCount ?? '未知'}，退出码 ${sample.exitCode ?? '未知'}`,
       evidenceIds: [evidenceIds.container, evidenceIds.logs]
     })
   }
@@ -510,15 +498,4 @@ export function evaluateFaultFindings(input: FaultRuleInput): FaultRuleResult {
         : '未发现异常信号'
 
   return { findings, conclusion, severity }
-}
-
-/** 事件列表排序：进行中优先，其次按更新时间倒序。 */
-export function sortFaultEvents<T extends { status: FaultEventStatus; updatedAt: string }>(
-  events: T[]
-): T[] {
-  return [...events].sort((a, b) => {
-    const activeDiff = Number(isActiveFaultStatus(b.status)) - Number(isActiveFaultStatus(a.status))
-    if (activeDiff !== 0) return activeDiff
-    return b.updatedAt.localeCompare(a.updatedAt)
-  })
 }

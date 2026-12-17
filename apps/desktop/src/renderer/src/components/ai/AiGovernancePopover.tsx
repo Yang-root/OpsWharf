@@ -7,7 +7,8 @@ const WRITE_TOOLS = [
   { name: 'ops_mysql_write', label: 'MySQL 写操作', hint: 'INSERT / UPDATE / DELETE' },
   { name: 'ops_postgres_write', label: 'PostgreSQL 写操作', hint: 'INSERT / UPDATE / DELETE' },
   { name: 'ops_redis_write', label: 'Redis 写命令', hint: 'SET / DEL / HSET 等白名单' },
-  { name: 'ops_sftp_write', label: 'SSH 文件写入', hint: '写入用户主目录内的文本文件' }
+  { name: 'ops_sftp_write', label: 'SSH 文件写入', hint: '写入用户主目录内的文本文件' },
+  { name: 'ops_create_inspection_plan', label: '创建巡检计划', hint: '审批后启用仅在工作台留存结果的定时巡检' }
 ] as const
 
 function formatTokens(value: number): string {

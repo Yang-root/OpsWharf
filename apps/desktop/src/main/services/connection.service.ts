@@ -24,8 +24,8 @@ import { testMongoConnection } from '../connectors/mongodb.connector'
 import { parseMongoUri } from '../connectors/mongodb-uri'
 import { isValidFingerprint } from '../connectors/ssh-hostkey'
 import { sslOptionsFor } from '../connectors/tls-options'
-import { readConnections, writeConnections, type StoredConnection } from '../models/connection.repository'
-import { getSecret, listSecretIds, removeSecret, setSecret } from '../models/secret.store'
+import { readConnections, withConnections, nextRevision, type StoredConnection } from '../models/connection.repository'
+import { getSecret, listSecretIds, updateSecrets } from '../models/secret.store'
 import { parsePortableFile, toPortable, type PortableFile } from './connection-io'
 
 type ConnectionBase = Omit<StoredConnection, 'id' | 'createdAt' | 'updatedAt'>
@@ -203,57 +203,64 @@ export async function listConnections(): Promise<ConnectionSummary[]> {
 
 export async function saveConnection(input: ConnectionInput): Promise<ConnectionSummary> {
   const base = await validate(input)
-  const items = await readConnections()
-  const now = new Date().toISOString()
-
-  let saved: StoredConnection
-  if (input.id) {
-    const index = items.findIndex((item) => item.id === input.id)
-    if (index < 0) throw new Error('连接不存在或已被删除')
-    saved = { ...items[index], ...base, updatedAt: now }
-    items[index] = saved
-  } else {
-    saved = { ...base, id: randomUUID(), createdAt: now, updatedAt: now }
-    items.push(saved)
-  }
-
-  await writeConnections(items)
-
-  // SQLite 无凭据，不写入密钥库
-  if (saved.type !== 'sqlite') {
-    if (input.password) {
-      await setSecret(saved.id, input.password)
+  return withConnections(async (items, replace) => {
+    const index = items.findIndex(item => item.id === input.id)
+    const current = items[index]
+    if (input.id && !current) throw new Error('连接不存在或已被删除')
+    if (current && (!input.expectedUpdatedAt || current.updatedAt !== input.expectedUpdatedAt)) {
+      throw new Error('连接已更新，请刷新列表后重新编辑')
     }
-    if (input.privateKey) {
-      await setSecret(`${saved.id}:privateKey`, input.privateKey)
-    }
-    if (input.passphrase) {
-      await setSecret(`${saved.id}:passphrase`, input.passphrase)
-    }
-  }
+    const now = new Date().toISOString()
+    const saved: StoredConnection = current
+      ? { ...current, ...base, updatedAt: nextRevision(current.updatedAt) }
+      : { ...base, id: randomUUID(), createdAt: now, updatedAt: now }
+    const next = [...items]
+    if (current) next[index] = saved
+    else next.push(saved)
 
-  const secretIds = await listSecretIds()
-  return {
-    ...saved,
-    group: saved.group ?? '',
-    filePath: saved.filePath ?? '',
-    mongoUri: saved.mongoUri ?? '',
-    tlsMode: saved.tlsMode ?? 'disable',
-    tlsCa: saved.tlsCa ?? '',
-    hostKeyFingerprint: saved.hostKeyFingerprint ?? '',
-    hasSecret: secretIds.has(saved.id),
-    hasPrivateKey: secretIds.has(`${saved.id}:privateKey`)
-  }
+    const changes: [string, string][] = []
+    if (saved.type !== 'sqlite') {
+      if (input.password) changes.push([saved.id, input.password])
+      if (input.privateKey) changes.push([saved.id + ':privateKey', input.privateKey])
+      if (input.passphrase) changes.push([saved.id + ':passphrase', input.passphrase])
+    }
+    await replace(next)
+    let secretIds: Set<string>
+    try {
+      secretIds = changes.length ? await updateSecrets(changes) : await listSecretIds()
+    } catch {
+      try {
+        await replace(items)
+      } catch {
+        throw new Error('凭据未更新，连接配置回退失败，请暂停使用并核对配置')
+      }
+      throw new Error('凭据保存失败，连接配置已回退，请检查系统加密和文件权限后重试')
+    }
+    return {
+      ...saved,
+      group: saved.group ?? '',
+      filePath: saved.filePath ?? '',
+      mongoUri: saved.mongoUri ?? '',
+      tlsMode: saved.tlsMode ?? 'disable',
+      tlsCa: saved.tlsCa ?? '',
+      hostKeyFingerprint: saved.hostKeyFingerprint ?? '',
+      hasSecret: secretIds.has(saved.id),
+      hasPrivateKey: secretIds.has(`${saved.id}:privateKey`)
+    }
+  })
 }
 
 export async function removeConnection(id: string): Promise<void> {
-  const items = await readConnections()
-  const next = items.filter((item) => item.id !== id)
-  if (next.length === items.length) throw new Error('连接不存在')
-  await writeConnections(next)
-  await removeSecret(id)
-  await removeSecret(`${id}:privateKey`)
-  await removeSecret(`${id}:passphrase`)
+  await withConnections(async (items, replace) => {
+    const next = items.filter((item) => item.id !== id)
+    if (next.length === items.length) throw new Error('连接不存在')
+    await replace(next)
+    try {
+      await updateSecrets([[id, null], [id + ':privateKey', null], [id + ':passphrase', null]])
+    } catch {
+      throw new Error('连接已删除，但本地加密凭据清理失败，请检查密钥库文件权限')
+    }
+  })
 }
 
 /** 测试连接的 TLS 选项：与保存走同一套校验，verify-* 缺 CA 直接报错。 */
@@ -463,24 +470,25 @@ export async function importConnections(): Promise<ConnectionImportResult> {
   const { items, skipped } = parsePortableFile(parsed)
   if (items.length === 0) return { imported: 0, skipped }
 
-  const existing = await readConnections()
-  const keys = new Set(existing.map(dedupeKey))
-  const now = new Date().toISOString()
-  const next = [...existing]
-  let imported = 0
-  let duplicated = 0
+  return withConnections(async (existing, replace) => {
+    const keys = new Set(existing.map(dedupeKey))
+    const now = new Date().toISOString()
+    const next = [...existing]
+    let imported = 0
+    let duplicated = 0
 
-  for (const item of items) {
-    const key = dedupeKey(item)
-    if (keys.has(key)) {
-      duplicated += 1
-      continue
+    for (const item of items) {
+      const key = dedupeKey(item)
+      if (keys.has(key)) {
+        duplicated += 1
+        continue
+      }
+      keys.add(key)
+      next.push({ ...item, id: randomUUID(), createdAt: now, updatedAt: now })
+      imported += 1
     }
-    keys.add(key)
-    next.push({ ...item, id: randomUUID(), createdAt: now, updatedAt: now })
-    imported += 1
-  }
 
-  if (imported > 0) await writeConnections(next)
-  return { imported, skipped: skipped + duplicated }
+    if (imported > 0) await replace(next)
+    return { imported, skipped: skipped + duplicated }
+  })
 }

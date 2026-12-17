@@ -159,6 +159,7 @@ export function ConnectionTree() {
   }
 
   function openItem(item: ConnectionSummary): void {
+    useUiStore.getState().setView('workbench')
     if (item.type === 'mysql' || item.type === 'postgres' || item.type === 'sqlite') {
       openSqlTab(item)
     } else if (item.type === 'mongodb') openMongoTab(item)

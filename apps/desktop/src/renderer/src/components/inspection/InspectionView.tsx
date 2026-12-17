@@ -281,6 +281,10 @@ function ReportItem({ item }: { item: InspectionReportItem }) {
 
         {item.ok && item.metrics && <MetricsView metrics={item.metrics} />}
 
+        {item.containerSample && <p className="mb-2 text-[12px] text-muted">
+          Docker ps · {new Date(item.containerSample.collectedAt).toLocaleString()} · 连接修订 {item.containerSample.targetRevision}
+          {item.containerSample.missing && <span className="text-warn"> · {item.containerSample.missing}</span>}
+        </p>}
         {item.ok && item.containers && <ContainerTable containers={item.containers} />}
       </div>
     </details>

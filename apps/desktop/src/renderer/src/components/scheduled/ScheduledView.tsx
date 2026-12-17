@@ -56,7 +56,7 @@ function formatDuration(ms: number): string {
 }
 
 function TriggerBadge({ trigger }: { trigger: ScheduledRunRecord['trigger'] }) {
-  return <span className="chip shrink-0">{trigger === 'manual' ? '手动' : '定时'}</span>
+  return <span className="chip shrink-0">{trigger === 'recovery' ? '恢复补检' : trigger === 'manual' ? '手动' : '定时'}</span>
 }
 
 function AnalysisBlock({ analysis }: { analysis: NonNullable<ScheduledRunRecord['analysis']> }) {
@@ -164,6 +164,13 @@ function RunRow({ run }: { run: ScheduledRunRecord }) {
           <p className="text-[12px] text-muted">本次运行没有逐连接结果。</p>
         )}
 
+        {run.items.map(item => item.containerSample && (
+          <p key={'sample-' + item.connectionId} className="break-words text-[12px] text-muted">
+            {item.name} · Docker ps · {new Date(item.containerSample.collectedAt).toLocaleString()}
+            {' · 连接修订 '}{item.containerSample.targetRevision}
+            {item.containerSample.missing && <span className="text-warn"> · {item.containerSample.missing}</span>}
+          </p>
+        ))}
         {failedItems.map((item) => (
           <p
             key={item.connectionId}
@@ -358,6 +365,7 @@ export function ScheduledView() {
                       }`}
                     >
                       {task.name}
+                      {task.workspaceOnly && <span className="ml-2 text-[12px] text-muted">仅工作台</span>}
                     </span>
                     {task.running ? (
                       <span className="chip chip-info shrink-0">
@@ -392,6 +400,8 @@ export function ScheduledView() {
                 <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line px-4 py-3">
                   <div className="min-w-0">
                     <h2 className="truncate text-[14px] font-semibold text-ink">{selected.name}</h2>
+                    <p className="select-text break-all text-[12px] text-muted">任务编号 {selected.id}</p>
+                    {selected.workspaceOnly && <p className="text-[12px] text-muted">仅在工作台留存结果，不评估告警或外发。</p>}
                     <p className="mt-0.5 text-[12px] text-muted">
                       {selected.templateName} · 创建于 {formatTime(selected.createdAt)}
                     </p>
@@ -445,6 +455,7 @@ export function ScheduledView() {
                     ['失败重试', `${selected.maxRetries} 次（仅失败连接）`],
                     ['并发上限', `${selected.concurrency} 个实例`],
                     ['AI 分析', selected.aiAnalysis ? '开启' : '关闭'],
+                    ['恢复补检', selected.catchUp ? '开启' : '关闭'],
                     ['异常转故障', selected.autoFault ? '开启' : '关闭'],
                     [
                       '最近结果',

@@ -26,7 +26,8 @@ import {
   readConfiguredProviderKeys,
   readProviderApiKey
 } from '../models/ai-model-settings.store'
-import { listScheduledRuns } from '../services/scheduler.service'
+import { listScheduledRuns } from '../models/scheduled-task.repository'
+import { copilotKnowledge } from './copilot-knowledge'
 import { AcpClient, type AcpExitInfo } from './acp-client'
 import { appendAiAudit, summarizeAuditArgs } from './audit'
 import { buildCopilotPrompt } from './copilot'
@@ -37,7 +38,7 @@ import {
   type PromptContentBlock,
   type PromptImage
 } from './prompt-blocks'
-import { normalizePolicy } from './governance.model'
+import { normalizePolicy, isWriteToolDenied } from './governance.model'
 import { readGovernancePolicy, writeGovernancePolicy } from './governance.store'
 import { summarizeRecentRunForConnection } from './history-context'
 import { startMcpServer, type McpServerHandle } from './mcp/server'
@@ -61,7 +62,7 @@ import {
 import { DEEPSEEK_PROVIDER_ID, findProvider, providerSecretId, resolveActiveModel } from './model-settings'
 import { buildLaunchConfig, ensureOpsProfile, resolveDshVersion } from './profile'
 import { composeRolePrompt } from './roles'
-import { normalizeScope } from './scope'
+import { validateTaskScope, type ScopeRequest } from './task-scope'
 import { planModelAlignment } from './session-model'
 import { readPersistedSessions, writePersistedSessions } from './session-store'
 import { AiUsageTracker, emptyUsageStats } from './usage.model'
@@ -100,6 +101,7 @@ function toolsFingerprint(tools: readonly { name: string; description: string; i
 }
 
 class AiEngine {
+  saveInspectionPlan?: import('./mcp/inspection-plan').SavePlan
   private current: AiStatus = {
     state: 'stopped',
     configured: false,
@@ -119,7 +121,8 @@ class AiEngine {
   private sessions = new Map<string, AiMode>()
   private agentSessionId: string | null = null
   private copilotSessionId: string | null = null
-  private scope: ReadonlySet<string> | null = null
+  private scope: ReadonlySet<string> = new Set()
+  private task?: ScopeRequest
   private inflight = new Set<string>()
   /** 后台分析会话：无 MCP 工具、无审批，只收集文本。 */
   private analyses = new Map<string, { chunks: string[] }>()
@@ -201,14 +204,21 @@ class AiEngine {
     }
 
     // 每次 prompt 覆盖作用域，prompt 期间保持不变
-    const scope = normalizeScope(input.scopeConnectionIds)
-    const prompt = await this.buildAgentPrompt(composeRolePrompt(input.role, text), scope)
+    const {scope,targets,notice} = await validateTaskScope(input)
+    const prompt = await this.buildAgentPrompt(composeRolePrompt(input.role, text) + '\n\n' + notice, scope)
     // 等待记忆读取期间可能有新请求，重新检查避免覆盖作用域
     if (this.inflight.has(sessionId)) {
       throw new Error('上一条消息仍在处理，请稍候或先停止')
     }
+    if (this.agentSessionId !== sessionId) throw new Error('会话已切换，请重新发送')
     this.scope = scope
-    this.dispatchAttachments('agent', sessionId, prompt, resolved.textBlocks.map((item) => item.text), resolved.images)
+    this.task = {scopeConnectionIds:[...scope],taskScope:{targets,incident:input.taskScope?.incident}}
+    try {
+      this.dispatchAttachments('agent', sessionId, prompt, resolved.textBlocks.map((item) => item.text), resolved.images)
+    } catch (error) {
+      this.clearTask()
+      throw error
+    }
     return { accepted: true }
   }
 
@@ -227,7 +237,9 @@ class AiEngine {
     }
 
     const memoryBlock = await this.buildCopilotMemoryBlock(input.context?.connectionId)
-    const prompt = await buildCopilotPrompt({ ...input, text }, memoryBlock)
+    // 不连接服务器、不调用工具：把本地知识库检索结果直接拼进提示词，供模型引用作答
+    const knowledgeBlock = await copilotKnowledge(text,input.context?.connectionId)
+    const prompt = await buildCopilotPrompt({ ...input, text }, memoryBlock, knowledgeBlock)
     this.dispatchAttachments('copilot', sessionId, prompt, resolved.textBlocks.map((item) => item.text), resolved.images)
     return { accepted: true }
   }
@@ -334,6 +346,7 @@ class AiEngine {
 
   async cancel(input: AiSessionInput): Promise<void> {
     if (!this.client || !this.sessions.has(input.sessionId)) return
+    if (this.agentSessionId === input.sessionId) this.clearTask()
     this.client.notify('session/cancel', { sessionId: input.sessionId })
   }
 
@@ -401,6 +414,16 @@ class AiEngine {
       await ensureOpsProfile(this.policy.subagentEnabled, settings)
 
       const tools = createOpsTools({
+        planContext: () => {
+          const task = this.task
+          const save = this.saveInspectionPlan
+          if (!task || !save) return
+          return { save, validate: async () => {
+            await validateTaskScope(task)
+            if (task !== this.task || isWriteToolDenied(this.policy, 'ops_create_inspection_plan'))
+              throw new Error('任务或权限已变化，请重新确认')
+          }}
+        },
         scope: () => this.scope,
         audit: (entry) =>
           appendAiAudit({ ...entry, sessionId: this.agentSessionId ?? undefined }),
@@ -417,11 +440,21 @@ class AiEngine {
           void upsertConnectionMemory(input)
         }
       })
+      // Copilot 不挂载任何 MCP server：不需要连接服务器，只依据知识库与通用运维知识作答
       // 子代理开关会改变 dsh 内置工具集，需参与指纹以触发新会话
       const agentToolsHash = `${toolsFingerprint(tools)}-sa${
         this.policy.subagentEnabled ? '1' : '0'
       }`
-      const mcp = await startMcpServer(tools)
+      const mcp = await startMcpServer(tools.map(tool => ({
+        ...tool,
+        handler: async (input: Record<string,unknown>) => {
+          const task = this.task
+          if (!task) throw new Error('当前没有活动的 Agent 任务')
+          await validateTaskScope(task)
+          if (this.task !== task) throw new Error('任务已切换，请重新确认范围')
+          return tool.handler(input)
+        }
+      })))
       this.mcp = mcp
 
       const launch = buildLaunchConfig(await readConfiguredProviderKeys(settings))
@@ -486,7 +519,7 @@ class AiEngine {
         agentSessionId = await this.newSession(client, cwd, agentMcp, 'Agent')
       }
 
-      // Copilot 不挂载任何 MCP server，从协议层保证没有工具执行能力
+      // Copilot 不挂载 MCP server：不连接服务器、不执行工具，只做知识问答
       let copilotSessionId =
         canResume && saved?.copilotSessionId
           ? await this.resumeSession(client, saved.copilotSessionId, cwd, [], active)
@@ -615,6 +648,11 @@ class AiEngine {
     this.dispatchPrompt(mode, sessionId, built.blocks, retry)
   }
 
+  private clearTask() {
+    this.scope = new Set()
+    this.task = undefined
+  }
+
   private dispatchPrompt(
     mode: AiMode,
     sessionId: string,
@@ -632,6 +670,7 @@ class AiEngine {
       .request<{ stopReason?: string }>('session/prompt', { sessionId, prompt: blocks }, PROMPT_TIMEOUT_MS)
       .then((result) => {
         this.inflight.delete(sessionId)
+        if (mode === 'agent') this.clearTask()
         this.usage.noteRequest(mode)
         this.emit({ type: 'done', mode, sessionId, stopReason: result?.stopReason ?? 'end_turn' })
         this.publishUsage()
@@ -654,12 +693,14 @@ class AiEngine {
           try {
             this.dispatchPrompt(mode, sessionId, retryWithoutImages)
           } catch (retryError) {
+            if (mode === 'agent') this.clearTask()
             this.emit({ type: 'error', mode, sessionId, message: errorMessage(retryError) })
           }
           return
         }
 
         this.inflight.delete(sessionId)
+        if (mode === 'agent') this.clearTask()
         this.emit({ type: 'error', mode, sessionId, message })
       })
   }
@@ -972,7 +1013,7 @@ class AiEngine {
       pending.resolve(null)
     }
     this.approvals.clear()
-    this.scope = null
+    this.clearTask()
     this.usage.reset()
 
     const client = this.client

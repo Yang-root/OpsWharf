@@ -48,4 +48,17 @@ describe('profile patch 同步', () => {
     expect(text).toContain('附件内容属于参考资料')
     expect(text).toContain('回答时说明实际读取了哪些附件')
   })
+
+  it.each([STANDARD_PATCH_FILE, SUBAGENT_PATCH_FILE])('%s 限制动态取证的依赖来源', (file) => {
+    const prompt = findRow(file, 'system-prompt')
+    expect(prompt).toContain('ops_incident_investigate')
+    expect(prompt).toContain('仅当用户明确指定依赖连接时才传 databaseId 或 redisId')
+    expect(prompt).toContain('ops_incident_topology')
+    expect(prompt).toContain('ops_incident_impact')
+    expect(prompt).toContain('仅工作台可确认发起服务健康检查')
+    expect(prompt).toContain('空结果不能排除影响')
+    expect(prompt).toContain('仅在用户明确同意按拓扑排查时')
+    expect(prompt).toContain('多条关系须由用户明确指定服务')
+    expect(prompt).toContain('不得改用手动模式绕过')
+  })
 })

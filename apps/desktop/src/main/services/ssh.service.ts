@@ -42,7 +42,7 @@ import {
   writeSshFile,
   type SshTarget
 } from '../connectors/ssh.connector'
-import { readConnections, rememberHostKey, type StoredConnection } from '../models/connection.repository'
+import { readConnections, withConnections, rememberHostKey, type StoredConnection } from '../models/connection.repository'
 import { getSecret } from '../models/secret.store'
 import {
   assertMkdirName,
@@ -82,32 +82,33 @@ export interface ResolvedSshTarget {
 }
 
 export async function resolveSshTarget(connectionId: string): Promise<ResolvedSshTarget> {
-  const items = await readConnections()
-  const connection = items.find((item) => item.id === connectionId)
-  if (!connection) throw new Error('连接不存在')
-  if (connection.type !== 'ssh') throw new Error('该连接不是 SSH 类型')
+  return withConnections(async (items) => {
+    const connection = items.find((item) => item.id === connectionId)
+    if (!connection) throw new Error('连接不存在')
+    if (connection.type !== 'ssh') throw new Error('该连接不是 SSH 类型')
 
-  const password = (await getSecret(connection.id)) ?? ''
-  const privateKey = (await getSecret(`${connection.id}:privateKey`)) ?? ''
-  const passphrase = (await getSecret(`${connection.id}:passphrase`)) ?? ''
-  if (!password && !privateKey) throw new Error('该连接未保存密码或私钥，请编辑连接后补充')
+    const password = (await getSecret(connection.id)) ?? ''
+    const privateKey = (await getSecret(`${connection.id}:privateKey`)) ?? ''
+    const passphrase = (await getSecret(`${connection.id}:passphrase`)) ?? ''
+    if (!password && !privateKey) throw new Error('该连接未保存密码或私钥，请编辑连接后补充')
 
-  return {
-    connection,
-    target: {
-      host: connection.host,
-      port: connection.port,
-      username: connection.username,
-      password,
-      privateKey,
-      passphrase,
-      hostKeyFingerprint: connection.hostKeyFingerprint ?? '',
-      // 首次连接拿到指纹：立即落盘并留审计；已有指纹时仓库层拒绝覆盖
-      onTrustHostKey: (info) => {
-        void trustHostKey(connection, info)
+    return {
+      connection,
+      target: {
+        host: connection.host,
+        port: connection.port,
+        username: connection.username,
+        password,
+        privateKey,
+        passphrase,
+        hostKeyFingerprint: connection.hostKeyFingerprint ?? '',
+        // 首次连接拿到指纹：立即落盘并留审计；已有指纹时仓库层拒绝覆盖
+        onTrustHostKey: (info) => {
+          void trustHostKey(connection, info).catch(() => console.warn('SSH 主机指纹未能保存，请重新核对'))
+        }
       }
     }
-  }
+  })
 }
 
 /** 只读取主机公钥指纹：只接受 host/port，不接收用户名与密码。 */
@@ -139,7 +140,7 @@ async function trustHostKey(
   connection: StoredConnection,
   info: { fingerprint: string; algorithm: string }
 ): Promise<void> {
-  const saved = await rememberHostKey(connection.id, info.fingerprint)
+  const saved = await rememberHostKey(connection.id, info.fingerprint, connection.updatedAt)
   if (!saved) return
 
   void appendAiAudit({

@@ -1,3 +1,5 @@
+import appIcon from '../../../../../resources/icons/opswharf.svg'
+import { ContinueTasks } from '../layout/ContinueTasks'
 import {
   Boxes,
   Command,
@@ -10,7 +12,6 @@ import {
   Server,
   Settings2,
   Sparkles,
-  Terminal,
   X
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -25,6 +26,7 @@ import { SqlWorkspace } from './SqlWorkspace'
 import { SshWorkspace } from './SshWorkspace'
 
 function WelcomeHome() {
+  const visible = useUiStore(s => s.view === 'workbench')
   const items = useConnectionStore((s) => s.items)
   const openSqlTab = useWorkspaceStore((s) => s.openSqlTab)
   const openRedisTab = useWorkspaceStore((s) => s.openRedisTab)
@@ -40,7 +42,7 @@ function WelcomeHome() {
   const actions = [
     {
       label: '新建连接',
-      hint: 'MySQL / PostgreSQL / SQLite / MongoDB / Redis / SSH',
+      hint: '数据库、Redis 或 SSH 主机',
       icon: Plus,
       run: requestNewConnection
     },
@@ -65,15 +67,13 @@ function WelcomeHome() {
   ]
 
   return (
-    <div className="flex h-full items-center justify-center overflow-y-auto p-8">
-      <div className="w-full max-w-[560px]">
+    <div className="flex h-full justify-center overflow-y-auto p-6">
+      <div className="my-auto w-full max-w-[560px]">
         <div className="text-center">
-          <div className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-2xl bg-brand text-brand-ink shadow-lg">
-            <Terminal size={24} />
-          </div>
-          <h1 className="text-[18px] font-semibold tracking-tight text-ink">开始你的工作</h1>
+          {visible && <img src={appIcon} alt="" width={56} height={56} draggable={false} className="mx-auto mb-4" />}
+          <h1 className="text-[18px] font-semibold tracking-tight text-ink">OpsWharf</h1>
           <p className="mx-auto mt-1.5 max-w-sm text-[12px] leading-5 text-muted">
-            在一个工作台完成数据库查询、Redis 检索、SSH 排障与 AI 协作。
+            本地直连的 AI 运维工作台
           </p>
         </div>
 
@@ -99,6 +99,7 @@ function WelcomeHome() {
           })}
         </div>
 
+        {visible && <ContinueTasks hideEmpty />}
         {recent.length > 0 && (
           <div className="mt-8">
             <p className="mb-2 text-[12px] font-medium tracking-wide text-muted">快速连接</p>
@@ -119,6 +120,7 @@ function WelcomeHome() {
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      setView('workbench')
                       if (
                         item.type === 'mysql' ||
                         item.type === 'postgres' ||

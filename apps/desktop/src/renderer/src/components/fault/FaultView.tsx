@@ -272,7 +272,7 @@ function RecoveryCard({
         </label>
       )}
       <p className="mt-2 text-[11px] text-muted">
-        重启成功不等于服务恢复；执行后会按观察窗口验证，失败将转人工。
+        提交重启前扣除一次额度，执行失败也会进入冷却。健康验证通过后才标记为已恢复。
       </p>
       <div className="mt-2 flex justify-end gap-2">
         <button type="button" className="btn btn-secondary h-7 text-[12px]" onClick={onCancel}>
@@ -763,7 +763,8 @@ function PolicyDialog({
                 </label>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div>
+                <div className="flex items-center gap-2">
                 <input
                   id="fault-policy-auto"
                   type="checkbox"
@@ -773,7 +774,10 @@ function PolicyDialog({
                 <label htmlFor="fault-policy-auto" className="text-[12px] text-ink">
                   预授权自动重启一次
                 </label>
-                <span className="text-[11px] text-muted">有状态容器与证据不足时不会自动执行</span>
+                </div>
+                <p className="ml-5 mt-1 text-[11px] leading-4 text-muted">
+                  仅监测和巡检事件可自动执行。有状态风险或证据不足时转人工。人工与自动重启共用当日额度，提交前计次，失败也会冷却。
+                </p>
               </div>
 
               {connection?.env === 'prod' && (
@@ -847,7 +851,7 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
   async function handleStop(): Promise<void> {
     const accepted = await confirmAction({
       title: '停止故障处理',
-      message: '停止后事件转人工，不会自动重试重启。',
+      message: '停止后转人工，不会撤回已提交的重启动作。请核对远端状态。',
       confirmLabel: '停止并转人工',
       danger: true
     })
@@ -950,11 +954,11 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
               </p>
             )}
             {detail.autoRecovered && (
-              <p className="mt-2 text-[11px] text-muted">本次恢复由策略自动执行，审计已记录策略 ID。</p>
+              <p className="mt-2 text-[11px] text-muted">策略已授权自动尝试重启，请以健康验证结果为准。</p>
             )}
           </section>
 
-          {preview && (
+          {preview && preview.eventId === detail.id && detail.status === 'waiting-confirm' && (
             <RecoveryCard
               preview={preview}
               busy={busy}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DiagnosisStep, SshMetrics } from '../../shared/api'
 import {
+  triageReason,
   LONG_QUERY_SECONDS,
   buildConclusion,
   evaluateFindings,
@@ -267,5 +268,27 @@ describe('结论生成', () => {
     expect(formatDuration(30)).toBe('30 秒')
     expect(formatDuration(120)).toBe('2 分钟')
     expect(formatDuration(3660)).toBe('1 小时 1 分钟')
+  })
+})
+
+describe('按证据追加检查', () => {
+  const ids = DIAGNOSIS_STEP_IDS
+  const host: DiagnosisStep = { ...step(ids.sshMetrics, { loadPerCpu: 0.4 }), kind: 'ssh-metrics' }
+  const db = step(ids.dbStatus, { connectionPercent: 40 })
+  it('正常时不读取日志和会话正文', () => {
+    expect(triageReason(ids.systemLog, [host, db])).toBeNull()
+    expect(triageReason(ids.dbActivity, [host, db])).toBeNull()
+  })
+  it('只追加与异常相关的证据', () => {
+    const lock = step(ids.dbLocks, { lockWaitCount: 2 })
+    expect(triageReason(ids.dbActivity, [host, db, lock])).toContain('锁等待')
+    expect(triageReason(ids.systemLog, [host, db, lock])).toBeNull()
+    expect(triageReason(ids.dbActivity, [step(ids.dbCapacity, { connectionPercent: 76 })])).toContain('连接')
+  })
+  it('主机过载同时核对会话，采集失败不误判正常', () => {
+    const busy = { ...host, signals: { loadPerCpu: 2 } }
+    expect(triageReason(ids.systemLog, [busy])).toContain('负载')
+    expect(triageReason(ids.dbActivity, [busy, db])).toContain('负载')
+    expect(triageReason(ids.dbActivity, [step(ids.dbStatus, undefined, 'error')])).toContain('不完整')
   })
 })

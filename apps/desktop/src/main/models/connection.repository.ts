@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import type { ConnectionType, Environment, TlsMode } from '../../shared/api'
 import { readJsonFile, writeJsonFile } from './json-file'
+import { withConfigLock } from './config-lock'
 
 export interface StoredConnection {
   id: string
@@ -40,11 +41,26 @@ function storePath(): string {
 
 export async function readConnections(): Promise<StoredConnection[]> {
   const file = await readJsonFile<StoreFile>(storePath(), { version: 1, connections: [] })
-  return Array.isArray(file.connections) ? file.connections : []
+  if (!Array.isArray(file?.connections)) throw new Error('连接配置损坏，请恢复备份')
+  return file.connections
 }
 
-export async function writeConnections(items: StoredConnection[]): Promise<void> {
+async function replaceConnections(items: StoredConnection[]): Promise<void> {
   await writeJsonFile(storePath(), { version: 1, connections: items })
+}
+
+export function writeConnections(items: StoredConnection[]): Promise<void> {
+  return withConfigLock('connections', () => replaceConnections(items))
+}
+
+export function withConnections<T>(
+  operation: (items: StoredConnection[], replace: typeof replaceConnections) => Promise<T>
+): Promise<T> {
+  return withConfigLock('connections', async () => operation(await readConnections(), replaceConnections))
+}
+
+export function nextRevision(previous: string): string {
+  return new Date(Math.max(Date.now(), (Date.parse(previous) || 0) + 1)).toISOString()
 }
 
 /**
@@ -52,14 +68,13 @@ export async function writeConnections(items: StoredConnection[]): Promise<void>
  * 覆盖等于取消锁定，会让中间人攻击在第二次连接时"自动通过"。
  * 返回是否真的写入。
  */
-export async function rememberHostKey(connectionId: string, fingerprint: string): Promise<boolean> {
-  const items = await readConnections()
-  const index = items.findIndex((item) => item.id === connectionId)
-  if (index < 0) return false
-  const current = items[index].hostKeyFingerprint ?? ''
-  if (current) return false
-
-  items[index] = { ...items[index], hostKeyFingerprint: fingerprint, updatedAt: new Date().toISOString() }
-  await writeConnections(items)
-  return true
+export function rememberHostKey(connectionId: string, fingerprint: string, revision: string): Promise<boolean> {
+  return withConnections(async (items, replace) => {
+    const item = items.find((entry) => entry.id === connectionId)
+    if (!item || item.type !== 'ssh' || item.hostKeyFingerprint || item.updatedAt !== revision) return false
+    item.hostKeyFingerprint = fingerprint
+    item.updatedAt = nextRevision(item.updatedAt)
+    await replace(items)
+    return true
+  })
 }

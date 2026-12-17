@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -118,7 +118,7 @@ describe('fault.repository 事件', () => {
     expect(await listFaultEvents({ connectionId: 'other' })).toHaveLength(0)
   })
 
-  it('最多保留 200 条且优先保留进行中事件', async () => {
+  it('列表最多显示 200 条且优先保留进行中事件', async () => {
     for (let i = 0; i < 205; i++) {
       const status = i < 5 ? 'open' : 'recovered'
       await saveFaultEvent(
@@ -138,6 +138,30 @@ describe('fault.repository 事件', () => {
     const record = await getFaultEvent('running-1')
     expect(record?.status).toBe('interrupted')
     expect(record?.handover).toContain('中断')
+  })
+
+  it('201 个活动事件均可读取，按容器去重先筛选再截断', async () => {
+    const file = join(paths.userData, 'fault-events.json')
+    const active = Array.from({length: 201}, (_,i) => ({
+      ...detail('active-' + i), targetContainerId: 'container-' + i
+    }))
+    await writeFile(file, JSON.stringify(active))
+    await saveFaultEvent(detail('latest', 'recovered'))
+    for (const row of active) expect((await getFaultEvent(row.id))?.status).toBe('open')
+    const matches = await listFaultEvents({ connectionId: 'conn-ssh-1', targetContainerId: 'container-200', limit: 1 })
+    expect(await listFaultEvents({includeAllActive:true,limit:1})).toHaveLength(202)
+    expect(matches[0]?.id).toBe('active-200')
+    expect((await getFaultEvent('latest'))?.status).toBe('recovered')
+  }, 15000)
+
+  it('损坏的历史不能被新事件覆盖', async () => {
+    const file = join(paths.userData, 'fault-events.json')
+    for (const bad of ['[', '{}', '[{}]', JSON.stringify([detail('same'),detail('same')])]) {
+      await writeFile(file, bad)
+      await expect(saveFaultEvent(detail('new'))).rejects.toThrow()
+      expect(await readFile(file,'utf8')).toBe(bad)
+    }
+    await writeFile(file,'[]')
   })
 })
 
