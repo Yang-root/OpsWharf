@@ -20,6 +20,4 @@ export function resolveTargets(targets: Target[], items: Connection[]) {
   })
 }
 
-export function attachmentKey(mode: 'agent' | 'copilot', epoch: number, connectionId?: string) {
-  return mode + ':' + (mode === 'agent' ? epoch : connectionId ?? 'none')
-}
+export { attachmentKey } from '../../lib/draft-files'

@@ -1,3 +1,4 @@
+import { hostSummary } from '../../../shared/host-metrics'
 import { createQueryArtifacts } from './query-artifacts'
 import { createInspectionPlan, planSchema, type SavePlan } from './inspection-plan'
 import { randomUUID } from 'node:crypto'
@@ -825,16 +826,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
       const keys = numberText('returnedKeys')
       return keys ? `扫描到 ${keys} 个键` : undefined
     }
-    if (name === 'ops_ssh_metrics') {
-      const load = numberText('load1')
-      const used = numberText('memoryUsed')
-      const total = numberText('memoryTotal')
-      const memory =
-        used && total && Number(total) > 0
-          ? String(Math.round((Number(used) / Number(total)) * 100))
-          : null
-      return `负载 ${load ?? '—'}，内存 ${memory ?? '—'}%`
-    }
+    if (name === 'ops_ssh_metrics') return hostSummary(data)
     if (name === 'ops_mysql_write') {
       const affected = numberText('affectedRows')
       return affected ? `影响 ${affected} 行` : undefined
@@ -2849,7 +2841,7 @@ export function createOpsTools(options: OpsToolOptions): McpToolDefinition[] {
     },
     {
       name: 'ops_incident_analysis',
-      description: '分析指定事件的本地诊断、历史故障、发布和知识引用。先用 ops_incident_brief 获取事件、版本及连接。只读本机记录，不连接目标。回答时区分已观测事实、待验证假设和证据缺口，不能把时间相关当成根因。',
+      description: '分析指定事件的本地诊断、最近动态取证、历史故障、发布和知识引用。先用 ops_incident_brief 获取事件、版本及连接。只读本机记录，不连接目标。回答时区分已观测事实、待验证假设和证据缺口，不能把时间相关当成根因。',
       inputSchema: {
         type: 'object', additionalProperties: false, required: ['incidentId','version','connectionId'],
         properties: { incidentId: { type: 'string' }, version: { type: 'integer', minimum: 1 }, connectionId: CONNECTION_ID }

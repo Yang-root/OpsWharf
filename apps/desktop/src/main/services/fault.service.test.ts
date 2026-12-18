@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
+  DiagnosisReport,
   DockerContainerInfo,
   FaultEventDetail,
   SshMetrics
 } from '../../shared/api'
 import { updateStoredFaultPolicy, saveFaultEvent } from '../models/fault.repository'
 import { listDockerContainers } from '../connectors/docker.connector'
+import { connectSshClient, readSshMetrics } from '../connectors/ssh.connector'
+import { resolveSshTarget } from './ssh.service'
 import { executeDockerAction, prepareDockerAction } from './docker.service'
 import type { StoredConnection } from '../models/connection.repository'
 import type { StoredFaultPolicy } from './fault.model'
@@ -23,6 +26,10 @@ const state = vi.hoisted(() => ({
   audits: [] as Array<Record<string, unknown>>,
   deployRecords: [] as Array<Record<string, unknown>>,
   diagnoseFails: false,
+  diagnoseReport: null as DiagnosisReport | null,
+  diagnosisCalls: [] as Array<{ connection: StoredConnection; client: unknown; sample: SshMetrics | null }>,
+  client: null as unknown as { end: () => void },
+  endCalls: 0,
   dockerExecuteFails: false,
   prepareCalls: [] as Array<Record<string, unknown>>,
   executeCalls: [] as Array<Record<string, unknown>>
@@ -126,7 +133,7 @@ vi.mock('../connectors/ssh.connector', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../connectors/ssh.connector')>()
   return {
     ...actual,
-    connectSshClient: vi.fn(async () => ({ end: vi.fn() })),
+    connectSshClient: vi.fn(async () => state.client),
     readSshMetrics: vi.fn(async () => {
       if (state.metricsError) throw new Error(state.metricsError)
       return state.metrics
@@ -146,18 +153,47 @@ vi.mock('../connectors/docker.connector', async (importOriginal) => {
 })
 
 vi.mock('./diagnosis.service', () => ({
-  runDiagnosis: vi.fn(async () => {
-    if (state.diagnoseFails) throw new Error('诊断失败')
-    return {
+  runDiagnosis: vi.fn(async () => ({
+    id: 'report-1',
+    playbookId: 'host-resource',
+    playbookName: '主机资源与登录排查',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    durationMs: 10,
+    targets: [],
+    steps: [],
+    findings: [],
+    conclusion: '未发现异常',
+    scopeConnectionIds: ['conn-ssh-1']
+  })),
+  diagnoseCollectedHost: vi.fn(async (connection: StoredConnection, client: unknown, sample: SshMetrics | null) => {
+    state.diagnosisCalls.push({ connection, client, sample })
+    if (state.diagnoseFails) throw new Error('诊断失败 password=secret')
+    return state.diagnoseReport ?? {
       id: 'report-1',
       playbookId: 'host-resource',
       playbookName: '主机资源与登录排查',
       startedAt: '2026-01-01T00:00:00.000Z',
       durationMs: 10,
       targets: [],
-      steps: [],
+      steps: [
+        {
+          id: 'ssh-metrics', title: '主机资源指标', kind: 'ssh-metrics' as const,
+          connectionId: 'conn-ssh-1', connectionName: 'D3 Docker',
+          status: 'ok' as const, durationMs: 1, summary: '负载 1.00'
+        },
+        {
+          id: 'ssh-log-system', title: '系统日志尾部', kind: 'ssh-log' as const,
+          connectionId: 'conn-ssh-1', connectionName: 'D3 Docker',
+          status: 'ok' as const, durationMs: 1, summary: '读取 1 行，未命中异常关键字'
+        },
+        {
+          id: 'ssh-log-auth', title: '认证日志尾部', kind: 'ssh-log' as const,
+          connectionId: 'conn-ssh-1', connectionName: 'D3 Docker',
+          status: 'ok' as const, durationMs: 1, summary: '读取 1 行，未命中异常关键字'
+        }
+      ],
       findings: [],
-      conclusion: '未发现异常',
+      conclusion: '未发现明显异常；共采集 3 项证据。',
       scopeConnectionIds: ['conn-ssh-1']
     }
   })
@@ -253,9 +289,16 @@ beforeEach(() => {
   state.audits = []
   state.deployRecords = []
   state.diagnoseFails = false
+  state.diagnoseReport = null
+  state.diagnosisCalls = []
+  state.endCalls = 0
+  state.client = { end: () => { state.endCalls++ } }
   state.dockerExecuteFails = false
   state.prepareCalls = []
   state.executeCalls = []
+  vi.mocked(resolveSshTarget).mockClear()
+  vi.mocked(connectSshClient).mockClear()
+  vi.mocked(readSshMetrics).mockClear()
 })
 
 describe('fault.service 事件与诊断', () => {
@@ -666,5 +709,205 @@ describe('064 预授权边界与恢复结算', () => {
       expect(JSON.stringify(event.verification)).not.toContain('secret-probe')
       if (mode === 'timeout') expect(event.verification.detail).toContain('超出观察窗口')
     } finally { vi.useRealTimers() }
+  })
+})
+
+describe('087 故障事件内的诊断与日志分析', () => {
+  const evidenceOf = (detail: FaultEventDetail, id: string) =>
+    detail.evidence.find(item => item.id === id)
+
+  it('勾选主机排查复用同次目标、连接与指标，并保存压缩证据', async () => {
+    const now = Date.now()
+    const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString()
+    state.logs = [
+      `${at(3)} ERROR pool timeout token=privateToken123`,
+      `${at(7)} ERROR pool timeout password=privatePass456`,
+      'unparsable line'
+    ].join('\n')
+    const created = await createFaultEvent({
+      connectionId: 'conn-ssh-1',
+      containerId: 'abc123def456',
+      source: 'manual'
+    })
+    vi.mocked(resolveSshTarget).mockClear()
+    vi.mocked(connectSshClient).mockClear()
+    vi.mocked(readSshMetrics).mockClear()
+    state.diagnosisCalls = []
+    state.endCalls = 0
+
+    const detail = await diagnoseFaultEvent({ eventId: created.id, runDiagnosisPlaybook: true })
+    expect(resolveSshTarget).toHaveBeenCalledTimes(1)
+    expect(connectSshClient).toHaveBeenCalledTimes(1)
+    expect(readSshMetrics).toHaveBeenCalledTimes(1)
+    expect(state.diagnosisCalls).toHaveLength(1)
+    expect(state.diagnosisCalls[0].connection).toBe(state.connection)
+    expect(state.diagnosisCalls[0].client).toBe(state.client)
+    expect(state.diagnosisCalls[0].sample).toBe(state.metrics)
+    expect(state.endCalls).toBe(1)
+    expect(detail.status).toBe('waiting-confirm')
+
+    const diagnosis = evidenceOf(detail, 'diagnosis')
+    expect(diagnosis).toMatchObject({
+      source: 'diagnosis',
+      status: 'ok',
+      title: '主机资源与登录排查'
+    })
+    expect(diagnosis?.hostCheck?.steps).toHaveLength(3)
+    expect(diagnosis?.detail).toBeUndefined()
+
+    const logs = evidenceOf(detail, 'logs')
+    expect(logs?.logAnalysis).toMatchObject({ current: 1, previous: 1, skippedLines: 1 })
+    expect(logs?.detail).toContain('敏感字段已隐藏')
+    expect(JSON.stringify(detail.evidence)).not.toMatch(/privateToken123|privatePass456/)
+  })
+
+  it('未勾选主机排查时保持原有证据集合', async () => {
+    const created = await createFaultEvent({
+      connectionId: 'conn-ssh-1',
+      containerId: 'abc123def456',
+      source: 'manual'
+    })
+    state.diagnosisCalls = []
+    const detail = await diagnoseFaultEvent({ eventId: created.id })
+    expect(state.diagnosisCalls).toHaveLength(0)
+    expect(detail.evidence.map(item => item.id).sort()).toEqual([
+      'container', 'deploy', 'inspect', 'logs', 'metrics'
+    ])
+    expect(detail.status).toBe('waiting-confirm')
+  })
+
+  it('指标缺失不重采，剧本部分失败明确标注且不保存报告原文', async () => {
+    state.metricsError = 'permission denied'
+    state.diagnoseReport = {
+      id: 'report-partial',
+      playbookId: 'host-resource',
+      playbookName: '主机资源与登录排查',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      durationMs: 5,
+      targets: [],
+      steps: [
+        {
+          id: 'ssh-metrics', title: '主机资源指标', kind: 'ssh-metrics',
+          connectionId: 'conn-ssh-1', connectionName: 'D3 Docker',
+          status: 'error', durationMs: 1, summary: '执行失败', error: '本次取证未取得主机指标'
+        },
+        {
+          id: 'ssh-log-system', title: '系统日志尾部', kind: 'ssh-log',
+          connectionId: 'conn-ssh-1', connectionName: 'D3 Docker',
+          status: 'ok', durationMs: 1, summary: '读取 1 行，未命中异常关键字'
+        },
+        {
+          id: 'ssh-log-auth', title: '认证日志尾部', kind: 'ssh-log',
+          connectionId: 'conn-ssh-1', connectionName: 'D3 Docker',
+          status: 'skipped', durationMs: 0, summary: '缺少可用连接，已跳过'
+        }
+      ],
+      findings: [{
+        id: 'f-1', severity: 'warning', title: '日志中有错误线索',
+        detail: 'raw detail', evidenceStepIds: ['ssh-log-system']
+      }],
+      conclusion: '未发现明显异常；共采集 1 项证据，1 项未能采集。',
+      scopeConnectionIds: ['conn-ssh-1']
+    }
+    const created = await createFaultEvent({
+      connectionId: 'conn-ssh-1',
+      containerId: 'abc123def456',
+      source: 'manual'
+    })
+    vi.mocked(connectSshClient).mockClear()
+    vi.mocked(readSshMetrics).mockClear()
+    state.diagnosisCalls = []
+    const detail = await diagnoseFaultEvent({ eventId: created.id, runDiagnosisPlaybook: true })
+    expect(connectSshClient).toHaveBeenCalledTimes(1)
+    expect(readSshMetrics).toHaveBeenCalledTimes(1)
+    expect(state.diagnosisCalls[0].sample).toBeNull()
+    expect(state.diagnosisCalls[0].client).toBe(state.client)
+    expect(evidenceOf(detail, 'metrics')?.status).toBe('denied')
+    const diagnosis = evidenceOf(detail, 'diagnosis')
+    expect(diagnosis?.status).toBe('failed')
+    expect(diagnosis?.hostCheck?.steps.map(step => step.status)).toEqual(['error', 'ok', 'skipped'])
+    expect(diagnosis?.hostCheck?.steps[0].error).toBe('本次取证未取得主机指标')
+    expect(diagnosis?.detail).toBeUndefined()
+    expect(JSON.stringify(diagnosis)).not.toContain('raw detail')
+  })
+
+  it('剧本异常不中断核心判定，也不触发重采', async () => {
+    state.diagnoseFails = true
+    const created = await createFaultEvent({
+      connectionId: 'conn-ssh-1',
+      containerId: 'abc123def456',
+      source: 'manual'
+    })
+    vi.mocked(readSshMetrics).mockClear()
+    state.diagnosisCalls = []
+    const detail = await diagnoseFaultEvent({ eventId: created.id, runDiagnosisPlaybook: true })
+    expect(detail.status).toBe('waiting-confirm')
+    expect(readSshMetrics).toHaveBeenCalledTimes(1)
+    expect(state.diagnosisCalls).toHaveLength(1)
+    const diagnosis = evidenceOf(detail, 'diagnosis')
+    expect(diagnosis).toMatchObject({
+      id: 'diagnosis',
+      title: '诊断剧本',
+      source: 'diagnosis',
+      status: 'failed',
+      summary: '采集失败'
+    })
+    expect(diagnosis?.error).toContain('诊断失败')
+    expect(diagnosis?.error).not.toContain('secret')
+  })
+
+  it('新增日志分析进入审批哈希，证据变化时拒绝执行', async () => {
+    state.policies.set('policy-1', policy())
+    const created = await createFaultEvent({
+      connectionId: 'conn-ssh-1',
+      containerId: 'abc123def456',
+      source: 'manual'
+    })
+    await diagnoseFaultEvent({ eventId: created.id })
+    const preview = await prepareFaultRecovery({ eventId: created.id })
+    const stored = state.events.get(created.id)
+    if (!stored) throw new Error('missing event')
+    const logs = stored.evidence.find(item => item.id === 'logs')
+    if (!logs?.logAnalysis) throw new Error('missing log analysis')
+    logs.logAnalysis = { ...logs.logAnalysis, current: logs.logAnalysis.current + 1 }
+    await expect(executeFaultRecovery({
+      eventId: created.id,
+      previewId: preview.previewId,
+      requireConfirm: true
+    })).rejects.toThrow('证据已变化')
+    expect(state.executeCalls).toHaveLength(0)
+  })
+
+  it('旧事件读取沿用原证据，不补采分析字段', async () => {
+    const created = await createFaultEvent({
+      connectionId: 'conn-ssh-1',
+      containerId: 'abc123def456',
+      source: 'manual'
+    })
+    const old = structuredClone(state.events.get(created.id)!)
+    old.status = 'waiting-confirm'
+    old.evidence = [
+      {
+        id: 'container', title: '容器状态', source: 'docker', status: 'ok',
+        collectedAt: '2026-01-01T00:00:00.000Z', summary: 'running', detail: '{"old":true}'
+      },
+      {
+        id: 'logs', title: '容器日志', source: 'docker', status: 'ok',
+        collectedAt: '2026-01-01T00:00:00.000Z', summary: '最近 200 行', detail: 'old snippet'
+      },
+      {
+        id: 'diagnosis', title: '诊断剧本', source: 'diagnosis', status: 'ok',
+        collectedAt: '2026-01-01T00:00:00.000Z', summary: '未发现异常', detail: '{"steps":[]}'
+      }
+    ]
+    state.events.set(old.id, old)
+    vi.mocked(connectSshClient).mockClear()
+    vi.mocked(readSshMetrics).mockClear()
+    const detail = await getFaultEventDetail(old.id)
+    expect(detail.evidence).toEqual(old.evidence)
+    expect(detail.evidence.find(item => item.id === 'logs')).not.toHaveProperty('logAnalysis')
+    expect(detail.evidence.find(item => item.id === 'diagnosis')).not.toHaveProperty('hostCheck')
+    expect(connectSshClient).not.toHaveBeenCalled()
+    expect(readSshMetrics).not.toHaveBeenCalled()
   })
 })

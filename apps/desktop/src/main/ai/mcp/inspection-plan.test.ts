@@ -35,7 +35,7 @@ beforeEach(async () => {
   scope = new Set(['one','two'])
   approve.mockReset().mockResolvedValue(true)
   mock.alert.mockClear()
-  mock.metrics.mockReset().mockResolvedValue({})
+  mock.metrics.mockReset().mockResolvedValue({load1:1,cpuCount:2,memoryUsed:0,memoryTotal:100})
   await writeConnections([host,second])
 })
 afterEach(async () => {
@@ -62,6 +62,13 @@ it('并发确认只创建一份，预览可核对，结果只进历史',async ()
   await runScheduledTaskNow(tasks[0].id)
   await vi.waitFor(async () => expect((await readScheduledRuns())[0]?.status).toBe('success'))
   expect(mock.metrics).toHaveBeenCalledTimes(2)
+  expect(mock.metrics).toHaveBeenCalledWith('one','v1')
+  expect(mock.metrics).toHaveBeenCalledWith('two','v1')
+  const [record] = await readScheduledRuns()
+  for (const item of record.items) {
+    expect(item.hostSample).toMatchObject({source:'ssh-metrics',targetRevision:'v1',missing:expect.stringContaining('磁盘')})
+    expect(item).not.toHaveProperty('metrics')
+  }
   expect(mock.alert).not.toHaveBeenCalled()
   const history = createOpsTools({scope:() => scope,audit:vi.fn(),requestApproval:approve})
     .find(t => t.name === 'ops_task_history')!

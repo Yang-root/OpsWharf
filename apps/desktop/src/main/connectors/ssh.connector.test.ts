@@ -32,6 +32,8 @@ describe('parseSshMetrics', () => {
     expect(metrics.cpuCount).toBe(8)
     expect(metrics.memoryTotal).toBe(16777216000)
     expect(metrics.memoryUsed).toBe(4194304000)
+    expect(metrics.memoryAvailable).toBe(12000000000)
+    expect(parseSshMetrics('#MEM\ntotal used free shared buffers cached\nMem: 100 50 50 1 2 3').memoryAvailable).toBeUndefined()
     expect(metrics.diskTotal).toBe(104857600 * 1024)
     expect(metrics.diskUsed).toBe(52428800 * 1024)
     expect(metrics.uptimeSeconds).toBe(123456)

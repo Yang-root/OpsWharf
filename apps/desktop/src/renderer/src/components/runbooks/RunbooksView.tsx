@@ -1,3 +1,5 @@
+import { ProgressLine } from '../common/TaskProgress'
+import { taskLabels as runStates, type TaskProgress } from '@shared/task-progress'
 import { ExecutionRecord } from './ExecutionRecord'
 import { useUiStore } from '../../stores/ui.store'
 import { WorkflowView } from './WorkflowView'
@@ -17,9 +19,6 @@ function hasWriteStep(definition: RunbookDefinition): boolean {
     (step) => step.tool === 'service.action'
   )
 }
-
-const runStates = { succeeded: '执行成功', failed: '执行失败', cancelled: '已取消',
-  interrupted: '已中断', running: '执行中', 'needs-review': '待人工核对' }
 
 function statusIcon(status: string) {
   if (status === 'succeeded') return <CheckCircle2 size={13} className="text-success" />
@@ -51,6 +50,7 @@ function Manuals({ open }: { open: () => void }) {
   const [recentResult, setResult] = useState<RunbookRunSummary | null>(null)
   const result = linkedId ? runs.find(r => r.id === linkedId) : recentResult
   const [editor, setEditor] = useState<RunbookDefinition | null | undefined>()
+  const [progress, setProgress] = useState<TaskProgress | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -145,7 +145,7 @@ function Manuals({ open }: { open: () => void }) {
   }
 
   const run = async () => {
-    if (!selected) return
+    if (!selected || busy) return
     if (!connectionId) {
       setError('请选择 SSH 连接')
       return
@@ -170,10 +170,12 @@ function Manuals({ open }: { open: () => void }) {
         values,
         approvedWrite,
         ...(connection?.env === 'prod' ? { confirmedName } : {})
-      })
+      }, setProgress)
+      setProgress(null)
       setResult(summary)
       await loadRuns()
     } catch (runError) {
+      setProgress(null)
       setError(toMessage(runError))
       await loadRuns()
     } finally {
@@ -185,7 +187,7 @@ function Manuals({ open }: { open: () => void }) {
 
   return (
     <div className="mx-auto flex h-full max-w-[1180px] gap-3 p-4">
-      <aside className="flex w-[24%] min-w-[165px] shrink-0 flex-col rounded-lg border border-line bg-panel">
+      <aside className="flex w-[24%] min-w-[165px] shrink-0 flex-col rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
         <div className="flex h-10 items-center gap-2 border-b border-line px-3">
           <BookOpen size={14} className="text-brand" />
           <span className="text-[12px] font-medium text-ink">处理手册</span>
@@ -239,7 +241,7 @@ function Manuals({ open }: { open: () => void }) {
             : <span>正在读取手册记录…</span>)}
         </div>}
         {!linkedId && editor === undefined && selected && (
-          <section className="rounded-lg border border-line bg-panel p-4">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4">
             <div className="flex items-start gap-2">
               <div className="min-w-0">
                 <h2 className="text-[14px] font-semibold text-ink">{selected.name}</h2>
@@ -339,10 +341,11 @@ function Manuals({ open }: { open: () => void }) {
           </section>
         )}
 
+        {progress && <ProgressLine value={progress} live />}
         {result && (
-          <section data-run-detail={result.id} className="rounded-lg border border-line bg-panel p-4">
+          <section data-run-detail={result.id} className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4">
             <div className="flex items-center gap-2">
-              <span className={`text-[12px] font-medium ${result.status === 'succeeded' ? 'text-success' : 'text-danger'}`}>
+              <span className={`text-[12px] font-medium ${result.status === 'succeeded' ? 'text-success' : result.status === 'failed' ? 'text-danger' : 'text-warn'}`}>
                 {runStates[result.status]}
               </span>
               <span className="text-[12px] text-muted">
@@ -373,18 +376,18 @@ function Manuals({ open }: { open: () => void }) {
           </section>
         )}
 
-        <section className="rounded-lg border border-line bg-panel p-4">
+        <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4">
           <div className="mb-2 flex items-center gap-2">
             <History size={13} className="text-brand" />
             <span className="text-[12px] font-medium text-ink">最近执行</span>
-            <button className="btn ml-auto" onClick={() => void loadRuns()}>刷新记录</button>
+            <button disabled={busy} className="btn ml-auto" onClick={() => void loadRuns()}>刷新记录</button>
           </div>
           {runs.length === 0 ? (
             <p className="text-[12px] text-muted">暂无执行记录</p>
           ) : (
             <div className="space-y-1">
               {runs.map((run) => (
-                <button key={run.id} onClick={() => useUiStore.getState().navigate({ view: 'runbooks', section: 'manual', id: run.id })} className="flex w-full items-center gap-2 rounded p-1 text-left text-[12px] hover:bg-hover">
+                <button key={run.id} disabled={busy} onClick={() => useUiStore.getState().navigate({ view: 'runbooks', section: 'manual', id: run.id })} className="flex w-full items-center gap-2 rounded p-1 text-left text-[12px] hover:bg-hover">
                   <span className={run.status === 'needs-review' ? 'text-warn' : 'text-muted'}>{runStates[run.status]}</span>
                   {statusIcon(run.status)}
                   <span>{run.runbookName}</span>

@@ -1,3 +1,4 @@
+import { hostPercent, displayPercent, nonnegative } from '@shared/host-metrics'
 import { createPortal } from 'react-dom'
 import { ListChecks, Play, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -13,13 +14,6 @@ interface BatchDialogProps {
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : '批量执行失败'
-}
-
-function percent(used: number | null | undefined, total: number | null | undefined): string {
-  if (used === null || used === undefined || total === null || total === undefined || total <= 0) {
-    return '—'
-  }
-  return `${((used / total) * 100).toFixed(0)}%`
 }
 
 function firstRowPreview(item: BatchMysqlItem): string {
@@ -123,7 +117,7 @@ export function BatchDialog({ open, connections, onClose }: BatchDialogProps) {
             ))}
           </div>
 
-          <div className="mt-3 max-h-40 overflow-y-auto rounded-lg border border-line bg-panel-soft/50 p-1">
+          <div className="mt-3 max-h-40 overflow-y-auto rounded-xl border border-line bg-panel-soft/50 p-1">
             {candidates.length === 0 && (
               <p className="px-2 py-4 text-center text-[12px] text-muted">
                 没有可用的 {mode.toUpperCase()} 连接
@@ -210,9 +204,9 @@ export function BatchDialog({ open, connections, onClose }: BatchDialogProps) {
                   <span className="truncate text-ink">{item.name}</span>
                   {item.ok ? (
                     <span className="shrink-0 font-mono text-[12px] text-muted">
-                      负载 {item.metrics?.load1?.toFixed(2) ?? '—'} · 内存{' '}
-                      {percent(item.metrics?.memoryUsed, item.metrics?.memoryTotal)} · 磁盘{' '}
-                      {percent(item.metrics?.diskUsed, item.metrics?.diskTotal)}
+                      负载 {nonnegative(item.metrics?.load1)?.toFixed(2) ?? '—'} · 内存{' '}
+                      {displayPercent(hostPercent(item.metrics?.memoryUsed, item.metrics?.memoryTotal), 0)} · 磁盘{' '}
+                      {displayPercent(hostPercent(item.metrics?.diskUsed, item.metrics?.diskTotal), 0)}
                     </span>
                   ) : (
                     <span className="max-w-[320px] shrink-0 truncate text-danger">{item.error}</span>

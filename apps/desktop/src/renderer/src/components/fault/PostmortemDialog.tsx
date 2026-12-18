@@ -150,7 +150,7 @@ function StatementList({ kind, items }: { kind: PostmortemStatement['kind']; ite
         <span className="text-[11px] text-muted">{meta.hint}</span>
       </div>
       {items.length === 0 ? (
-        <p className="rounded-lg border border-line bg-panel-soft/30 px-2.5 py-2 text-[11px] text-muted">
+        <p className="rounded-xl border border-line bg-panel-soft/30 px-2.5 py-2 text-[11px] text-muted">
           无{meta.label}记录。
         </p>
       ) : (
@@ -171,7 +171,7 @@ function StatementList({ kind, items }: { kind: PostmortemStatement['kind']; ite
 function SourceRow({ source }: { source: PostmortemSourceState }) {
   const meta = SOURCE_STATUS_META[source.status]
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-line bg-panel-soft/30 px-2.5 py-1.5">
+    <div className="flex items-start gap-2 rounded-xl border border-line bg-panel-soft/30 px-2.5 py-1.5">
       <div className="min-w-0 flex-1">
         <p className="text-[12px] text-ink">{SOURCE_LABEL[source.id]}</p>
         <p className="truncate text-[11px] text-muted" title={source.detail}>
@@ -401,7 +401,7 @@ export function PostmortemDialog({
         </div>
 
         <div className="grid gap-3 px-5 py-4">
-          <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line bg-panel-soft/30 px-3 py-2">
+          <div className="flex flex-wrap items-end gap-2 rounded-xl border border-line bg-panel-soft/30 px-3 py-2">
             <label className="grid gap-1">
               <span className="text-[11px] text-muted">回看时长</span>
               <select
@@ -443,7 +443,7 @@ export function PostmortemDialog({
           )}
 
           {!loading && !draft && (
-            <div className="rounded-lg border border-line bg-panel-soft/30 px-4 py-8 text-center text-[12px] text-muted">
+            <div className="rounded-xl border border-line bg-panel-soft/30 px-4 py-8 text-center text-[12px] text-muted">
               <BookOpen size={24} className="mx-auto mb-2 opacity-50" />
               该事件还没有复盘草稿
               <p className="mt-1 text-[11px]">
@@ -454,7 +454,7 @@ export function PostmortemDialog({
 
           {draft && (
             <>
-              <section className="rounded-lg border border-line bg-panel px-3 py-2.5">
+              <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] px-3 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`chip ${DRAFT_STATUS_META[draft.status].className}`}>
                     {DRAFT_STATUS_META[draft.status].label}
@@ -509,7 +509,7 @@ export function PostmortemDialog({
                 ) : (
                   <div className="grid gap-1.5">
                     {draft.followUps.map((item) => (
-                      <div key={item.id} className="rounded-lg border border-line bg-panel-soft/30 px-2.5 py-2">
+                      <div key={item.id} className="rounded-xl border border-line bg-panel-soft/30 px-2.5 py-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="chip bg-brand-soft text-brand-text">
                             {FOLLOWUP_META[item.kind]}
@@ -557,7 +557,7 @@ export function PostmortemDialog({
               </section>
 
               {draft.notes.length > 0 && (
-                <section className="rounded-lg border border-line bg-panel-soft/30 px-3 py-2">
+                <section className="rounded-xl border border-line bg-panel-soft/30 px-3 py-2">
                   <p className="text-[11px] font-medium text-muted">生成说明</p>
                   <ul className="mt-1 grid gap-0.5">
                     {draft.notes.map((note) => (
@@ -569,7 +569,7 @@ export function PostmortemDialog({
                 </section>
               )}
 
-              <section className="rounded-lg border border-line bg-panel px-3 py-3">
+              <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] px-3 py-3">
                 <h3 className="mb-2 flex items-center gap-1.5 text-[12px] font-medium text-ink">
                   <ShieldCheck size={13} className="text-muted" />
                   人工审核
@@ -680,7 +680,7 @@ export function PostmortemDialog({
                   ) : (
                     <div className="grid gap-1">
                       {entries.map((entry) => (
-                        <div key={entry.id} className="rounded-lg border border-line bg-panel-soft/30 px-2.5 py-2">
+                        <div key={entry.id} className="rounded-xl border border-line bg-panel-soft/30 px-2.5 py-2">
                           <div className="flex items-center gap-2">
                             <span className="chip bg-brand-soft text-brand-text">v{entry.version}</span>
                             <span

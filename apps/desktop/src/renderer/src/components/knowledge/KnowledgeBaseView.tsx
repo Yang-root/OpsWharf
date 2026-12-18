@@ -233,7 +233,7 @@ export function KnowledgeBaseView() {
 
   return (
     <div className="mx-auto flex h-full max-w-[1280px] flex-col gap-3 p-4">
-      <section className="rounded-lg border border-line bg-panel p-3">
+      <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-3">
         <div className="flex flex-wrap items-center gap-2">
           <Library size={14} className="text-brand" />
           <h1 className="text-[13px] font-semibold text-ink">知识库检索</h1>
@@ -425,7 +425,7 @@ export function KnowledgeBaseView() {
       </section>
 
       <div className="flex min-h-0 flex-1 gap-3">
-        <aside className="flex w-[340px] shrink-0 flex-col rounded-lg border border-line bg-panel">
+        <aside className="flex w-[340px] shrink-0 flex-col rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
           <div className="flex h-10 items-center gap-2 border-b border-line px-3">
             <BookOpen size={13} className="text-brand" />
             <span className="text-[12px] font-medium text-ink">
@@ -494,7 +494,7 @@ export function KnowledgeBaseView() {
           </div>
         </aside>
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto rounded-lg border border-line bg-panel">
+        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
           {detail ? (
             <>
               <div className="flex items-start gap-2 border-b border-line px-4 py-3">

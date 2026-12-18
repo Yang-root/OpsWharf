@@ -22,7 +22,7 @@ export function IncidentAnalysisView({ item }: { item: IncidentDetail }) {
   return <section aria-label="根因分析" className="space-y-2 rounded-lg border border-line p-3 leading-5">
     <div className="flex flex-wrap items-center gap-2">
       <strong>根因分析</strong>
-      <span className="text-muted">{item.connectionId ? '只读本地记录' : '请先绑定资源'}</span>
+      <span className="text-muted">{item.connectionId ? (item.lastInvestigation ? '只读本地记录与最近取证' : '只读本地记录') : '请先绑定资源'}</span>
       {report && <button className="btn btn-ghost ml-auto h-7" onClick={() => setReport(undefined)}>收起分析</button>}
       <button className={'btn btn-secondary h-7 px-2 ' + (report ? '' : 'ml-auto')}
         disabled={!item.connectionId || busy} onClick={() => void analyze()}>

@@ -1,3 +1,6 @@
+import { FaultAnalysis } from './FaultAnalysis'
+import { ProgressLine } from '../common/TaskProgress'
+import { countProgress } from '@shared/task-progress'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -137,7 +140,7 @@ function EvidenceList({ evidence }: { evidence: FaultEvidenceItem[] }) {
   return (
     <div className="grid gap-1.5">
       {evidence.map((item) => (
-        <details key={item.id} className="rounded-lg border border-line bg-panel-soft/30">
+        <details key={item.id} className="rounded-xl border border-line bg-panel-soft/30">
           <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2">
             <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
               {item.title}
@@ -181,7 +184,7 @@ function VerificationView({ verification }: { verification: FaultVerification })
               ? '已停止'
               : '验证中'
   return (
-    <div className="rounded-lg border border-line bg-panel-soft/30 px-3 py-2 text-[12px]">
+    <div className="rounded-xl border border-line bg-panel-soft/30 px-3 py-2 text-[12px]">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-ink">验证：{resultLabel}</span>
         <span className="text-muted">
@@ -292,6 +295,18 @@ function RecoveryCard({
   )
 }
 
+function HostCheckOption({ checked, change, disabled }: {
+  checked: boolean
+  change: (checked: boolean) => void
+  disabled: boolean
+}) {
+  return <label className="flex items-center gap-1.5 text-[12px] text-muted">
+    <input type="checkbox" checked={checked} disabled={disabled}
+      onChange={event => change(event.target.checked)} />
+    主机诊断
+  </label>
+}
+
 function CreateEventDialog({
   request,
   onClose
@@ -309,6 +324,7 @@ function CreateEventDialog({
     [connections]
   )
   const [connectionId, setConnectionId] = useState(request.connectionId ?? '')
+  const [runPlaybook, setRunPlaybook] = useState(false)
   const [containers, setContainers] = useState<DockerContainerInfo[]>([])
   const [containerId, setContainerId] = useState('')
   const [loading, setLoading] = useState(false)
@@ -351,7 +367,7 @@ function CreateEventDialog({
       containerId,
       source: 'manual',
       note: request.project ? `从部署失败记录发起（项目 ${request.project}）` : '从故障处理视图发起'
-    })
+    }, runPlaybook)
     if (event) onClose()
   }
 
@@ -383,6 +399,7 @@ function CreateEventDialog({
               value={connectionId}
               onChange={(event) => {
                 setConnectionId(event.target.value)
+                setRunPlaybook(false)
                 setContainers([])
                 setContainerId('')
               }}
@@ -417,6 +434,10 @@ function CreateEventDialog({
             </select>
           </label>
 
+          <div className="space-y-1">
+            <HostCheckOption checked={runPlaybook} change={setRunPlaybook} disabled={busy || !connectionId} />
+            <p className="text-[11px] leading-5 text-muted">默认分析容器日志和主机指标。勾选后复用本次取证读取系统与认证日志，不追加写操作；命中已有处理中事件只查看，不重复诊断。</p>
+          </div>
           {error && <p className="text-[12px] text-danger">{error}</p>}
           {!error && storeError && <p className="text-[12px] text-danger">{storeError}</p>}
         </div>
@@ -879,14 +900,7 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
         <div className="ml-auto flex items-center gap-2">
           {detail.status === 'open' && (
             <>
-              <label className="flex items-center gap-1 text-[11px] text-muted">
-                <input
-                  type="checkbox"
-                  checked={runPlaybook}
-                  onChange={(event) => setRunPlaybook(event.target.checked)}
-                />
-                叠加主机诊断
-              </label>
+              <HostCheckOption checked={runPlaybook} change={setRunPlaybook} disabled={busy} />
               <button
                 type="button"
                 className="btn btn-primary h-7 text-[12px]"
@@ -958,6 +972,8 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
             )}
           </section>
 
+          <FaultAnalysis evidence={detail.evidence} />
+
           {preview && preview.eventId === detail.id && detail.status === 'waiting-confirm' && (
             <RecoveryCard
               preview={preview}
@@ -990,7 +1006,7 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
               <Server size={13} className="text-muted" />
               证据
             </h3>
-            <EvidenceList evidence={detail.evidence} />
+            <EvidenceList evidence={detail.evidence.filter(item => !item.hostCheck)} />
           </section>
 
           <section>
@@ -998,6 +1014,7 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
               <Clock size={13} className="text-muted" />
               时间线
             </h3>
+            <ProgressLine value={countProgress(detail.timeline, null)} unit="个阶段" />
             <div className="grid gap-1">
               {detail.timeline.map((step) => (
                 <div key={step.id} className="flex items-start gap-2 rounded-lg border border-line/70 px-2.5 py-1.5">
@@ -1238,7 +1255,7 @@ export function FaultView() {
               <Loader2 size={16} className="animate-spin" />
             </div>
           )}
-          {selectedId && detail && <EventDetailPanel detail={detail} />}
+          {selectedId && detail && <EventDetailPanel key={detail.id} detail={detail} />}
         </main>
       </div>
 

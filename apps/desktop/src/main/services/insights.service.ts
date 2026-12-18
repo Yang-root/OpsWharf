@@ -172,7 +172,10 @@ async function executeChecklist(input: { id: string; connectionIds: string[] }):
           if (timeout || steps >= MAX_STEPS) throw new Error('预算耗尽')
           steps++
           const remaining = Math.min(STEP_TIMEOUT, deadline - Date.now())
-          const result = await bounded(() => runInspection({ templateId: key, connectionIds: [target.id] }), remaining)
+          const result = await bounded(() => runInspection(
+            { templateId: key, connectionIds: [target.id] },
+            { [target.id]: target.updatedAt }
+          ), remaining)
           item = result.items[0]
           if (!item || item.connectionId !== target.id || item.type !== target.type) throw new Error('连接不匹配')
         } catch (error) {
@@ -184,13 +187,14 @@ async function executeChecklist(input: { id: string; connectionIds: string[] }):
             connectionId: target.id, type: METRICS[rule.metric].type, durationMs: 0, name: target.name
           }
         }
-        cache.set(key, { item, at: item.containerSample?.collectedAt ?? at })
+        cache.set(key, { item, at: item.hostSample?.collectedAt ?? item.containerSample?.collectedAt ?? at })
       }
       const sample = skip ? undefined : cache.get(key)
       const row = evaluateRule(rule, sample?.item, skip,
         last?.results.find((previous) => previous.metric === rule.metric), sample?.at)
-      const origin = sample?.item.containerSample
-      if (origin) row.detail += ' · Docker ps · 连接修订 ' + origin.targetRevision
+      const origin = sample?.item.hostSample ?? sample?.item.containerSample
+      if (origin) row.detail += (origin.source === 'ssh-metrics' ? ' · SSH 主机指标' : ' · Docker ps') +
+        ' · 连接修订 ' + origin.targetRevision
       results.push(row)
       // 仅在已审核的清单内调整下一步，不自动读取依赖节点或增加工具。
       if (row.status === 'abnormal') {

@@ -49,7 +49,7 @@ export function ResizeHandle({ onDrag, onReset, label, value, min, max, reverse 
       aria-valuetext={`${value} 像素`}
       tabIndex={0}
       title={`${label} · 拖动或方向键调整 · 双击恢复默认`}
-      className={`resize-handle group relative z-10 -mx-px w-1.5 shrink-0 touch-none cursor-col-resize ${dragging ? 'is-dragging' : ''}`}
+      className={`resize-handle group relative z-10 w-[3px] shrink-0 touch-none cursor-col-resize ${dragging ? 'is-dragging' : ''}`}
       onDoubleClick={onReset}
       onKeyDown={(event) => {
         const step = event.shiftKey ? 32 : 8

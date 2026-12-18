@@ -24,7 +24,7 @@ function readDays(): TrendDays {
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
-    <div className="rounded-lg border border-line bg-panel px-3 py-2">
+    <div className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] px-3 py-2">
       <p className="text-[12px] text-muted">{label}</p>
       <p className="mt-0.5 text-[16px] font-semibold tabular-nums text-ink">{value}</p>
       {hint && <p className="mt-0.5 text-[12px] text-muted">{hint}</p>}
@@ -98,11 +98,11 @@ export function TrendsView() {
     <div className="mx-auto w-full max-w-[1240px] p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
+          <span className="brand-tile h-11 w-11 rounded-2xl">
             <TrendingUp size={18} />
           </span>
           <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-ink">趋势</h1>
+            <h1 className="text-page-title text-ink">趋势</h1>
             <p className="mt-0.5 text-[12px] text-muted">
               定时任务运行与告警通知的按天走势；数据来自本机最近 200 条记录。
             </p>
@@ -181,7 +181,7 @@ export function TrendsView() {
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-2">
-            <section className="overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+            <section className="overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
               <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
                 <div>
                   <h2 className="text-[14px] font-semibold text-ink">任务运行趋势</h2>
@@ -201,7 +201,7 @@ export function TrendsView() {
               </div>
             </section>
 
-            <section className="overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+            <section className="overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
               <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
                 <div>
                   <h2 className="text-[14px] font-semibold text-ink">告警趋势</h2>

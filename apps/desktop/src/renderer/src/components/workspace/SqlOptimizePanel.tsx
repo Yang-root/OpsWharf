@@ -53,7 +53,7 @@ function formatDelta(value: number | null): string {
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg border border-line bg-panel-soft/50 px-2 py-1.5">
+    <div className="rounded-xl border border-line bg-panel-soft/50 px-2 py-1.5">
       <p className="text-[12px] text-muted">{label}</p>
       <p className="mt-0.5 truncate font-mono text-[12px] text-ink">{value}</p>
     </div>
@@ -84,7 +84,7 @@ function CompareResult({ compare }: { compare: SqlOptimizationCompare }) {
   ]
 
   return (
-    <div className="mt-2 rounded-lg border border-line bg-panel-soft/40 p-2.5">
+    <div className="mt-2 rounded-xl border border-line bg-panel-soft/40 p-2.5">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className={`chip ${meta.chip}`}>{meta.label}</span>
         <span className="min-w-0 flex-1 text-[12px] leading-4 text-muted">
@@ -133,7 +133,7 @@ function SuggestionCard({
   const ddl = suggestion.ddl
 
   return (
-    <div className="rounded-lg border border-line bg-panel-soft/30 p-2.5">
+    <div className="rounded-xl border border-line bg-panel-soft/30 p-2.5">
       <div className="flex items-start gap-2">
         <span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
         <div className="min-w-0 flex-1">
@@ -231,7 +231,7 @@ export function SqlOptimizePanel({ tab, onClose }: SqlOptimizePanelProps) {
     <div
       role="dialog"
       aria-label="SQL 优化"
-      className="absolute right-3 top-[46px] z-20 flex max-h-[calc(100%-58px)] w-[min(620px,calc(100%-24px))] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-pop)]"
+      className="absolute right-3 top-[46px] z-20 flex max-h-[calc(100%-58px)] w-[min(620px,calc(100%-24px))] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-pop)]"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
         <Sparkles size={13} className="text-brand" />
@@ -289,7 +289,7 @@ export function SqlOptimizePanel({ tab, onClose }: SqlOptimizePanelProps) {
 
             <div>
               <p className="mb-1 text-[12px] text-muted">分析 SQL</p>
-              <pre className="max-h-20 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-4 text-ink">
+              <pre className="max-h-20 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-4 text-ink">
                 {report.sql}
               </pre>
             </div>
@@ -297,7 +297,7 @@ export function SqlOptimizePanel({ tab, onClose }: SqlOptimizePanelProps) {
             <div>
               <p className="mb-1 text-[12px] font-medium text-ink">计划节点</p>
               {report.nodes.length === 0 ? (
-                <p className="rounded-lg border border-line bg-panel-soft/40 px-2.5 py-2 text-[12px] text-muted">
+                <p className="rounded-xl border border-line bg-panel-soft/40 px-2.5 py-2 text-[12px] text-muted">
                   未从计划中解析到表或操作节点
                 </p>
               ) : (
@@ -388,7 +388,7 @@ export function SqlOptimizePanel({ tab, onClose }: SqlOptimizePanelProps) {
               </div>
             </div>
 
-            <details className="rounded-lg border border-line bg-panel-soft/30">
+            <details className="rounded-xl border border-line bg-panel-soft/30">
               <summary className="cursor-pointer px-2.5 py-1.5 text-[12px] text-muted">
                 原始计划 JSON
               </summary>

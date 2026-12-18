@@ -1,3 +1,4 @@
+import { hostIndicators } from '../../shared/host-metrics'
 import { containerFacts } from '../domain/container-facts'
 import { randomUUID } from 'node:crypto'
 import type { ConnectionSummary, InspectionReportItem } from '../../shared/api'
@@ -135,14 +136,14 @@ function fraction(value: unknown, total: unknown, scale = 100): number | null {
 }
 
 function measure(metric: Metric, item: InspectionReportItem): number | null {
-  const metrics = item.metrics
+  const metrics = item.metrics && hostIndicators(item.metrics)
   const field = (name: string) =>
     numeric((item.redis ?? item.query)?.rows.find(([key]) => key === name)?.[1])
   if (item.query?.truncated) return null
   switch (metric) {
-    case 'disk': return fraction(metrics?.diskUsed, metrics?.diskTotal)
-    case 'memory': return fraction(metrics?.memoryUsed, metrics?.memoryTotal)
-    case 'load': return fraction(metrics?.load1, metrics?.cpuCount, 1)
+    case 'disk': return metrics?.diskPercent ?? null
+    case 'memory': return metrics?.memoryPercent ?? null
+    case 'load': return metrics?.loadPerCpu ?? null
     case 'containers': {
       const all = item.containers
       if (!all?.length) return null
@@ -196,7 +197,7 @@ export function evaluateRule(
     return result
   }
   const value = measure(rule.metric, item)
-  if (value === null) return { ...result, status: 'unknown', detail: item.containerSample?.missing || '缺少完整实测数据' }
+  if (value === null) return { ...result, status: 'unknown', detail: item.hostSample?.missing || item.containerSample?.missing || '缺少完整实测数据' }
   const abnormal = rule.operator === 'gte' ? value >= rule.threshold : value < rule.threshold
   return { ...result, value, status: abnormal ? 'abnormal' : 'normal', detail: METRICS[rule.metric].template }
 }

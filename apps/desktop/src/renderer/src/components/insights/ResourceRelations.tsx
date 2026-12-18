@@ -27,7 +27,7 @@ export function ResourceRelations({ connectionId, refreshKey }: {
   const term = query.trim().toLowerCase()
   const visible = (groups ?? []).filter(g =>
     [g.env, g.from, g.to, ...g.entries.map(e => e.description)].join(' ').toLowerCase().includes(term))
-  return <section className="rounded-lg border border-line bg-panel p-3 text-[12px]" data-relations>
+  return <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-3 text-[12px]" data-relations>
     <div className="flex flex-wrap items-center gap-2">
       <strong>资源关系</strong>
       {open && <span className="text-muted">{visible.length} 组</span>}

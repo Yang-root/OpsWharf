@@ -125,6 +125,7 @@ export function deriveRunStatus(report: InspectionReport): ScheduledRunStatus {
 
 export function toRunConnectionResults(report: InspectionReport): ScheduledRunConnectionResult[] {
   return report.items.map((item) => ({
+    ...(item.hostSample ? { hostSample: item.hostSample } : {}),
     ...(item.containerSample ? { containerSample: item.containerSample } : {}),
     connectionId: item.connectionId,
     name: item.name,

@@ -56,8 +56,8 @@ export const collectWorkflow: WorkflowDeps['collect'] = async (run, kind) => {
     const findings = evaluateFindings([{ id: 'host', title: '主机', kind: 'ssh-metrics',
       connectionId: run.sshId, connectionName: item.name, status: 'ok', durationMs: 0, summary: '', signals }])
     const critical = findings.some(f => f.severity === 'critical')
-    return { ok: !critical, summary: '每核负载 ' + loadPerCpu + '，内存 ' + memoryPercent +
-      '%，磁盘 ' + diskPercent + '%' + (critical ? '。严重告警，请先处理。' : '') }
+    return { ok: !critical, summary: '每核负载 ' + Number(loadPerCpu.toFixed(2)) + '，内存 ' + Number(memoryPercent.toFixed(1)) +
+      '%，磁盘 ' + Number(diskPercent.toFixed(1)) + '%' + (critical ? '。严重告警，请先处理。' : '') }
   }
   const containers = item.containers?.filter(c => c.project === run.project) ?? []
   if (!containers.length) return { ok: false, summary: '未发现该项目的容器，请核对项目名。' }

@@ -60,6 +60,12 @@ export interface InvestigationInput extends CheckInput {
 }
 export type ProbeKind = 'host' | 'systemLog' | 'docker' | 'containerLog' | 'capacity' |
   'activity' | 'locks' | 'redisMemory' | 'redisClients'
+export interface InvestigationHostCheck {
+  steps: Pick<import('./api').DiagnosisStep, 'title' | 'status' | 'summary' | 'error'>[]
+  findings: Pick<import('./api').DiagnosisFinding, 'severity' | 'title'>[]
+}
+export type InvestigationLogAnalysis = Pick<import('./insights').LogReport,
+  'start' | 'middle' | 'end' | 'current' | 'previous' | 'outside' | 'skippedLines' | 'truncated' | 'context'>
 export interface InvestigationStep {
   kind: ProbeKind
   connectionId: string
@@ -67,6 +73,8 @@ export interface InvestigationStep {
   reason: string
   status: 'ok' | 'signal' | 'missing'
   summary: string
+  /** 仅容器日志步骤：压缩后的两窗口统计与固定规则解释 */
+  logAnalysis?: InvestigationLogAnalysis
 }
 export interface InvestigationReport {
   topology?: TopologyReference
@@ -77,6 +85,8 @@ export interface InvestigationReport {
   hypotheses: string[]
   gaps: string[]
   next: string[]
+  /** 需要读取系统日志时执行的固定主机排查，仅保存压缩步骤与发现 */
+  hostCheck?: InvestigationHostCheck
 }
 export type IncidentMetric = 'memoryPercent' | 'diskPercent' | 'loadPerCpu' | 'connectionPercent'
 export interface IncidentAnalysis {

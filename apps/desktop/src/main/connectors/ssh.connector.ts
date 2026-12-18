@@ -566,11 +566,15 @@ export function parseSshMetrics(raw: string): SshMetrics {
     empty.load15 = toNumber(load[2])
   }
 
-  const memLine = section(raw, '#MEM').find((line) => line.startsWith('Mem:'))
+  const memory = section(raw, '#MEM')
+  const memLine = memory.find((line) => line.startsWith('Mem:'))
   if (memLine) {
     const parts = memLine.split(/\s+/)
     empty.memoryTotal = toNumber(parts[1])
     empty.memoryUsed = toNumber(parts[2])
+    const columns = memory.find(line => /^total\s/.test(line.trim()))?.trim().split(/\s+/)
+    const available = columns?.indexOf('available') ?? -1
+    if (available >= 0) empty.memoryAvailable = toNumber(parts[available + 1])
   }
 
   const diskLine = section(raw, '#DISK').find((line) => /^\S+\s+\d+\s+\d+\s+/.test(line))

@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assertLocalPath,
   assertLocalPort,
   assertMkdirName,
   assertRemoteHost,
   assertRemotePath,
   assertRemotePort,
+  assertSafeEntryName,
   assertSessionToken,
   assertTerminalInput,
   assertTerminalSize,
+  assertTransferId,
   assertWithinHome
 } from './ssh-guard'
 
@@ -92,6 +95,30 @@ describe('assertMkdirName', () => {
   it('拒绝路径分隔符与点目录', () => {
     for (const name of ['', '.', '..', 'a/b', 'a\\b', 'bad\nname']) {
       expect(() => assertMkdirName(name)).toThrow()
+    }
+  })
+})
+
+describe('SFTP 本地路径与条目校验', () => {
+  it('本地路径必须是非空绝对路径且不含控制字符', () => {
+    expect(assertLocalPath('/tmp/a')).toBe('/tmp/a')
+    expect(assertLocalPath('C:\\Users\\ops')).toBe('C:\\Users\\ops')
+    expect(() => assertLocalPath('')).toThrow('不能为空')
+    expect(() => assertLocalPath('relative/path')).toThrow('绝对路径')
+    expect(() => assertLocalPath('/tmp/a\nb')).toThrow('控制字符')
+    expect(() => assertLocalPath(123)).toThrow('字符串')
+    expect(() => assertLocalPath(`/${'a'.repeat(4100)}`)).toThrow('过长')
+  })
+
+  it('传输标识与条目名称限制特殊字符', () => {
+    expect(assertTransferId('123e4567-e89b-12d3-a456-426614174000')).toBeTruthy()
+    expect(() => assertTransferId('short')).toThrow('传输标识')
+    expect(() => assertTransferId('bad id with space')).toThrow('传输标识')
+    expect(() => assertTransferId(undefined)).toThrow('传输标识')
+
+    expect(assertSafeEntryName('app.log')).toBe('app.log')
+    for (const name of ['', '.', '..', 'a/b', 'a\\b', 'bad\nname', 'x'.repeat(256)]) {
+      expect(() => assertSafeEntryName(name)).toThrow()
     }
   })
 })

@@ -23,7 +23,11 @@ it('旧版本确认及缺少版本的写入都不得执行', async () => {
 it('动作已执行但服务状态不符时停止手册', async () => {
   preview.mockResolvedValue({previewId:'p'})
   execute.mockResolvedValue({ok:false, message:'服务未恢复'})
-  const result = await runRunbook({...input,version:2})
+  const notify = vi.fn(() => { throw new Error('模拟窗口退出') })
+  const result = await runRunbook({...input,version:2}, {}, notify)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(result.plannedSteps).toBe(2)
+  expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ total: 2, processed: 2, failed: 1, skipped: 1 }))
   expect(result.status).toBe('failed')
   expect(result.steps.map(s=>s.status)).toEqual(['failed','skipped'])
 })

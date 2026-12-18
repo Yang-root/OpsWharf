@@ -94,19 +94,25 @@ function sanitizeTask(value: unknown): StoredScheduledTask | null {
   }
 }
 
+function readSample<S extends 'docker-ps' | 'ssh-metrics'>(sample: unknown, source: S) {
+  if (!isRecord(sample) || sample.source !== source ||
+    typeof sample.collectedAt !== 'string' || !Number.isFinite(Date.parse(sample.collectedAt)) ||
+    typeof sample.targetRevision !== 'string') return undefined
+  return {
+    source, collectedAt: text(sample.collectedAt, 40),
+    targetRevision: text(sample.targetRevision, 80), missing: text(sample.missing, 200) || undefined
+  }
+}
+
 function sanitizeRunItem(value: unknown): ScheduledRunConnectionResult | null {
   if (!isRecord(value)) return null
   const connectionId = typeof value.connectionId === 'string' ? value.connectionId : ''
   const name = typeof value.name === 'string' ? value.name : ''
   if (!connectionId) return null
-  const sample = value.containerSample
-  const containerSample = isRecord(sample) && sample.source === 'docker-ps' &&
-    typeof sample.collectedAt === 'string' && Number.isFinite(Date.parse(sample.collectedAt)) &&
-    typeof sample.targetRevision === 'string' ? {
-      source: 'docker-ps' as const, collectedAt: text(sample.collectedAt, 40),
-      targetRevision: text(sample.targetRevision, 80), missing: text(sample.missing, 200) || undefined
-    } : undefined
+  const containerSample = readSample(value.containerSample, 'docker-ps')
+  const hostSample = readSample(value.hostSample, 'ssh-metrics')
   return {
+    ...(hostSample ? { hostSample } : {}),
     ...(containerSample ? { containerSample } : {}),
     connectionId,
     name,

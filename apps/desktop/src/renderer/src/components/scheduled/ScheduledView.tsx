@@ -62,7 +62,7 @@ function TriggerBadge({ trigger }: { trigger: ScheduledRunRecord['trigger'] }) {
 function AnalysisBlock({ analysis }: { analysis: NonNullable<ScheduledRunRecord['analysis']> }) {
   const meta = ANALYSIS_META[analysis.status]
   return (
-    <div className="rounded-md border border-line bg-panel px-2 py-1.5">
+    <div className="rounded-xl bg-panel px-3 py-2">
       <div className="flex flex-wrap items-center gap-2">
         <span className={`chip shrink-0 ${meta.className}`}>{meta.label}</span>
         {analysis.model && (
@@ -131,9 +131,9 @@ function RunRow({ run }: { run: ScheduledRunRecord }) {
   return (
     <details
       open={run.status === 'failed' || run.status === 'partial'}
-      className="overflow-hidden rounded-lg border border-line bg-canvas/40"
+      className="overflow-hidden rounded-xl bg-panel-soft/60"
     >
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2 transition-colors hover:bg-panel-soft/60">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2.5 transition-colors duration-150 hover:bg-panel-soft">
         <span className={`chip shrink-0 ${meta.className}`}>{meta.label}</span>
         <TriggerBadge trigger={run.trigger} />
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink/80">
@@ -153,9 +153,9 @@ function RunRow({ run }: { run: ScheduledRunRecord }) {
         </span>
       </summary>
 
-      <div className="space-y-1.5 border-t border-line px-3 py-2">
+      <div className="space-y-1.5 px-3 pb-3 pt-1">
         {run.message && (
-          <p className="rounded-md border border-line bg-panel px-2 py-1.5 text-[12px] text-muted">
+          <p className="rounded-xl bg-panel px-3 py-2 text-[12px] text-muted">
             {run.message}
           </p>
         )}
@@ -164,17 +164,20 @@ function RunRow({ run }: { run: ScheduledRunRecord }) {
           <p className="text-[12px] text-muted">本次运行没有逐连接结果。</p>
         )}
 
-        {run.items.map(item => item.containerSample && (
-          <p key={'sample-' + item.connectionId} className="break-words text-[12px] text-muted">
-            {item.name} · Docker ps · {new Date(item.containerSample.collectedAt).toLocaleString()}
-            {' · 连接修订 '}{item.containerSample.targetRevision}
-            {item.containerSample.missing && <span className="text-warn"> · {item.containerSample.missing}</span>}
+        {run.items.map(item => {
+          const sample = item.hostSample ?? item.containerSample
+          if (!sample) return null
+          const label = sample.source === 'docker-ps' ? 'Docker ps' : item.ok ? 'SSH 主机采样' : 'SSH 采集尝试'
+          return <p key={'sample-' + item.connectionId} className="break-words text-[12px] text-muted">
+            {item.name} · {label} · {new Date(sample.collectedAt).toLocaleString()}
+            {' · 连接修订 '}{sample.targetRevision}
+            {sample.missing && <span className="text-warn"> · {sample.missing}</span>}
           </p>
-        ))}
+        })}
         {failedItems.map((item) => (
           <p
             key={item.connectionId}
-            className="flex items-start gap-2 rounded-md border border-danger/25 bg-danger/10 px-2 py-1.5 text-[12px] text-danger"
+            className="flex items-start gap-2 rounded-xl bg-danger-bg px-2.5 py-2 text-[12px] text-danger"
           >
             <AlertCircle size={11} className="mt-0.5 shrink-0" />
             <span className="min-w-0">
@@ -195,10 +198,10 @@ function RunRow({ run }: { run: ScheduledRunRecord }) {
 
         {run.faults && (
           <p
-            className={`rounded-md border px-2 py-1.5 text-[12px] ${
+            className={`rounded-xl px-3 py-2 text-[12px] ${
               run.faults.created > 0
-                ? 'border-warn/25 bg-warn/10 text-warn'
-                : 'border-line bg-panel text-muted'
+                ? 'bg-warn-bg text-warn'
+                : 'bg-panel text-muted'
             }`}
           >
             自动建立 {run.faults.created} 个故障事件
@@ -267,12 +270,12 @@ export function ScheduledView() {
     <div className="mx-auto w-full max-w-[1180px] p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
-            <CalendarClock size={18} />
+          <span className="brand-tile h-11 w-11 rounded-2xl">
+            <CalendarClock size={19} />
           </span>
           <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-ink">定时任务</h1>
-            <p className="mt-0.5 text-[12px] text-muted">
+            <h1 className="text-page-title text-ink">定时任务</h1>
+            <p className="mt-0.5 text-body-sm text-muted">
               按本地 cron 执行内置只读巡检模板；支持暂停、失败重试与任务级并发限制。
             </p>
           </div>
@@ -290,13 +293,13 @@ export function ScheduledView() {
       <WorkerStatusBar />
 
       {error && (
-        <div className="mt-4 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">
+        <div className="mt-4 flex items-start gap-2 rounded-xl bg-danger-bg px-3 py-2 text-[12px] text-danger">
           <AlertCircle size={12} className="mt-0.5 shrink-0" />
           <span className="min-w-0">{error}</span>
         </div>
       )}
       {notice && (
-        <div className="mt-4 flex items-center gap-2 rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-[12px] text-success">
+        <div className="mt-4 flex items-center gap-2 rounded-xl bg-success-bg px-3 py-2 text-[12px] text-success">
           <CheckCircle2 size={12} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{notice}</span>
           <button
@@ -311,16 +314,16 @@ export function ScheduledView() {
       )}
 
       <div className="mt-5 grid gap-4 xl:grid-cols-[330px_minmax(0,1fr)]">
-        <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
-          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+        <section className="h-fit rounded-[20px] border border-line bg-panel p-2 shadow-[var(--app-shadow-card)]">
+          <div className="flex items-center justify-between px-3 pb-2 pt-2.5">
             <div>
-              <h2 className="text-[14px] font-semibold text-ink">任务列表</h2>
+              <h2 className="text-section-title text-ink">任务列表</h2>
               <p className="mt-0.5 text-[12px] text-muted">任务配置保存在本机</p>
             </div>
             <span className="chip chip-brand shrink-0">{tasks.length}</span>
           </div>
 
-          <div className="p-1.5">
+          <div className="p-1">
             {!loaded && (
               <p className="flex items-center justify-center gap-1.5 px-2 py-6 text-[12px] text-muted">
                 <Loader2 size={11} className="animate-spin" />
@@ -352,9 +355,9 @@ export function ScheduledView() {
                   key={task.id}
                   type="button"
                   onClick={() => select(task.id)}
-                  className={`mb-0.5 w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                  className={`mb-0.5 w-full rounded-2xl border px-3 py-3 text-left transition-all duration-200 ${
                     active
-                      ? 'border-brand/45 bg-brand-soft/50'
+                      ? 'border-transparent bg-brand-soft shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--app-brand)_16%,transparent),var(--app-shadow-card)]'
                       : 'border-transparent hover:bg-panel-soft'
                   }`}
                 >
@@ -396,10 +399,10 @@ export function ScheduledView() {
         <div className="min-w-0 space-y-4">
           {selected ? (
             <>
-              <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
-                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line px-4 py-3">
+              <section className="rounded-[20px] border border-line bg-panel shadow-[var(--app-shadow-card)]">
+                <div className="flex flex-wrap items-start justify-between gap-2 px-4 pb-2 pt-4">
                   <div className="min-w-0">
-                    <h2 className="truncate text-[14px] font-semibold text-ink">{selected.name}</h2>
+                    <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">{selected.name}</h2>
                     <p className="select-text break-all text-[12px] text-muted">任务编号 {selected.id}</p>
                     {selected.workspaceOnly && <p className="text-[12px] text-muted">仅在工作台留存结果，不评估告警或外发。</p>}
                     <p className="mt-0.5 text-[12px] text-muted">
@@ -448,7 +451,7 @@ export function ScheduledView() {
                   </div>
                 </div>
 
-                <div className="grid gap-1.5 p-3 sm:grid-cols-2">
+                <div className="grid gap-1.5 px-3 pb-3 sm:grid-cols-2">
                   {[
                     ['cron', selected.cron],
                     ['下次执行', selected.enabled ? formatTime(selected.nextRunAt) : '已暂停'],
@@ -469,7 +472,7 @@ export function ScheduledView() {
                   ].map(([label, value]) => (
                     <div
                       key={label}
-                      className="flex items-baseline justify-between gap-2 rounded-md bg-panel-soft px-2 py-1.5"
+                      className="flex items-baseline justify-between gap-2 rounded-2xl bg-panel-soft px-3.5 py-2"
                     >
                       <span className="shrink-0 text-[12px] text-muted">{label}</span>
                       <span className="min-w-0 truncate font-mono text-[12px] text-ink">{value}</span>
@@ -477,9 +480,9 @@ export function ScheduledView() {
                   ))}
                 </div>
 
-                <div className="border-t border-line px-4 py-2.5">
-                  <p className="text-[12px] text-muted">目标连接（{selected.connectionIds.length}）</p>
-                  <div className="mt-1 flex flex-wrap gap-1">
+                <div className="px-4 pb-4 pt-1">
+                  <p className="text-[11px] font-medium tracking-[0.02em] text-muted">目标连接（{selected.connectionIds.length}）</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
                     {selected.connectionIds.map((connectionId) => (
                       <span key={connectionId} className="chip" title={connectionId}>
                         {connectionName(connectionId)}
@@ -489,8 +492,8 @@ export function ScheduledView() {
                 </div>
               </section>
 
-              <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
-                <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+              <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+                <div className="flex items-center justify-between gap-2 px-4 pb-1 pt-4">
                   <div className="flex items-center gap-2">
                     <History size={13} className="text-muted" />
                     <h2 className="text-[14px] font-semibold text-ink">运行历史</h2>
@@ -532,8 +535,8 @@ export function ScheduledView() {
               </section>
             </>
           ) : (
-            <section className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line bg-panel/60 px-6 py-16 text-center">
-              <span className="grid h-10 w-10 place-items-center rounded-xl bg-panel-soft text-muted">
+            <section className="flex flex-col items-center justify-center rounded-3xl border border-line bg-panel px-6 py-16 text-center shadow-[var(--app-shadow-card)]">
+              <span className="grid h-11 w-11 place-items-center rounded-2xl bg-panel-soft text-muted">
                 <CalendarClock size={18} />
               </span>
               <p className="mt-3 text-[12px] font-medium text-ink">创建第一个定时任务</p>

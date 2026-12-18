@@ -1,13 +1,18 @@
 import { expect, it, vi } from 'vitest'
-import { runInspection } from './inspection.service'
+import { runInspection, exportInspectionReport } from './inspection.service'
 import { containerFacts } from '../domain/container-facts'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), end: vi.fn() }))
-vi.mock('electron', () => ({}))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), end: vi.fn(), metrics: vi.fn(), write: vi.fn() }))
+vi.mock('node:fs/promises', () => ({ writeFile: mocks.write }))
+vi.mock('electron', () => ({
+  BrowserWindow: { getFocusedWindow: () => null },
+  dialog: { showSaveDialog: async () => ({ filePath: 'mock.md' }) }
+}))
 vi.mock('../models/connection.repository', () => ({
   readConnections: async () => [{ id:'h', type:'ssh', name:'test', updatedAt:'v1' }]
 }))
 vi.mock('./ssh.service', () => ({
+  readConnectionMetrics: mocks.metrics,
   resolveSshTarget: async () => ({target:{}, connection:{updatedAt:'v1'}})
 }))
 vi.mock('../connectors/ssh.connector', () => ({connectSshClient: async () => ({end:mocks.end})}))
@@ -33,4 +38,26 @@ it('正常退出不计为健康，未知退出码保留缺口，非零退出告�
     .toMatchObject({completed:true,healthy:false,abnormal:false})
   expect(containerFacts({state:'exited'}).missing).toBe('退出码未知')
   expect(containerFacts({state:'exited',exitCode:2,status:'Exited (0)'}).abnormal).toBe(true)
+})
+
+it('主机报告显示采样来源、连接修订和缺失项，失败时不附加旧数据', async () => {
+  mocks.metrics.mockResolvedValueOnce({ load1: 1, cpuCount: 2, memoryUsed: 0, memoryTotal: 1024 })
+    .mockRejectedValueOnce(new Error('模拟失败'))
+  const input = { templateId: 'ssh-host-metrics', connectionIds: ['h'] }
+  const notify = vi.fn()
+  const report = await runInspection(input, undefined, notify)
+  expect(notify).toHaveBeenNthCalledWith(1, expect.objectContaining({ processed: 0, total: 1 }))
+  expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ processed: 1, failed: 0 }))
+  expect(mocks.metrics).toHaveBeenCalledWith('h', 'v1')
+  expect(report.items[0].containerSample).toBeUndefined()
+  await exportInspectionReport({ defaultName: 'host', format: 'markdown', report })
+  const markdown = mocks.write.mock.calls[0][1]
+  expect(markdown).toContain('SSH 主机采样')
+  expect(markdown).toContain('连接修订 v1')
+  expect(markdown).toContain('缺少有效指标：磁盘使用率')
+  expect(markdown).toContain('0 B / 1.0 KB（0.0%）')
+  const failed = (await runInspection(input, undefined, notify)).items[0]
+  expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ processed: 1, failed: 1 }))
+  expect(failed).toMatchObject({ ok: false, hostSample: { missing: '采集失败' } })
+  expect(failed.metrics).toBeUndefined()
 })

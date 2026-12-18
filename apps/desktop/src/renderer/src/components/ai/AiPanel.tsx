@@ -26,6 +26,7 @@ import {
 import type { AiApprovalRisk, Environment } from '@shared/api'
 import { useAiStore } from '../../stores/ai.store'
 import { useLayoutStore, type AiMode } from '../../stores/layout.store'
+import { SegmentedControl } from '../ui/SegmentedControl'
 import { useUiStore } from '../../stores/ui.store'
 import { useWorkspaceStore } from '../../stores/workspace.store'
 import { AiAuditDialog } from './AiAuditDialog'
@@ -139,9 +140,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const tabs = useWorkspaceStore((s) => s.tabs)
   const activeId = useWorkspaceStore((s) => s.activeId)
   const updateSql = useWorkspaceStore((s) => s.updateSql)
-  const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
+  const inWorkspace = useUiStore(s => s.view === 'workbench')
+  const activeTab = inWorkspace ? tabs.find(tab => tab.id === activeId) : undefined
   const activeSqlTab = activeTab?.kind === 'sql' ? activeTab : null
 
+  const sqlLabel = activeSqlTab ? activeSqlTab.connectionName + ' · ' + activeSqlTab.title : '未关联 SQL'
   const userMessages = messages.filter((message) => message.role === 'user')
 
   const draft = useAiStore((s) => s.drafts[aiMode])
@@ -154,15 +157,21 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const invalidScope = aiMode === 'agent' && resolveTargets(taskScope.targets,connections).some(t => !t.valid)
   const scopeHint = taskScope.targets.length ? '任务范围 · ' + taskScope.targets.length + ' 个连接' : '未授权连接'
   const scopeKey = attachmentKey(aiMode, taskEpoch, activeTab?.connectionId)
-  const [draftFiles, setFiles] = useState<Record<string, AttachmentMeta[]>>({})
-  const attachments = draftFiles[scopeKey] ?? []
+  const attachments = useAiStore(s => s.draftFiles[scopeKey]) ?? []
   const setAttachments = (items: AttachmentMeta[]) => {
-    if (aiMode === 'agent' && useAiStore.getState().taskEpoch !== taskEpoch) return
-    setFiles(current => ({ ...current, [scopeKey]: items }))
+    useAiStore.setState(state => {
+      if (aiMode === 'agent' && state.taskEpoch !== taskEpoch) return state
+      const draftFiles = { ...state.draftFiles }
+      if (items.length) draftFiles[scopeKey] = items
+      else delete draftFiles[scopeKey]
+      return { draftFiles }
+    })
   }
   useEffect(() => {
-    setFiles(current => Object.fromEntries(Object.entries(current).filter(([key]) =>
-      !key.startsWith('agent:') || key === attachmentKey('agent',taskEpoch))))
+    useAiStore.setState(({draftFiles}) => ({
+      draftFiles: Object.fromEntries(Object.entries(draftFiles).filter(([key]) =>
+        !key.startsWith('agent:') || key === attachmentKey('agent', taskEpoch)))
+    }))
   }, [taskEpoch])
   async function applyScope(targets: typeof taskScope.targets) {
     const clear = !!attachments.length || (!!taskScope.incident && !!draft)
@@ -324,14 +333,14 @@ export function AiPanel({ onClose }: AiPanelProps) {
   }
 
   return (
-    <div className="ai-panel relative flex h-full flex-col bg-panel">
-      <div className="ai-panel-header flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand">
-          <Sparkles size={14} />
+    <div className="ai-panel relative flex h-full flex-col overflow-y-auto bg-panel">
+      <div className="ai-panel-header flex min-h-14 shrink-0 flex-wrap items-center gap-2.5 border-b border-line/70 px-4 pb-3 pt-3.5">
+        <span className="brand-tile h-9 w-9 rounded-full">
+          <Sparkles size={16} />
         </span>
         <div className="min-w-0">
-          <p className="text-[12px] font-semibold text-ink">AI 助手</p>
-          <p className="truncate text-[12px] text-muted">
+          <p className="text-[14px] font-semibold tracking-[-0.01em] text-ink">AI 助手</p>
+          <p className="truncate text-[11px] text-muted">
             {hint.title} · {status?.model ?? 'deepseek'}
           </p>
         </div>
@@ -376,20 +385,13 @@ export function AiPanel({ onClose }: AiPanelProps) {
           >
             <Download size={13} />
           </button>
-          <div className="segmented">
-            {MODES.map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() => setAiMode(mode.id)}
-                className={`segmented-item h-[22px] px-2 text-[12px] ${
-                  aiMode === mode.id ? 'is-active' : ''
-                }`}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            aria-label="AI 模式"
+            size="sm"
+            value={aiMode}
+            onChange={(value) => setAiMode(value as AiMode)}
+            options={MODES}
+          />
           {onClose && (
             <button
               type="button"
@@ -420,8 +422,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
       {!configured ? (
         <div className="flex min-h-0 flex-1 items-center justify-center px-6">
           <div className="w-full max-w-[300px] text-center">
-            <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-brand-soft text-brand">
-              <KeyRound size={19} />
+            <div className="brand-tile mx-auto mb-3 h-12 w-12 rounded-2xl">
+              <KeyRound size={20} />
             </div>
             <p className="text-[12px] font-medium text-ink">配置模型 API Key</p>
             <p className="mt-1 text-[12px] leading-5 text-muted">
@@ -532,16 +534,9 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   style={{ top: hoverTip.top, left: hoverTip.left }}
                   role="tooltip"
                 >
-                  <div
-                    className="relative w-max max-w-[280px]"
-                    style={{
-                      filter:
-                        'drop-shadow(0 0 0.5px rgba(0,0,0,0.3)) drop-shadow(0 2px 4px rgba(0,0,0,0.16))'
-                    }}
-                  >
-                    <span className="absolute left-0 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] bg-white" />
-                    <div className="rounded-full bg-white px-3 py-1">
-                      <p className="truncate text-[12px] font-medium leading-5 text-slate-900">
+                  <div className="relative w-max max-w-[280px]">
+                    <div className="rounded-[10px] border border-line bg-panel px-3 py-1.5 shadow-[var(--app-shadow-pop)]">
+                      <p className="truncate text-[12px] font-medium leading-5 text-ink">
                         {hoverTip.text}
                       </p>
                     </div>
@@ -560,27 +555,41 @@ export function AiPanel({ onClose }: AiPanelProps) {
               followingRef.current = nearBottom
               setShowScrollToLatest(!nearBottom)
             }}
-            className={`h-full min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain py-4 pr-3 ${
+            className={`h-full min-w-0 flex-1 space-y-5 overflow-y-auto overscroll-contain py-5 pr-3 ${
               userMessages.length >= 2 ? 'pl-7' : 'pl-3'
             }`}
           >
             {messages.length === 0 ? (
-              <div className="flex h-full items-center justify-center">
-                <div className="max-w-[260px] text-center">
-                  <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-brand-soft text-brand">
-                    <Sparkles size={19} />
+              <div className="flex min-h-full items-center justify-center">
+                <div className="min-w-0 max-w-[300px] text-center">
+                  <div className="relative mx-auto mb-4 h-14 w-14">
+                    <span className="absolute inset-0 rounded-[20px] bg-brand/25 blur-xl" aria-hidden />
+                    <div className="brand-tile relative h-full w-full rounded-[20px]">
+                      <Sparkles size={22} />
+                    </div>
                   </div>
-                  <p className="text-[12px] font-medium text-ink">{hint.title}</p>
-                  <p className="mt-1 text-[12px] leading-5 text-muted">{hint.body}</p>
-                  <div className="mt-3">
-                    <span className="chip">
-                      {aiMode === 'copilot'
-                        ? activeSqlTab
-                          ? `工作区：${activeSqlTab.title}`
-                          : '未关联 SQL 工作区'
-                        : scopeHint}
-                    </span>
-                  </div>
+                  <p className="text-[14px] font-semibold tracking-[-0.01em] text-ink">{hint.title}</p>
+                  <p className="mt-1.5 text-[12px] leading-5 text-muted">{hint.body}</p>
+                  {aiMode === 'copilot' && <div className="mt-3">
+                    <span className="block truncate text-[12px] text-muted" title={sqlLabel}>{sqlLabel}</span>
+                  </div>}
+                  {!draft && <div className="mt-5 flex flex-col items-stretch gap-1.5">
+                    {(aiMode === 'copilot'
+                      ? ['解释当前 SQL 的执行计划', '优化当前查询并给出改写建议', '排查慢查询可能的原因']
+                      : ['检查当前连接的健康状态', '找出最近失败的任务并分析', '盘点服务器资源水位']
+                    ).map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        disabled={!ready || streaming}
+                        onClick={() => setDraft(suggestion)}
+                        className="suggest-chip justify-center"
+                      >
+                        <Sparkles size={11} aria-hidden />
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>}
                 </div>
               </div>
             ) : (
@@ -628,7 +637,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
           </div>
 
           {approval ? (
-            <div className="shrink-0 border-t border-line bg-warn/5 px-3 py-2">
+            <div className="mx-3 mb-2 shrink-0 rounded-2xl bg-warn-bg px-3 py-2.5">
               <div className="flex items-start justify-between gap-2">
                 <p className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-ink">
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
@@ -641,11 +650,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     </span>
                   ) : null}
                   <span
-                    className={`chip px-1.5 py-0 text-[12px] ${
+                    className={`chip px-1.5 text-[11px] ${
                       approval.risk === 'high'
-                        ? 'bg-danger/10 text-danger'
+                        ? 'chip-danger'
                         : approval.risk === 'medium'
-                          ? 'bg-warn/10 text-warn'
+                          ? 'chip-warn'
                           : ''
                     }`}
                   >
@@ -654,7 +663,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 </div>
               </div>
               {approval.detail ? (
-                <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-panel px-2 py-1.5 font-mono text-[12px] leading-4 text-ink">
+                <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-panel px-2.5 py-2 font-mono text-[12px] leading-4 text-ink">
                   {approval.detail}
                 </pre>
               ) : null}
@@ -662,6 +671,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 <label className="mt-1.5 flex items-center gap-1.5 text-[12px] text-danger">
                   <input
                     type="checkbox"
+                    className="checkbox"
                     checked={prodConfirmed}
                     onChange={(event) => setProdConfirmed(event.target.checked)}
                   />
@@ -679,7 +689,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                         type="button"
                         disabled={approval.requiresProdConfirm === true && !prodConfirmed}
                         onClick={() => void respondApproval(option.optionId, prodConfirmed)}
-                        className="btn h-6 bg-brand-soft px-2 text-[12px] text-brand hover:bg-brand/15 disabled:opacity-40"
+                        className="btn btn-primary h-6 px-2.5 text-[12px]"
                       >
                         {option.kind === 'allow_always' ? '始终允许' : '允许一次'}
                       </button>
@@ -697,7 +707,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
           ) : null}
 
           {notice ? (
-            <div className="flex shrink-0 items-start gap-2 border-t border-line bg-warn/5 px-3 py-1.5 text-[12px] leading-4 text-warn">
+            <div className="mx-3 mb-2 flex shrink-0 items-start gap-2 rounded-2xl bg-warn-bg px-3 py-2 text-[12px] leading-4 text-warn">
               <AlertCircle size={12} className="mt-0.5 shrink-0" />
               <span className="min-w-0 flex-1">{notice}</span>
               <button
@@ -712,16 +722,16 @@ export function AiPanel({ onClose }: AiPanelProps) {
           ) : null}
 
           {error ? (
-            <p className="shrink-0 border-t border-line bg-danger/5 px-3 py-1.5 text-[12px] leading-4 text-danger">
+            <p className="mx-3 mb-2 shrink-0 rounded-2xl bg-danger-bg px-3 py-2 text-[12px] leading-4 text-danger">
               {error}
             </p>
           ) : null}
 
-          <div className="shrink-0 border-t border-line p-2.5">
+          <div className="shrink-0 px-3 pb-3 pt-1">
             <div
               {...attachmentDraft.zoneProps}
-              className={`rounded-xl border bg-panel-soft/50 p-2 transition-colors focus-within:border-brand/50 focus-within:bg-panel ${
-                attachmentDraft.dragging ? 'border-brand bg-brand-soft/40' : 'border-line'
+              className={`rounded-[22px] border bg-panel p-2.5 shadow-[var(--app-shadow-card)] transition-all duration-200 focus-within:border-brand/45 focus-within:shadow-[var(--app-shadow-hover)] focus-within:ring-4 focus-within:ring-brand/10 ${
+                attachmentDraft.dragging ? 'border-brand ring-4 ring-brand/10' : 'border-line'
               }`}
             >
               {attachmentDraft.hiddenInput}
@@ -744,7 +754,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 }}
                 placeholder={ready ? PLACEHOLDER[aiMode] : 'AI 引擎未就绪'}
                 disabled={!ready}
-                className="max-h-40 min-h-11 w-full resize-none overflow-y-auto bg-transparent px-1 text-[12px] leading-5 text-ink placeholder:text-muted/60 focus:outline-none disabled:opacity-60"
+                className="max-h-40 min-h-11 w-full resize-none overflow-y-auto bg-transparent px-1.5 pt-1 text-body leading-5 text-ink placeholder:text-muted/60 focus:outline-none disabled:opacity-60"
               />
               <div className="ai-composer-footer mt-1 flex flex-wrap items-end justify-between gap-2 px-1">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -765,12 +775,9 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   {aiMode === 'agent' ? (
                     <ExpertRoleSelect value={role} onChange={setRole} />
                   ) : null}
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
-                    {aiMode === 'agent'
-                      ? scopeHint
-                      : activeSqlTab
-                        ? `工作区：${activeSqlTab.title}`
-                        : '未关联 SQL'}
+                  <span className="ai-context-label min-w-0 flex-1 truncate text-[12px] text-muted"
+                    title={aiMode === 'agent' ? scopeHint : sqlLabel}>
+                    {aiMode === 'agent' ? scopeHint : sqlLabel}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -793,11 +800,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     >
                       <ContextRing percent={contextPercent} warn={contextWarn} />
                       {contextPercent === null ? null : (
-                        <span className="tabular-nums">{contextPercent}%</span>
+                        <span className="whitespace-nowrap tabular-nums">上下文 {contextPercent}%</span>
                       )}
                     </button>
                     {warnOpen ? (
-                      <div className="absolute bottom-full right-0 z-40 mb-1.5 w-48 rounded-lg border border-line bg-panel p-2 shadow-lg">
+                      <div className="absolute bottom-full right-0 z-40 mb-1.5 w-48 rounded-2xl border border-line bg-panel p-2 shadow-[var(--app-shadow-pop)]">
                         <p className="px-1 pb-1.5 text-[11px] text-muted">占用提醒阈值</p>
                         <div className="flex items-center gap-1">
                           {CONTEXT_WARN_OPTIONS.map((value) => (
@@ -856,7 +863,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       onClick={() => void cancel(aiMode)}
                       title="停止"
                       aria-label="停止回复"
-                      className="grid h-7 w-7 place-items-center rounded-full bg-danger/10 text-danger transition-colors hover:bg-danger/15"
+                      className="grid h-8 w-8 place-items-center rounded-full bg-danger-bg text-danger transition-colors hover:bg-danger-bg/80"
                     >
                       <Square size={11} />
                     </button>
@@ -873,9 +880,9 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       }
                       title="发送"
                       aria-label="发送消息"
-                      className="grid h-7 w-7 place-items-center rounded-full bg-brand text-brand-ink transition-opacity hover:opacity-90 disabled:opacity-35"
+                      className="grid h-8 w-8 place-items-center rounded-full bg-brand text-[var(--app-brand-ink)] shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-all duration-150 hover:brightness-95 active:scale-95 disabled:opacity-35"
                     >
-                      <Send size={13} />
+                      <Send size={16} />
                     </button>
                   )}
                 </div>
@@ -894,6 +901,12 @@ export function AiPanel({ onClose }: AiPanelProps) {
             ) : null}
             <p className="mt-1 px-1 text-[12px] text-muted">
               Enter 发送 · Shift + Enter 换行 · 支持拖入或粘贴附件
+              <span className="block" data-model-notice>
+                {aiMode === 'copilot' && activeSqlTab
+                  ? '将关联当前 SQL、选区和错误信息。'
+                  : aiMode === 'agent' ? '工具返回的内容可能用于模型分析。' : ''}
+                消息和附件可能发给所选模型。
+              </span>
             </p>
           </div>
         </>

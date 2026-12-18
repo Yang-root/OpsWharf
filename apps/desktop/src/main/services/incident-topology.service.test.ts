@@ -8,9 +8,12 @@ import { identity } from './incident.model'
 import { investigateIncident } from './incident-investigation.service'
 import { saveTopology, topologyState, queryIncidentTopology } from './incident-topology.service'
 
-const mock = vi.hoisted(() => ({ dir:'',probe:vi.fn() }))
+const mock = vi.hoisted(() => ({ dir:'',probe:vi.fn(),close:vi.fn() }))
 vi.mock('electron', () => ({ app: { getPath: () => mock.dir } }))
-vi.mock('./investigation-probes', () => ({ probe:mock.probe }))
+vi.mock('./investigation-probes', () => ({
+  probe:mock.probe,
+  createProbeSession: () => ({ read: mock.probe, close: mock.close })
+}))
 vi.mock('./diagnosis.service', () => ({ collectIncidentSignals:vi.fn() }))
 
 const ssh: StoredConnection = { id:'ssh',name:'主机',type:'ssh',env:'test',host:'private-host',port:22,

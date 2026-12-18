@@ -1,10 +1,10 @@
-import type { InvestigationInput } from '../../shared/incidents'
+import type { InvestigationInput, ProbeKind } from '../../shared/incidents'
 import { readConnections } from '../models/connection.repository'
 import { IncidentError } from '../models/incident.repository'
 import { identity } from './incident.model'
 import { withIncidentCheck } from './incident-check.service'
 import { investigate } from './investigation.model'
-import { probe } from './investigation-probes'
+import { createProbeSession, probe } from './investigation-probes'
 import { assertRouteCurrent } from '../models/incident-topology.repository'
 import { reference, resolveTopology } from './incident-topology.service'
 
@@ -73,11 +73,19 @@ export async function investigateIncident(raw: unknown, scope: () => ReadonlySet
         })) throw denied
         validate()
       }
-      const report = await investigate(input,target.type === 'ssh',item.title,verify,
-        route ? (kind,key,container) => probe(kind,key,container,{project:route.project,service:route.service}) : probe)
-      await verify()
-      if (route) report.topology = reference(route)
-      return report
+      const session = target.type === 'ssh' ? createProbeSession(connectionId) : undefined
+      const selector = route ? { project: route.project, service: route.service } : undefined
+      const read = (kind: ProbeKind, key: string, container?: string) => selector
+        ? (session ? session.read(kind, key, container, selector) : probe(kind, key, container, selector))
+        : (session ? session.read(kind, key, container) : probe(kind, key, container))
+      try {
+        const report = await investigate(input,target.type === 'ssh',item.title,verify,read)
+        await verify()
+        if (route) report.topology = reference(route)
+        return report
+      } finally {
+        session?.close()
+      }
     }, (item,report) => {
       item.lastInvestigation = report
       const signals = report.steps.filter(s => s.status === 'signal').length

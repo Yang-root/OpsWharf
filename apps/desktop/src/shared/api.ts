@@ -454,6 +454,7 @@ export interface InspectionRedisData {
 }
 
 export interface InspectionReportItem {
+  hostSample?: { source: 'ssh-metrics'; collectedAt: string; targetRevision: string; missing?: string }
   containerSample?: { source: 'docker-ps'; collectedAt: string; targetRevision: string; missing?: string }
   connectionId: string
   name: string
@@ -564,6 +565,7 @@ export type ScheduledRunStatus = 'success' | 'partial' | 'failed' | 'skipped'
 export type ScheduledRunTrigger = 'schedule' | 'manual' | 'recovery'
 
 export interface ScheduledRunConnectionResult {
+  hostSample?: InspectionReportItem['hostSample']
   containerSample?: InspectionReportItem['containerSample']
   connectionId: string
   name: string
@@ -1439,6 +1441,8 @@ export interface SshListDirResult {
 }
 
 export interface SshMetrics {
+  /** free -b 的 available 列，旧系统或未采集时为空。 */
+  memoryAvailable?: number | null
   load1: number | null
   load5: number | null
   load15: number | null
@@ -1486,6 +1490,83 @@ export interface SshMkdirResult {
   path: string
 }
 
+/** 图形化 SFTP：本地目录条目。 */
+export interface SshLocalDirEntry {
+  name: string
+  type: 'dir' | 'file' | 'link' | 'other'
+  size: number
+  modifiedAt: number | null
+}
+
+export interface SshLocalListDirInput {
+  /** 缺省时返回当前用户 home 目录 */
+  path?: string
+}
+
+export interface SshLocalListDirResult {
+  path: string
+  parent: string
+  home: string
+  entries: SshLocalDirEntry[]
+  /** 条目超过上限时仅返回前 1000 项 */
+  truncated: boolean
+}
+
+export interface SshPickLocalFilesInput {
+  defaultPath?: string
+}
+
+export interface SshPickLocalFilesResult {
+  paths: string[]
+}
+
+export type SshTransferDirection = 'upload' | 'download'
+export type SshTransferStatus = 'done' | 'partial' | 'error'
+export type SshTransferProgressStatus = 'running' | SshTransferStatus
+
+export interface SshSftpUploadInput {
+  sessionId: string
+  remoteDir: string
+  localPaths: string[]
+  transferId: string
+}
+
+export interface SshSftpDownloadInput {
+  sessionId: string
+  remotePaths: string[]
+  localDir: string
+  transferId: string
+}
+
+export interface SshTransferIssue {
+  name: string
+  message: string
+}
+
+export interface SshSftpTransferResult {
+  transferId: string
+  direction: SshTransferDirection
+  status: SshTransferStatus
+  totalFiles: number
+  doneFiles: number
+  failedFiles: number
+  skippedFiles: number
+  errors: SshTransferIssue[]
+  skipped: SshTransferIssue[]
+}
+
+export interface SshSftpTransferEvent {
+  transferId: string
+  direction: SshTransferDirection
+  status: SshTransferProgressStatus
+  totalFiles: number
+  doneFiles: number
+  currentName: string | null
+  transferred: number
+  total: number
+  error?: string
+}
+
 export interface SshTunnelInput {
   connectionId: string
   remoteHost: string
@@ -1522,6 +1603,7 @@ export interface SshMetricsSample {
 
 export interface SshMetricsHistory {
   samples: SshMetricsSample[]
+  stale?: boolean
 }
 
 /** INF-01：Linux 服务状态查询与审批后动作。 */
@@ -1681,6 +1763,7 @@ export interface RunbookStepResult {
 }
 
 export interface RunbookRunSummary {
+  plannedSteps?: number
   targetRevision?: string
   approvalSource?: 'ui' | 'agent' | 'none'
   review?: { outcome: 'confirmed' | 'not-applied'; at: string }
@@ -2701,6 +2784,12 @@ export type FaultSeverity = 'info' | 'warning' | 'critical'
 export type FaultEvidenceStatus = 'ok' | 'failed' | 'denied' | 'skipped'
 
 export interface FaultEvidenceItem {
+  hostCheck?: {
+    steps: Pick<DiagnosisStep, 'title' | 'status' | 'summary' | 'error'>[]
+    findings: Pick<DiagnosisFinding, 'severity' | 'title'>[]
+  }
+  logAnalysis?: Pick<import('./insights').LogReport,
+    'start' | 'middle' | 'end' | 'current' | 'previous' | 'outside' | 'skippedLines' | 'truncated' | 'context'>
   id: string
   title: string
   source: 'docker' | 'ssh-metrics' | 'ssh-log' | 'deploy' | 'diagnosis'
@@ -3445,6 +3534,10 @@ export interface DesktopApi {
   infra: import('./infra').InfraApi
   app: {
     getInfo: () => Promise<AppInfo>
+    /** 同步 Windows 标题栏浮层（系统窗口按钮）的配色，随明暗主题切换 */
+    setTitleBarTheme: (input: { theme: 'light' | 'dark' }) => Promise<void>
+    /** 解析系统拖入文件的本地路径，不透传 Electron 对象 */
+    pathForFile: (file: File) => string
   }
   attachments: {
     pick: (input?: AttachmentPickInput) => Promise<AttachmentMeta[]>
@@ -3491,7 +3584,7 @@ export interface DesktopApi {
   }
   inspection: {
     templates: () => Promise<InspectionTemplateSummary[]>
-    run: (input: InspectionRunInput) => Promise<InspectionReport>
+    run: (input: InspectionRunInput, onProgress?: import('./task-progress').ProgressListener) => Promise<InspectionReport>
     exportReport: (input: InspectionExportInput) => Promise<InspectionExportResult>
   }
   handover: {
@@ -3534,7 +3627,7 @@ export interface DesktopApi {
   }
   diagnosis: {
     playbooks: () => Promise<DiagnosisPlaybookSummary[]>
-    run: (input: DiagnosisRunInput) => Promise<DiagnosisReport>
+    run: (input: DiagnosisRunInput, onProgress?: import('./task-progress').ProgressListener) => Promise<DiagnosisReport>
   }
   sqlOptimize: {
     explain: (input: SqlExplainInput) => Promise<SqlOptimizationReport>
@@ -3557,6 +3650,11 @@ export interface DesktopApi {
     upload: (input: SshUploadInput) => Promise<SshUploadResult>
     download: (input: SshDownloadInput) => Promise<SshDownloadResult>
     mkdir: (input: SshMkdirInput) => Promise<SshMkdirResult>
+    listLocalDir: (input?: SshLocalListDirInput) => Promise<SshLocalListDirResult>
+    pickLocalFiles: (input?: SshPickLocalFilesInput) => Promise<SshPickLocalFilesResult>
+    sftpUpload: (input: SshSftpUploadInput) => Promise<SshSftpTransferResult>
+    sftpDownload: (input: SshSftpDownloadInput) => Promise<SshSftpTransferResult>
+    onTransfer: (listener: (event: SshSftpTransferEvent) => void) => () => void
     metrics: (input: SshSessionInput) => Promise<SshMetrics>
     metricsHistory: (input: SshSessionInput) => Promise<SshMetricsHistory>
     openTunnel: (input: SshTunnelInput) => Promise<SshTunnelInfo>
@@ -3595,7 +3693,7 @@ export interface DesktopApi {
     detail: (id: string, version?: number) => Promise<RunbookDefinition>
     save: (input: RunbookInput) => Promise<RunbookDefinition>
     remove: (id: string) => Promise<void>
-    run: (input: RunbookRunInput) => Promise<RunbookRunSummary>
+    run: (input: RunbookRunInput, onProgress?: import('./task-progress').ProgressListener) => Promise<RunbookRunSummary>
     runs: (limit?: number) => Promise<RunbookRunSummary[]>
     runDetail: (runId: string) => Promise<RunbookRunDetail>
     review: (runId: string, outcome: 'confirmed' | 'not-applied') => Promise<RunbookRunSummary>

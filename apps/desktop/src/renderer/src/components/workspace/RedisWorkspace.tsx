@@ -482,7 +482,7 @@ export function RedisWorkspace({ tab }: RedisWorkspaceProps) {
                     )}
 
                     {detail.type === 'string' && detail.entries[0] && (
-                      <pre className="m-3 whitespace-pre-wrap break-all rounded-lg border border-line bg-panel-soft p-3 font-mono text-[12px] leading-5 text-ink">
+                      <pre className="m-3 whitespace-pre-wrap break-all rounded-xl border border-line bg-panel-soft p-3 font-mono text-[12px] leading-5 text-ink">
                         {detail.entries[0].value || '(空字符串)'}
                       </pre>
                     )}

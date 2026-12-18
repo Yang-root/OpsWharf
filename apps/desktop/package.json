@@ -31,9 +31,11 @@
     "mysql2": "^3.24.6",
     "pg": "^8.23.1",
     "react": "^19.3.1",
+    "react-aria-components": "^1.23.0",
     "react-dom": "^19.3.1",
     "sql-formatter": "^15.10.0",
     "ssh2": "^1.17.0",
+    "tailwind-merge": "^3.7.3",
     "unpdf": "2.2.3",
     "zustand": "^5.1.0"
   },

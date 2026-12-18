@@ -162,7 +162,7 @@ export function IncidentPanel() {
 
   return (
     <fieldset aria-label="事件中心" disabled={busy}
-      className="mt-4 min-w-0 space-y-3 rounded-xl border border-line bg-canvas/40 p-4 text-[12px] text-ink">
+      className="mt-4 min-w-0 space-y-3 rounded-2xl border border-line bg-canvas/40 p-4 text-[12px] text-ink">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[14px] font-semibold">事件中心</h2>
         <span className="chip">{state?.enabled ? '每 60 秒同步' : '自动同步已关闭'}</span>
@@ -361,7 +361,7 @@ function Detail({ item, update, dismiss, health, diagnose, investigation, caseVi
     </div>
     {investigation(clock)}
     <ServiceImpactView key={item.connectionId + ':' + item.sourceCurrent + ':' + topologyToken} item={item} clock={clock} />
-    <IncidentAnalysisView key={item.lastAt + ':' + item.connectionId + ':' + item.sourceCurrent} item={item} />
+    <IncidentAnalysisView key={item.version + ':' + item.lastAt + ':' + item.connectionId + ':' + item.sourceCurrent} item={item} />
     {caseView}
     {item.status !== 'closed' && <>
       <div className="flex items-center gap-2">

@@ -1,5 +1,7 @@
 import { create } from 'zustand'
+import { attachmentKey } from '../lib/draft-files'
 import type {
+  AttachmentMeta,
   AiApprovalRequest,
   AgentTaskScope,
   AiEvent,
@@ -213,6 +215,7 @@ interface AiState {
   handoff: (scope:AgentTaskScope,text:string) => boolean
   status: AiStatus | null
   /** 仅在内存中保留草稿，收起面板后仍可继续编辑，不写入会话历史。 */
+  draftFiles: Record<string, AttachmentMeta[]>
   drafts: Record<AiMode, string>
   setDraft: (mode: AiMode, text: string) => void
   sessions: Record<AiMode, string | null>
@@ -256,6 +259,10 @@ interface AiState {
   handleEvent: (event: AiEvent) => void
 }
 
+function hasAgentDraft(state: AiState) {
+  return !!(state.drafts.agent.trim() || state.draftFiles[attachmentKey('agent', state.taskEpoch)]?.length)
+}
+
 export const useAiStore = create<AiState>((set, get) => ({
   taskScope: {targets:[]},
   taskEpoch: 0,
@@ -263,11 +270,12 @@ export const useAiStore = create<AiState>((set, get) => ({
     if (!get().streaming.agent) set(state => ({taskScope,taskEpoch:state.taskEpoch+1}))
   },
   handoff: (taskScope,text) => {
-    if (get().streaming.agent || get().starting || get().drafts.agent.trim()) return false
+    if (get().streaming.agent || get().starting || hasAgentDraft(get())) return false
     set(state => ({taskScope,taskEpoch:state.taskEpoch+1,drafts:{...state.drafts,agent:text}}))
     return true
   },
   status: null,
+  draftFiles: {},
   drafts: { copilot: '', agent: '' },
   setDraft: (mode, text) => set((state) => ({ drafts: { ...state.drafts, [mode]: text } })),
   sessions: { copilot: null, agent: null },
@@ -434,7 +442,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     if (mode === 'agent') {
       if (epoch !== get().taskEpoch || get().streaming.agent) return
       if (options?.scopeConnectionIds) {
-        if (get().drafts.agent.trim()) return set({error:'请先处理 Agent 中的草稿，再切换任务范围'})
+        if (hasAgentDraft(get())) return set({error:'请先处理 Agent 中的草稿，再切换任务范围'})
         const targets = []
         for (const id of new Set(options.scopeConnectionIds)) {
           const target = useConnectionStore.getState().items.find(c => c.id === id)

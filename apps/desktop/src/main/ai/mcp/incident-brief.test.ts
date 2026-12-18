@@ -116,7 +116,7 @@ it('只读主机诊断按告警排序，只保存固定数值和建议，摘要�
     load1:1, cpuCount:4, secret:'sensitive' })
   const result = await diagnose()(request)
   expect(result).toMatchObject({ status:'critical', summary:expect.stringMatching(/^磁盘使用率 95%/) })
-  expect(fixture.metrics).toHaveBeenCalledWith('one')
+  expect(fixture.metrics).toHaveBeenCalledWith('one', 'initial')
   expect(fixture.query).not.toHaveBeenCalled()
   expect(await tool()({})).toMatchObject({ items:[{version:3, lastCheck:{status:'critical'},evidenceCount:2}] })
   expect(audit).toHaveBeenCalledWith(expect.objectContaining({ tool:'ops_incident_diagnose',status:'ok' }))

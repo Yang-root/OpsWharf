@@ -599,14 +599,14 @@ export function SshScriptsPanel({ connectionId, active }: SshScriptsPanelProps) 
                 </dl>
 
                 <p className="mt-3 text-[12px] text-muted">脚本全文</p>
-                <pre className="mt-1 max-h-[30vh] overflow-auto rounded-lg border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-5 text-ink">
+                <pre className="mt-1 max-h-[30vh] overflow-auto rounded-xl border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-5 text-ink">
                   {preview.content}
                 </pre>
 
                 {preview.verify && (
                   <>
                     <p className="mt-2 text-[12px] text-muted">验证脚本</p>
-                    <pre className="mt-1 max-h-[16vh] overflow-auto rounded-lg border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-5 text-ink">
+                    <pre className="mt-1 max-h-[16vh] overflow-auto rounded-xl border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-5 text-ink">
                       {preview.verify.content}
                     </pre>
                   </>

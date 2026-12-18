@@ -21,7 +21,7 @@ export function parsePreferences(text: string): Preferences {
   const { theme, accent, terminalTheme, editorFontSize, editorWrap, aiCollapsed, aiWidth, sidebarWidth } = file.data ?? {}
   const warn = file.version === 1 ? 80 : file.data?.warn
   const range = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max
-  if (!['light', 'dark', 'system'].includes(theme) || !['indigo','blue','teal','emerald','violet','rose'].includes(accent) ||
+  if (!['light', 'dark', 'system'].includes(theme) || !['indigo','blue','teal','emerald','violet','rose','orange'].includes(accent) ||
     !['black','follow'].includes(terminalTheme) || typeof editorWrap !== 'boolean' ||
     typeof aiCollapsed !== 'boolean' || !range(editorFontSize, 12, 15) || !range(aiWidth,320,760) ||
     !range(sidebarWidth,240,360) || ![70,80,90,null].includes(warn)) throw new Error('备份数据缺失或无效，设置未更改')

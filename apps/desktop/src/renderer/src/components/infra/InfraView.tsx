@@ -17,7 +17,7 @@ const actionLabels = {
   download: '下载', deleteVersion: '删除版本'
 }
 const envLabels = { prod: '生产', test: '测试', local: '本地' }
-const panel = 'rounded-lg border border-line bg-panel p-3'
+const panel = 'rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-3'
 const button = 'btn btn-secondary h-7 px-2 text-[12px]'
 const primary = 'btn btn-primary h-8 px-3 text-[12px]'
 const date = (value?: string) => value ? new Date(value).toLocaleString() : '时间未知'

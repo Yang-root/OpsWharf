@@ -1,3 +1,5 @@
+import { ReportControls } from '../common/TaskProgress'
+import { hostMetricRows } from '@shared/host-metrics'
 import {
   AlertCircle,
   CheckCircle2,
@@ -42,61 +44,8 @@ const TYPE_ICON: Record<InspectionType, typeof Database> = {
   ssh: Server
 }
 
-function formatBytes(value: number | null): string {
-  if (value === null || value < 0) return '—'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let size = value
-  let unit = 0
-  while (size >= 1024 && unit < units.length - 1) {
-    size /= 1024
-    unit += 1
-  }
-  return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`
-}
-
-function formatPercent(used: number | null, total: number | null): string {
-  if (used === null || total === null || total <= 0) return '—'
-  return `${((used / total) * 100).toFixed(1)}%`
-}
-
-function formatUptime(seconds: number | null): string {
-  if (seconds === null || seconds < 0) return '—'
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days} 天 ${hours} 小时`
-  if (hours > 0) return `${hours} 小时 ${minutes} 分钟`
-  return `${minutes} 分钟`
-}
-
 function MetricsView({ metrics }: { metrics: SshMetrics }) {
-  const rows: [string, string][] = [
-    [
-      '负载 (1/5/15m)',
-      `${metrics.load1 ?? '—'} / ${metrics.load5 ?? '—'} / ${metrics.load15 ?? '—'}`
-    ],
-    ['CPU 核数', metrics.cpuCount === null ? '—' : String(metrics.cpuCount)],
-    [
-      '内存',
-      `${formatBytes(metrics.memoryUsed)} / ${formatBytes(metrics.memoryTotal)}（${formatPercent(
-        metrics.memoryUsed,
-        metrics.memoryTotal
-      )}）`
-    ],
-    [
-      '磁盘',
-      `${formatBytes(metrics.diskUsed)} / ${formatBytes(metrics.diskTotal)}（${formatPercent(
-        metrics.diskUsed,
-        metrics.diskTotal
-      )}）`
-    ],
-    ['运行时长', formatUptime(metrics.uptimeSeconds)],
-    [
-      '累计流量',
-      `接收 ${formatBytes(metrics.netRxBytes)} · 发送 ${formatBytes(metrics.netTxBytes)}`
-    ]
-  ]
-
+  const rows = hostMetricRows(metrics)
   return (
     <div className="grid gap-1.5 sm:grid-cols-2">
       {rows.map(([label, value]) => (
@@ -279,6 +228,10 @@ function ReportItem({ item }: { item: InspectionReportItem }) {
           <ResultTable columns={item.redis.columns} rows={item.redis.rows} />
         )}
 
+        {item.hostSample && <p className="mb-2 text-[12px] text-muted">
+          {item.ok ? 'SSH 主机采样' : 'SSH 采集尝试'} · {new Date(item.hostSample.collectedAt).toLocaleString()} · 连接修订 {item.hostSample.targetRevision}
+          {item.hostSample.missing && <span className="text-warn"> · {item.hostSample.missing}</span>}
+        </p>}
         {item.ok && item.metrics && <MetricsView metrics={item.metrics} />}
 
         {item.containerSample && <p className="mb-2 text-[12px] text-muted">
@@ -296,21 +249,11 @@ export function InspectionView() {
   const connectionsLoaded = useConnectionStore((s) => s.loaded)
   const loadConnections = useConnectionStore((s) => s.load)
 
-  const templates = useInspectionStore((s) => s.templates)
-  const templatesLoaded = useInspectionStore((s) => s.templatesLoaded)
-  const templateId = useInspectionStore((s) => s.templateId)
-  const selectedIds = useInspectionStore((s) => s.selectedIds)
-  const running = useInspectionStore((s) => s.running)
-  const error = useInspectionStore((s) => s.error)
-  const notice = useInspectionStore((s) => s.notice)
-  const report = useInspectionStore((s) => s.report)
-  const loadTemplates = useInspectionStore((s) => s.loadTemplates)
-  const selectTemplate = useInspectionStore((s) => s.selectTemplate)
-  const toggleConnection = useInspectionStore((s) => s.toggleConnection)
-  const setSelectedIds = useInspectionStore((s) => s.setSelectedIds)
-  const run = useInspectionStore((s) => s.run)
-  const exportReport = useInspectionStore((s) => s.exportReport)
-  const clearNotice = useInspectionStore((s) => s.clearNotice)
+  const session = useInspectionStore()
+  const {
+    templates, templatesLoaded, templateId, selectedIds, running, error, notice, report,
+    loadTemplates, selectTemplate, toggleConnection, setSelectedIds, run, exportReport, clearNotice
+  } = session
 
   useEffect(() => {
     void loadConnections()
@@ -341,11 +284,11 @@ export function InspectionView() {
     <div className="mx-auto w-full max-w-[1180px] p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
+          <span className="brand-tile h-11 w-11 rounded-2xl">
             <ClipboardCheck size={18} />
           </span>
           <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-ink">巡检中心</h1>
+            <h1 className="text-page-title text-ink">巡检中心</h1>
             <p className="mt-0.5 text-[12px] text-muted">
               内置只读模板，批量执行并汇总报告；不执行任何写操作或自定义命令。
             </p>
@@ -398,7 +341,7 @@ export function InspectionView() {
       )}
 
       <div className="mt-5 grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
-        <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+        <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <div>
               <h2 className="text-[14px] font-semibold text-ink">巡检模板</h2>
@@ -466,7 +409,7 @@ export function InspectionView() {
         </section>
 
         <div className="min-w-0 space-y-4">
-          <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
             <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
               <div className="min-w-0">
                 <h2 className="text-[14px] font-semibold text-ink">目标连接</h2>
@@ -536,8 +479,9 @@ export function InspectionView() {
             </div>
           </section>
 
-          {report ? (
-            <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+          <ReportControls session={session} unit="个连接" />
+          {running ? null : report ? (
+            <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
               <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
                 <div className="min-w-0 flex-1">
                   <h2 className="truncate text-[14px] font-semibold text-ink">
@@ -547,10 +491,7 @@ export function InspectionView() {
                     {new Date(report.startedAt).toLocaleString()} · 总耗时 {report.durationMs}ms
                   </p>
                 </div>
-                <span className="chip chip-success shrink-0">成功 {report.successCount}</span>
-                <span className={`chip shrink-0 ${report.failureCount > 0 ? 'chip-warn' : ''}`}>
-                  失败 {report.failureCount}
-                </span>
+                <span className="chip shrink-0">成功 {report.successCount}</span>
               </div>
 
               <div className="space-y-2 p-3">

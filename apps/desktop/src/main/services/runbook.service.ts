@@ -1,3 +1,5 @@
+import { observeProgress } from './task-progress'
+import type { ProgressListener } from '../../shared/task-progress'
 import { randomUUID } from 'node:crypto'
 import type {
   RunbookDefinition,
@@ -245,7 +247,8 @@ async function executeStep(
 
 export async function runRunbook(
   input: RunbookRunInput,
-  options: RunbookRunOptions = {}
+  options: RunbookRunOptions = {},
+  onProgress?: ProgressListener
 ): Promise<RunbookRunSummary> {
   if (!input || typeof input !== 'object') throw new Error('执行参数无效')
   const definition = await getRunbook(String(input.runbookId ?? ''))
@@ -276,7 +279,12 @@ export async function runRunbook(
   if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== connection.updatedAt) {
     throw new Error('目标已变更，请重新选择并确认')
   }
+  const plan = [
+    ...definition.steps.map(step => ({ step, phase: 'execute' as const })),
+    ...(definition.verification ?? []).map(step => ({ step, phase: 'verify' as const }))
+  ]
   const run: RunbookRunDetail = {
+    plannedSteps: plan.length,
     id: randomUUID(), runbookId: definition.id, runbookName: definition.name,
     runbookVersion: definition.version, connectionId, connectionName: connection.name,
     targetRevision: connection.updatedAt,
@@ -284,10 +292,8 @@ export async function runRunbook(
     status: 'running', steps: [], values: {}, startedAt: new Date().toISOString()
   }
   await appendRunbookRun(run)
-  const plan = [
-    ...definition.steps.map(step => ({ step, phase: 'execute' as const })),
-    ...(definition.verification ?? []).map(step => ({ step, phase: 'verify' as const }))
-  ]
+  const notify = observeProgress(onProgress, plan.length)
+  notify(run.steps)
   let failed = false
   try {
     for (const { step, phase } of plan) {
@@ -317,10 +323,12 @@ export async function runRunbook(
       }
       failed = entry.status !== 'succeeded'
       await appendRunbookRun(run)
+      notify(run.steps)
     }
     run.status = run.steps.some(s => s.uncertain) ? 'needs-review' : failed ? 'failed' : 'succeeded'
     run.finishedAt = new Date().toISOString()
     await appendRunbookRun(run)
+    if (run.steps.some(step => step.status === 'skipped')) notify(run.steps)
   } catch (err) {
     // 只根据最后一次成功落盘的步骤恢复，绝不重提动作。
     try {

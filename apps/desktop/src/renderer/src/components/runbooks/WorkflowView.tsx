@@ -1,3 +1,4 @@
+import { taskLabels as states } from '@shared/task-progress'
 import { ExecutionRecord, executionRecord } from './ExecutionRecord'
 import { useEffect, useState } from 'react'
 import { ArrowLeft, Copy, RefreshCw } from 'lucide-react'
@@ -6,8 +7,6 @@ import { useConnectionStore } from '../../stores/connection.store'
 import { notify } from '../../lib/feedback'
 
 const kinds = { host: '主机资源', database: '数据库诊断', deployment: '核对部署', containers: '容器健康', report: '汇总报告' }
-const states = { pending: '未开始', running: '执行中', waiting: '等待核对', succeeded: '已完成',
-  failed: '失败', cancelled: '已停止', interrupted: '已中断' }
 const time = (value?: string) => value ? new Date(value).toLocaleString() : ''
 const title = (r: WorkflowRun) => (r.mode === 'release' ? '发布核验' : '只读检查') + ' · ' +
   r.targets.map(t => t.name).join(' / ') + (r.project ? ' · ' + r.project : '')
@@ -102,7 +101,7 @@ export function WorkflowView({ back, destination }: { back: () => void; destinat
       {loaded && selected && !run && <span role="alert">指定任务已不可用，请重新选择</span>}
       <span className="text-muted">逐步保存进度，发布审批仍在原部署入口完成。</span>
     </header>
-    <section className="rounded-xl border border-line bg-panel p-4">
+    <section className="rounded-2xl border border-line bg-panel p-4">
       <div className="grid grid-cols-2 items-end gap-3 xl:grid-cols-[1fr_1fr_1fr_1fr_auto]">
         <label>流程<select className="field mt-1" value={mode} onChange={e => setMode(e.target.value === 'release' ? 'release' : 'check')}>
           <option value="check">只读检查</option><option value="release">发布核验</option>
@@ -124,7 +123,7 @@ export function WorkflowView({ back, destination }: { back: () => void; destinat
     </section>
     {(error || offline) && <p role="alert" className="mt-3 text-danger">{offline ? '无法读取任务记录，请检查本地存储。' : error}</p>}
     <div className="mt-4 grid grid-cols-[minmax(180px,26%)_minmax(0,1fr)] items-start gap-4">
-      <aside className="max-h-[60vh] overflow-auto rounded-xl border border-line bg-panel p-2">
+      <aside className="max-h-[60vh] overflow-auto rounded-2xl border border-line bg-panel p-2">
         <h2 className="p-2 font-medium">任务历史 · {runs.length}</h2>
         {runs.map(r => <button key={r.id} disabled={busy} onClick={() => { select(r.id); fail('') }}
           className={`mb-1 block w-full rounded-lg p-2 text-left ${r.id === run?.id ? 'bg-brand-soft' : 'hover:bg-panel-soft'}`}>
@@ -132,7 +131,7 @@ export function WorkflowView({ back, destination }: { back: () => void; destinat
           <span className={color(r.status)}>{states[r.status]}</span> <span className="text-muted">{time(r.createdAt)}</span>
         </button>)}
       </aside>
-      {run ? <section className="rounded-xl border border-line bg-panel p-4">
+      {run ? <section className="rounded-2xl border border-line bg-panel p-4">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-semibold">{title(run)}</h2><span className={color(run.status)}>{states[run.status]}</span>
           <button className="btn ml-auto" onClick={() => void copyReport(run)}><Copy size={12}/>复制报告</button>

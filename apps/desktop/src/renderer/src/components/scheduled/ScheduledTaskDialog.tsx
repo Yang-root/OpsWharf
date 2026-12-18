@@ -1,11 +1,13 @@
 import { createPortal } from 'react-dom'
-import { AlertCircle, Loader2, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Clock, Loader2, X } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { InspectionType, ScheduledCronPreview, ScheduledTask, ScheduledTaskInput } from '@shared/api'
 import { useConnectionStore } from '../../stores/connection.store'
 import { useInspectionStore } from '../../stores/inspection.store'
 import { useScheduledStore } from '../../stores/scheduled.store'
 import { buildSchedule, parseSchedule, type ScheduleForm } from '../../lib/schedule-form'
+import { Select, type SelectOption } from '../ui/Select'
+import { Switch } from '../ui/Switch'
 
 const MAX_CONNECTIONS = 10
 
@@ -22,6 +24,15 @@ const CRON_PRESETS = [
   { label: '每周一 09:00', cron: '0 9 * * 1' },
   { label: '每 15 分钟', cron: '*/15 * * * *' }
 ]
+
+const WEEKDAYS: SelectOption[] = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'].map(
+  (label, day) => ({ id: String(day), label: `${label} · 0${day}` })
+)
+
+const INTERVAL_OPTIONS: SelectOption[] = [1, 5, 10, 15, 20, 30].map((minutes) => ({
+  id: String(minutes),
+  label: `${minutes} 分钟`
+}))
 
 const EMPTY_FORM: ScheduledTaskInput = {
   name: '',
@@ -43,13 +54,47 @@ interface ScheduledTaskDialogProps {
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <label className="flex flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-1.5">
       <span className="flex items-baseline justify-between gap-2">
-        <span className="text-[12px] font-medium text-muted">{label}</span>
-        {hint && <span className="text-[12px] text-muted">{hint}</span>}
+        <span className="text-[12px] font-medium text-ink">{label}</span>
+        {hint && <span className="truncate text-[11px] text-muted">{hint}</span>}
       </span>
       {children}
-    </label>
+    </div>
+  )
+}
+
+function OptionRow({
+  title,
+  description,
+  checked,
+  disabled,
+  onChange
+}: {
+  title: string
+  description: string
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <div
+      className={`flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors ${
+        disabled ? 'opacity-55' : 'hover:bg-panel'
+      }`}
+    >
+      <Switch
+        checked={checked}
+        onChange={onChange}
+        disabled={disabled}
+        aria-label={title}
+        className="mt-0.5"
+      />
+      <div className="min-w-0">
+        <p className="text-[12px] font-medium text-ink">{title}</p>
+        <p className="mt-0.5 text-[12px] leading-4 text-muted">{description}</p>
+      </div>
+    </div>
   )
 }
 
@@ -151,6 +196,12 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
     form.connectionIds.length > 0 &&
     preview?.valid === true
 
+  const templateOptions: SelectOption[] = templates.map((item) => ({
+    id: item.id,
+    label: `[${TYPE_LABEL[item.type]}] ${item.name}`,
+    textValue: `${TYPE_LABEL[item.type]} ${item.name}`
+  }))
+
   function patch(part: Partial<ScheduledTaskInput>): void {
     setForm((prev) => ({ ...prev, ...part }))
     setError(null)
@@ -204,27 +255,32 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
   return createPortal(
     <div className="dialog-backdrop" onMouseDown={() => !saving && onClose()}>
       <div
-        className="dialog-panel w-[680px] max-w-full"
+        className="dialog-panel w-[720px] max-w-full"
+        role="dialog"
+        aria-modal="true"
+        aria-label={editing ? '编辑定时任务' : '新建定时任务'}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-6 py-4">
+        <div className="flex items-start justify-between gap-3 px-6 pb-2 pt-5">
           <div>
-            <h2 className="text-[14px] font-semibold tracking-tight text-ink">
+            <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-ink">
               {editing ? '编辑定时任务' : '新建定时任务'}
             </h2>
             <p className="mt-0.5 text-[12px] text-muted">
               按本地时间 cron 执行内置只读巡检模板；不接受自定义 SQL 或命令。
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭" className="icon-btn -mr-1 -mt-1">
-            <X size={15} />
+          <button type="button" onClick={onClose} aria-label="关闭" className="icon-btn -mr-2 -mt-1">
+            <X size={16} />
           </button>
         </div>
 
-        <div className="max-h-[calc(100vh-230px)] overflow-y-auto px-6 py-4">
-          <div className="grid grid-cols-2 gap-x-3 gap-y-3">
+        <div className="max-h-[calc(100vh-210px)] overflow-y-auto px-6 py-3">
+          {/* 基本信息 */}
+          <div className="grid grid-cols-2 gap-3">
             <Field label="任务名称" hint="最多 40 个字符">
               <input
+                aria-label="任务名称"
                 className="field"
                 value={form.name}
                 maxLength={40}
@@ -234,11 +290,12 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
             </Field>
 
             <Field label="巡检模板">
-              <select
-                className="field"
+              <Select
+                aria-label="巡检模板"
                 value={form.templateId}
-                onChange={(event) => {
-                  const nextId = event.target.value
+                placeholder={templates.length === 0 ? '暂无可选模板' : '选择巡检模板'}
+                options={templateOptions}
+                onChange={(nextId) => {
                   const next = templates.find((item) => item.id === nextId)
                   patch({
                     templateId: nextId,
@@ -246,22 +303,16 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
                     ...(next?.supportsFault ? {} : { autoFault: false })
                   })
                 }}
-              >
-                {templates.length === 0 && <option value="">暂无可选模板</option>}
-                {templates.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    [{TYPE_LABEL[item.type]}] {item.name}
-                  </option>
-                ))}
-              </select>
+              />
             </Field>
           </div>
 
-          <div className="mt-3">
+          {/* 目标连接 */}
+          <div className="mt-4">
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="flex items-baseline gap-2">
-                <span className="text-[12px] font-medium text-muted">目标连接</span>
-                <span className="text-[12px] text-muted">
+                <span className="text-[12px] font-medium text-ink">目标连接</span>
+                <span className="text-[11px] text-muted">
                   {activeTemplate
                     ? `${TYPE_LABEL[activeTemplate.type]} · 已选 ${form.connectionIds.length} / ${MAX_CONNECTIONS}`
                     : '先选择巡检模板'}
@@ -277,7 +328,7 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
               </button>
             </div>
 
-            <div className="max-h-40 overflow-y-auto rounded-lg border border-line bg-canvas/40 p-1">
+            <div className="max-h-40 overflow-y-auto rounded-2xl border border-line bg-panel-soft/50 p-1.5">
               {!connectionsLoaded && (
                 <p className="flex items-center justify-center gap-1.5 px-2 py-5 text-[12px] text-muted">
                   <Loader2 size={11} className="animate-spin" />
@@ -293,173 +344,242 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
                 </p>
               )}
 
-              {candidates.map((item) => (
-                <label
-                  key={item.id}
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-[12px] text-muted transition-colors hover:bg-panel-soft"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedSet.has(item.id)}
-                    onChange={() => toggleConnection(item.id)}
-                  />
-                  <span className="min-w-0 flex-1 truncate text-ink">{item.name}</span>
-                  <span className="shrink-0 font-mono text-[12px] text-muted">
-                    {item.host}:{item.port}
-                  </span>
-                  {item.readonly && <span className="chip chip-brand shrink-0">只读</span>}
-                </label>
-              ))}
+              {candidates.map((item) => {
+                const checked = selectedSet.has(item.id)
+                return (
+                  <label
+                    key={item.id}
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-[12px] transition-colors ${
+                      checked ? 'bg-panel shadow-[var(--app-shadow-card)]' : 'hover:bg-panel/70'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      className="checkbox"
+                      checked={checked}
+                      onChange={() => toggleConnection(item.id)}
+                    />
+                    <span className="min-w-0 flex-1 truncate font-medium text-ink">{item.name}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-muted">
+                      {item.host}:{item.port}
+                    </span>
+                    {item.readonly && <span className="chip chip-brand shrink-0">只读</span>}
+                  </label>
+                )
+              })}
             </div>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-3">
-            <Field label="执行频率" hint={timezone}>
-              <select aria-label="执行频率" className="field" value={schedule.mode} onChange={(event) => changeSchedule({ mode: event.target.value as ScheduleForm['mode'] })}>
-                <option value="daily">每天</option><option value="weekly">每周</option><option value="interval">每隔若干分钟</option><option value="advanced">高级 cron 表达式</option>
-              </select>
-            </Field>
-            {schedule.mode === 'daily' || schedule.mode === 'weekly' ? <Field label="执行时间"><input type="time" className="field" value={schedule.time} onChange={(event) => changeSchedule({ time: event.target.value })} /></Field> : null}
-            {schedule.mode === 'weekly' && <Field label="星期"><select aria-label="星期" className="field" value={schedule.weekday} onChange={(event) => changeSchedule({ weekday: event.target.value })}>{['周日', '周一', '周二', '周三', '周四', '周五', '周六'].map((label, day) => <option key={day} value={day}>{label}</option>)}</select></Field>}
-            {schedule.mode === 'interval' && <Field label="间隔"><select aria-label="间隔" className="field" value={schedule.interval} onChange={(event) => changeSchedule({ interval: event.target.value })}>{[1, 5, 10, 15, 20, 30].map((minutes) => <option key={minutes} value={minutes}>{minutes} 分钟</option>)}</select></Field>}
-            {schedule.mode === 'advanced' && <Field label="cron 表达式" hint="分 时 日 月 周">
-              <input
-                className="field font-mono"
-                value={form.cron}
-                spellCheck={false}
-                onChange={(event) => patch({ cron: event.target.value })}
-              />
-            </Field>}
+          {/* 调度配置 */}
+          <div className="mt-4 rounded-2xl bg-panel-soft/50 p-3">
+            <div className="mb-2 flex items-center gap-1.5 px-0.5">
+              <Clock size={12} className="text-muted" />
+              <span className="text-[12px] font-medium text-ink">调度与重试</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="执行频率" hint={timezone}>
+                <Select
+                  aria-label="执行频率"
+                  size="sm"
+                  triggerClassName="bg-panel"
+                  value={schedule.mode}
+                  options={[
+                    { id: 'daily', label: '每天' },
+                    { id: 'weekly', label: '每周' },
+                    { id: 'interval', label: '每隔若干分钟' },
+                    { id: 'advanced', label: '高级 cron 表达式' }
+                  ]}
+                  onChange={(value) => changeSchedule({ mode: value as ScheduleForm['mode'] })}
+                />
+              </Field>
 
-            <Field label="失败重试" hint="仅重试失败连接">
-              <select
-                className="field"
-                value={form.maxRetries}
-                onChange={(event) => patch({ maxRetries: Number(event.target.value) })}
-              >
-                <option value={0}>不重试</option>
-                <option value={1}>1 次</option>
-                <option value={2}>2 次</option>
-                <option value={3}>3 次</option>
-              </select>
-            </Field>
-          </div>
+              {schedule.mode === 'daily' || schedule.mode === 'weekly' ? (
+                <Field label="执行时间">
+                  <input
+                    type="time"
+                    aria-label="执行时间"
+                    className="field h-8 bg-panel"
+                    value={schedule.time}
+                    onChange={(event) => changeSchedule({ time: event.target.value })}
+                  />
+                </Field>
+              ) : null}
 
-          <div className="mt-2 flex flex-wrap items-center gap-1">
-            {CRON_PRESETS.map((preset) => (
-              <button
-                key={preset.cron}
-                type="button"
-                onClick={() => applyCron(preset.cron)}
-                className="chip hover:border-line-strong hover:text-ink"
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
+              {schedule.mode === 'weekly' ? (
+                <Field label="星期">
+                  <Select
+                    aria-label="星期"
+                    size="sm"
+                    triggerClassName="bg-panel"
+                    value={schedule.weekday}
+                    options={WEEKDAYS}
+                    onChange={(weekday) => changeSchedule({ weekday })}
+                  />
+                </Field>
+              ) : null}
 
-          <div className="mt-2 rounded-lg border border-line bg-canvas/40 px-3 py-2">
-            {!preview && <p className="text-[12px] text-muted">校验 cron…</p>}
-            {preview && !preview.valid && (
-              <p className="flex items-start gap-1.5 text-[12px] text-danger">
-                <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                {preview.error ?? 'cron 表达式无效'}
-              </p>
-            )}
-            {preview && preview.valid && (
-              <div>
-                <p className="text-[12px] font-medium text-muted">未来 3 次执行 · {timezone}</p>
-                <ul className="mt-1 space-y-0.5">
-                  {preview.nextRuns.map((run) => (
-                    <li key={run} className="font-mono text-[12px] text-ink/80">
-                      {new Date(run).toLocaleString()}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
+              {schedule.mode === 'interval' ? (
+                <Field label="间隔">
+                  <Select
+                    aria-label="间隔"
+                    size="sm"
+                    triggerClassName="bg-panel"
+                    value={schedule.interval}
+                    options={INTERVAL_OPTIONS}
+                    onChange={(interval) => changeSchedule({ interval })}
+                  />
+                </Field>
+              ) : null}
 
-          <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-3">
-            <Field label="并发上限" hint="同一任务同时运行的实例数">
-              <select
-                className="field"
-                value={form.concurrency}
-                onChange={(event) => patch({ concurrency: Number(event.target.value) })}
-              >
-                <option value={1}>1（不重叠）</option>
-                <option value={2}>2</option>
-                <option value={3}>3</option>
-              </select>
-            </Field>
+              {schedule.mode === 'advanced' ? (
+                <Field label="cron 表达式" hint="分 时 日 月 周">
+                  <input
+                    aria-label="cron 表达式"
+                    className="field h-8 bg-panel font-mono"
+                    value={form.cron}
+                    spellCheck={false}
+                    onChange={(event) => patch({ cron: event.target.value })}
+                  />
+                </Field>
+              ) : null}
 
-            <label className="flex items-end gap-2 pb-1.5 text-[12px] text-muted">
-              <input
-                type="checkbox"
-                checked={form.enabled}
-                onChange={(event) => patch({ enabled: event.target.checked })}
-              />
-              保存后立即启用
-            </label>
-          </div>
+              <Field label="失败重试" hint="仅重试失败连接">
+                <Select
+                  aria-label="失败重试"
+                  size="sm"
+                  triggerClassName="bg-panel"
+                  value={String(form.maxRetries)}
+                  options={[
+                    { id: '0', label: '不重试' },
+                    { id: '1', label: '1 次' },
+                    { id: '2', label: '2 次' },
+                    { id: '3', label: '3 次' }
+                  ]}
+                  onChange={(value) => patch({ maxRetries: Number(value) })}
+                />
+              </Field>
+            </div>
 
-          {editing?.workspaceOnly && <p className="mt-3 text-[12px] text-muted">
-            结果仅保存在定时任务历史，不评估告警或外发。保存将重新绑定所选连接的当前版本。
-          </p>}
-          <fieldset disabled={editing?.workspaceOnly} className="mt-3 space-y-2 rounded-lg border border-line bg-canvas/40 px-3 py-2">
-            <label className="flex items-start gap-2 text-[12px] text-muted">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={form.aiAnalysis}
-                onChange={(event) => patch({ aiAnalysis: event.target.checked })}
-              />
-              <span className="min-w-0">
-                <span className="text-ink">运行后 AI 分析</span>
-                <span className="mt-0.5 block leading-4">
-                  汇总异常、可能原因与建议；AI 未启动或调用失败时标记不可用，不阻塞巡检。
-                </span>
-              </span>
-            </label>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] text-muted">常用：</span>
+              {CRON_PRESETS.map((preset) => (
+                <button
+                  key={preset.cron}
+                  type="button"
+                  onClick={() => applyCron(preset.cron)}
+                  className="chip h-6 rounded-full bg-panel px-2.5 text-[12px] text-muted shadow-[var(--app-shadow-card)] transition-all duration-150 hover:bg-[var(--app-brand-soft)] hover:text-brand"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
 
-            <label className="flex items-start gap-2 text-[12px] text-muted">
-              <input type="checkbox" className="mt-0.5" checked={!!form.catchUp}
-                onChange={event => patch({ catchUp: event.target.checked })} />
-              <span>
-                <span className="text-ink">恢复后补检一次</span>
-                <span className="mt-0.5 block leading-4">
-                  心跳中断至少一分钟后，合并近 24 小时漏跑的计划。只检查当前状态并评估告警，不调用 AI 或自动转故障。
-                </span>
-              </span>
-            </label>
-            <label
-              className={`flex items-start gap-2 text-[12px] ${
-                canAutoFault ? 'text-muted' : 'text-muted/60'
+            <div
+              className={`mt-2.5 rounded-xl border px-3 py-2.5 transition-colors ${
+                preview && !preview.valid
+                  ? 'border-transparent bg-danger-bg'
+                  : 'border-transparent bg-panel'
               }`}
             >
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={form.autoFault && canAutoFault}
-                disabled={!canAutoFault}
-                onChange={(event) => patch({ autoFault: event.target.checked })}
+              {!preview && (
+                <p className="agent-shimmer inline-flex items-center gap-1.5 text-[12px] font-medium">
+                  校验 cron…
+                </p>
+              )}
+              {preview && !preview.valid && (
+                <p className="flex items-start gap-1.5 text-[12px] text-danger">
+                  <AlertCircle size={12} className="mt-0.5 shrink-0" />
+                  {preview.error ?? 'cron 表达式无效'}
+                </p>
+              )}
+              {preview && preview.valid && (
+                <div>
+                  <p className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
+                    <CheckCircle2 size={12} className="text-success" />
+                    未来 3 次执行
+                    <span className="font-normal text-muted">· {timezone}</span>
+                  </p>
+                  <ul className="mt-1.5 space-y-1">
+                    {preview.nextRuns.map((run) => (
+                      <li key={run} className="font-mono text-[12px] text-muted">
+                        {new Date(run).toLocaleString()}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 并发与运行策略 */}
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            <Field label="并发上限" hint="同一任务同时运行的实例数">
+              <Select
+                aria-label="并发上限"
+                value={String(form.concurrency)}
+                options={[
+                  { id: '1', label: '1（不重叠）' },
+                  { id: '2', label: '2' },
+                  { id: '3', label: '3' }
+                ]}
+                onChange={(value) => patch({ concurrency: Number(value) })}
               />
-              <span className="min-w-0">
-                <span className={canAutoFault ? 'text-ink' : 'text-muted'}>异常自动转故障事件</span>
-                <span className="mt-0.5 block leading-4">
-                  {canAutoFault
-                    ? '容器异常时自动建立故障事件并采集证据；是否重启仍由故障处理策略决定。'
-                    : '仅「容器健康巡检」模板支持。'}
-                </span>
-              </span>
-            </label>
+            </Field>
+
+            <div className="flex items-end pb-1">
+              <div className="flex h-8 flex-1 items-center justify-between rounded-2lg border border-line bg-panel px-2.5 shadow-[var(--app-shadow-card)]">
+                <span className="text-[12px] text-ink">保存后立即启用</span>
+                <Switch
+                  checked={form.enabled}
+                  onChange={(checked) => patch({ enabled: checked })}
+                  aria-label="保存后立即启用"
+                />
+              </div>
+            </div>
+          </div>
+
+          {editing?.workspaceOnly && (
+            <p className="mt-3 rounded-xl bg-panel-soft px-3 py-2 text-[12px] text-muted">
+              结果仅保存在定时任务历史，不评估告警或外发。保存将重新绑定所选连接的当前版本。
+            </p>
+          )}
+
+          <fieldset
+            disabled={editing?.workspaceOnly}
+            className="mt-4 rounded-2xl bg-panel-soft/50 p-1 disabled:opacity-70"
+          >
+            <OptionRow
+              title="运行后 AI 分析"
+              description="汇总异常、可能原因与建议；AI 未启动或调用失败时标记不可用，不阻塞巡检。"
+              checked={form.aiAnalysis}
+              disabled={editing?.workspaceOnly}
+              onChange={(checked) => patch({ aiAnalysis: checked })}
+            />
+            <OptionRow
+              title="恢复后补检一次"
+              description="心跳中断至少一分钟后，合并近 24 小时漏跑的计划。只检查当前状态并评估告警，不调用 AI 或自动转故障。"
+              checked={!!form.catchUp}
+              disabled={editing?.workspaceOnly}
+              onChange={(checked) => patch({ catchUp: checked })}
+            />
+            <OptionRow
+              title="异常自动转故障事件"
+              description={
+                canAutoFault
+                  ? '容器异常时自动建立故障事件并采集证据；是否重启仍由故障处理策略决定。'
+                  : '仅「容器健康巡检」模板支持。'
+              }
+              checked={form.autoFault && canAutoFault}
+              disabled={!canAutoFault || editing?.workspaceOnly}
+              onChange={(checked) => patch({ autoFault: checked })}
+            />
           </fieldset>
         </div>
 
-        <div className="flex items-center gap-2 border-t border-line px-6 py-3">
+        <div className="flex items-center gap-2 px-6 pb-5 pt-3">
           {error && (
             <p className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] text-danger">
-              <AlertCircle size={11} className="shrink-0" />
+              <AlertCircle size={12} className="shrink-0" />
               <span className="min-w-0 truncate">{error}</span>
             </p>
           )}
@@ -468,7 +588,7 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="btn btn-secondary h-8 px-3 text-[12px]"
+              className="btn btn-secondary"
             >
               取消
             </button>
@@ -476,7 +596,7 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
               type="button"
               onClick={() => void handleSave()}
               disabled={!canSave}
-              className="btn btn-primary h-8 px-3 text-[12px]"
+              className="btn btn-primary"
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {saving ? '保存中…' : '保存任务'}
@@ -484,6 +604,7 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
           </div>
         </div>
       </div>
-    </div>
-  , document.body)
+    </div>,
+    document.body
+  )
 }

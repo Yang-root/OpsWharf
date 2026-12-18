@@ -10,9 +10,12 @@ import { diagnoseIncident } from './incident-check.service'
 import { investigateIncident } from './incident-investigation.service'
 import { investigate, type Sample } from './investigation.model'
 
-const f = vi.hoisted(() => ({ dir:'', probe:vi.fn() }))
+const f = vi.hoisted(() => ({ dir:'', probe:vi.fn(), close:vi.fn() }))
 vi.mock('electron', () => ({ app: { getPath: () => f.dir } }))
-vi.mock('./investigation-probes', () => ({ probe:f.probe }))
+vi.mock('./investigation-probes', () => ({
+  probe:f.probe,
+  createProbeSession: () => ({ read: f.probe, close: f.close })
+}))
 vi.mock('./diagnosis.service', () => ({ collectIncidentSignals:vi.fn() }))
 
 const host: StoredConnection = { id:'ssh', name:'主机', type:'ssh', host:'example.invalid', port:22, username:'mock',
@@ -45,6 +48,7 @@ function seed(target: StoredConnection) {
 beforeEach(async () => {
   f.dir = mkdtempSync(join(tmpdir(),'ops074-'))
   f.probe.mockReset().mockImplementation(async (kind:ProbeKind) => samples[kind])
+  f.close.mockReset()
   await writeConnections([host,db,redis])
   seed(host)
 })

@@ -1,3 +1,4 @@
+import { workbenchLayout } from './lib/workbench-layout'
 import { MaintenanceView } from './components/maintenance/MaintenanceView'
 import { InsightsView } from './components/insights/InsightsView'
 import { InfraView } from './components/infra/InfraView'
@@ -6,7 +7,7 @@ import { AiDrawer } from './components/layout/AiDrawer'
 import { CommandPalette } from './components/layout/CommandPalette'
 import { IconRail } from './components/layout/IconRail'
 import { ResizeHandle } from './components/layout/ResizeHandle'
-import { StatusBar } from './components/layout/StatusBar'
+import { TitleBar } from './components/layout/TitleBar'
 import { ConnectionTree } from './components/sidebar/ConnectionTree'
 import { AlertsView } from './components/alerts/AlertsView'
 import { DashboardView } from './components/dashboard/DashboardView'
@@ -23,7 +24,7 @@ import { KnowledgeBaseView } from './components/knowledge/KnowledgeBaseView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
-import { AI_MAX, AI_MIN, useLayoutStore } from './stores/layout.store'
+import { AI_MIN, useLayoutStore } from './stores/layout.store'
 import { applyAppearance, useResolvedTheme, useSettingsStore } from './stores/settings.store'
 import { useUiStore } from './stores/ui.store'
 import { Feedback } from './components/layout/Feedback'
@@ -60,7 +61,12 @@ export default function App() {
   }, [])
 
   // 开启 AI 后，窄窗口隐藏连接栏，把宽度让给工作区，避免工具按钮被挤压
-  const showExplorer = aiCollapsed || viewportWidth >= 1260
+  const classicNav = useLayoutStore(s => s.classicNav)
+  const explorerHidden = useLayoutStore(s => s.explorerHidden)
+  const { assistant, maxAssistant, explorer: explorerFits } = workbenchLayout(viewportWidth, {
+    classicNav, sidebarWidth, aiWidth, aiCollapsed
+  })
+  const showExplorer = explorerFits && !explorerHidden
 
   useEffect(() => {
     applyAppearance(theme, accent)
@@ -102,14 +108,17 @@ export default function App() {
   }, [togglePalette, setAiCollapsed])
 
   return (
-    <div className="flex h-full bg-canvas text-ink">
-      <IconRail />
+    <div className="flex h-full flex-col text-ink">
+      <TitleBar />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 gap-[3px] px-[3px] pb-[3px]">
+        <IconRail />
+
+        <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
+          <div className="flex min-h-0 flex-1">
           <div className={`min-w-0 flex-1 ${view === 'workbench' ? 'flex' : 'hidden'}`}>
                   <aside
-                    className={showExplorer ? 'shrink-0 border-r border-line bg-panel' : 'hidden'}
+                    className={showExplorer ? 'shrink-0 overflow-hidden rounded-[20px] border border-white/70 bg-panel shadow-[var(--app-shadow-sidebar)] dark:border-line' : 'hidden'}
                     style={{ width: sidebarWidth }}
                   >
                     <ConnectionTree />
@@ -122,12 +131,13 @@ export default function App() {
                     onDrag={(dx) => setSidebarWidth(useLayoutStore.getState().sidebarWidth + dx)}
                     onReset={() => setSidebarWidth(268)}
                   />}
-              <main className="min-w-0 flex-1 bg-canvas">
+              <main className="min-w-0 flex-1 overflow-hidden rounded-[20px] border border-white/70 bg-panel shadow-[var(--app-shadow-sidebar)] dark:border-line">
                 <WorkspaceArea />
               </main>
           </div>
           {view !== 'workbench' && (
-            <main className="min-w-0 flex-1 overflow-y-auto bg-canvas">
+            <main className="min-w-0 flex-1 overflow-hidden rounded-[20px] border border-white/70 bg-panel shadow-[var(--app-shadow-sidebar)] dark:border-line">
+              <div key={view} className="view-enter h-full overflow-y-auto">
               {view === 'settings' ? (
                 <SettingsView />
               ) : view === 'dashboard' ? (
@@ -161,6 +171,7 @@ export default function App() {
               ) : (
                 <InspectionView />
               )}
+              </div>
             </main>
           )}
 
@@ -168,19 +179,18 @@ export default function App() {
             <>
               <ResizeHandle
                 label="AI 面板宽度"
-                value={aiWidth}
+                value={assistant}
                 min={AI_MIN}
-                max={AI_MAX}
+                max={maxAssistant}
                 reverse
-                onDrag={(dx) => setAiWidth(useLayoutStore.getState().aiWidth - dx)}
+                onDrag={(dx) => setAiWidth(Math.min(maxAssistant, Math.min(maxAssistant, useLayoutStore.getState().aiWidth) - dx))}
                 onReset={() => setAiWidth(420)}
               />
-              <AiDrawer />
+              <AiDrawer width={assistant} />
             </>
           )}
         </div>
-
-        <StatusBar />
+        </div>
       </div>
 
       {paletteOpen && <CommandPalette />}

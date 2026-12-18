@@ -1,5 +1,6 @@
 import type { IncidentQuery } from '@shared/incidents'
 import { create } from 'zustand'
+import { useLayoutStore } from './layout.store'
 
 export interface Confirmation {
   title: string
@@ -71,6 +72,9 @@ export const useUiStore = create<UiState>((set) => ({
   openPalette: () => set({ paletteOpen: true }),
   closePalette: () => set({ paletteOpen: false }),
   togglePalette: () => set((state) => ({ paletteOpen: !state.paletteOpen })),
-  requestNewConnection: () => set({ pendingNewConnection: true, view: 'workbench', destination: undefined }),
+  requestNewConnection: () => {
+    useLayoutStore.getState().setExplorerHidden(false)
+    set({ pendingNewConnection: true, view: 'workbench', destination: undefined })
+  },
   consumeNewConnection: () => set({ pendingNewConnection: false })
 }))

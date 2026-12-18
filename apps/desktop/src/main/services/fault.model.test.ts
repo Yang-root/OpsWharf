@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import type { FaultEventDetail, FaultPolicyInput } from '../../shared/api'
 import {
@@ -233,7 +234,8 @@ describe('fault.model 判定与哈希', () => {
         load5: 1,
         load15: 1,
         cpuCount: 4,
-        memoryUsed: 1,
+        memoryUsed: 98,
+        memoryAvailable: 2,
         memoryTotal: 100,
         diskUsed: null,
         diskTotal: null,
@@ -244,6 +246,17 @@ describe('fault.model 判定与哈希', () => {
     })
     expect(result.findings.some((item) => item.id === 'disk-low')).toBe(true)
     expect(result.findings.some((item) => item.id === 'memory-pressure')).toBe(true)
+  })
+
+  it.each([
+    [1, 98, false], [99, 10, false], [99, 9, true], [1, null, false], [99, -1, false]
+  ] as const)('按可用内存判定压力，已用 %s，可用 %s', (memoryUsed, memoryAvailable, expected) => {
+    const result = evaluateFaultFindings({ ...base, metrics: {
+      load1: null, load5: null, load15: null, cpuCount: null, memoryTotal: 100,
+      memoryUsed, memoryAvailable, diskUsed: null, diskTotal: null,
+      uptimeSeconds: null, netRxBytes: null, netTxBytes: null
+    } })
+    expect(result.findings.some(item => item.id === 'memory-pressure')).toBe(expected)
   })
 
   it('证据哈希稳定且随证据变化', () => {
@@ -268,6 +281,67 @@ describe('fault.model 判定与哈希', () => {
         plan
       )
     ).not.toBe(first)
+  })
+
+  it('新增主机排查与日志分析进入哈希，旧证据哈希保持不变', () => {
+    const event = detail({
+      evidence: [{
+        id: 'logs',
+        title: '容器日志',
+        source: 'docker',
+        status: 'ok',
+        collectedAt: '2026-01-01T00:00:00.000Z',
+        summary: '最近 200 行',
+        detail: 'old snippet'
+      }]
+    })
+    const plan = { action: 'restart' as const, containerId: 'abc123', containerName: 'app-1' }
+    const legacyPayload = JSON.stringify({
+      connectionId: event.connectionId,
+      containerId: event.targetContainerId,
+      action: plan.action,
+      planContainerId: plan.containerId,
+      planContainerName: plan.containerName,
+      evidence: event.evidence.map(item => ({
+        id: item.id,
+        status: item.status,
+        summary: item.summary,
+        detail: item.detail ?? ''
+      }))
+    })
+    const legacyHash = createHash('sha256').update(legacyPayload).digest('hex')
+    expect(computeFaultEvidenceHash(event, plan)).toBe(legacyHash)
+
+    const withLogAnalysis = {
+      ...event,
+      evidence: [{
+        ...event.evidence[0],
+        logAnalysis: {
+          start: '2026-01-01T00:00:00.000Z',
+          middle: '2026-01-01T00:05:00.000Z',
+          end: '2026-01-01T00:10:00.000Z',
+          current: 1,
+          previous: 0,
+          outside: 0,
+          skippedLines: 0,
+          truncated: false,
+          context: { facts: [], candidates: [], gaps: [], references: [] }
+        }
+      }]
+    }
+    expect(computeFaultEvidenceHash(withLogAnalysis, plan)).not.toBe(legacyHash)
+
+    const withHostCheck = {
+      ...event,
+      evidence: [{
+        ...event.evidence[0],
+        hostCheck: {
+          steps: [{ title: '主机资源指标', status: 'ok' as const, summary: '负载 0.10' }],
+          findings: []
+        }
+      }]
+    }
+    expect(computeFaultEvidenceHash(withHostCheck, plan)).not.toBe(legacyHash)
   })
 })
 

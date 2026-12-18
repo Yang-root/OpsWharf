@@ -1,3 +1,5 @@
+import { ProgressLine } from '../common/TaskProgress'
+import { recordProgress } from '@shared/task-progress'
 import type { RunbookRunSummary, WorkflowRun } from '@shared/api'
 
 export function executionRecord(run: RunbookRunSummary | WorkflowRun) {
@@ -20,6 +22,7 @@ export function executionRecord(run: RunbookRunSummary | WorkflowRun) {
 export function ExecutionRecord({ run }: { run: RunbookRunSummary | WorkflowRun }) {
   const record = executionRecord(run)
   return <div className="my-2 break-all text-[12px] leading-5 text-muted">
+    <ProgressLine value={recordProgress(run)} live={run.status === 'running'} />
     <div>{record.target} · {new Date(record.startedAt).toLocaleString()}</div>
     <div className="select-text">运行编号 {record.id} · {record.approval}</div>
   </div>

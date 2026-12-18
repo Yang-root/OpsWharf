@@ -51,11 +51,11 @@ export function DashboardView() {
     <div className="mx-auto w-full max-w-[1440px] p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
-            <LayoutGrid size={18} />
+          <span className="brand-tile h-11 w-11 rounded-2xl">
+            <LayoutGrid size={19} />
           </span>
           <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-ink">仪表盘</h1>
+            <h1 className="text-page-title text-ink">仪表盘</h1>
             <p className="mt-0.5 text-[12px] text-muted">
               集中查看收藏的只读查询图表；支持手动刷新与自动刷新，配置保存在本机。
             </p>
@@ -123,11 +123,11 @@ export function DashboardView() {
           加载仪表盘…
         </p>
       ) : widgets.length === 0 ? (
-        <div className="mt-10 rounded-xl border border-dashed border-line bg-panel/60 px-6 py-12 text-center">
-          <div className="mx-auto grid h-10 w-10 place-items-center rounded-xl bg-panel-soft text-muted">
-            <LayoutGrid size={18} />
+        <div className="mt-10 rounded-2xl border border-dashed border-line bg-panel-soft/40 px-6 py-12 text-center">
+          <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl tone-blue">
+            <LayoutGrid size={20} />
           </div>
-          <p className="mt-3 text-[12px] font-medium text-ink">仪表盘还没有卡片</p>
+          <p className="mt-3.5 text-body font-medium text-ink">仪表盘还没有卡片</p>
           <p className="mt-1 text-[12px] leading-5 text-muted">
             在 SQL 结果中切到图表视图，点击工具栏「收藏」即可加入仪表盘。
           </p>

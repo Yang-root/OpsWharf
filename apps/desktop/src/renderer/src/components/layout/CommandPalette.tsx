@@ -18,7 +18,8 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useConnectionStore } from '../../stores/connection.store'
 import { useLayoutStore } from '../../stores/layout.store'
-import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
+import { useResolvedTheme } from '../../stores/settings.store'
+import { applyThemeWithTransition } from '../../lib/theme-transition'
 import { useUiStore } from '../../stores/ui.store'
 import { useWorkspaceStore } from '../../stores/workspace.store'
 
@@ -50,7 +51,6 @@ export function CommandPalette() {
   const loadConnections = useConnectionStore((s) => s.load)
 
   const setAiCollapsed = useLayoutStore((s) => s.setAiCollapsed)
-  const toggleTheme = useSettingsStore((s) => s.toggleTheme)
   const resolved = useResolvedTheme()
 
   const openSqlTab = useWorkspaceStore((s) => s.openSqlTab)
@@ -167,7 +167,7 @@ export function CommandPalette() {
           </span>
         ),
         run: () => {
-          toggleTheme(resolved)
+          void applyThemeWithTransition(resolved === 'dark' ? 'light' : 'dark')
           closePalette()
         }
       },
@@ -220,8 +220,7 @@ export function CommandPalette() {
     openSshTab,
     requestNewConnection,
     setAiCollapsed,
-    setView,
-    toggleTheme
+    setView
   ])
 
   const results = useMemo(() => {
@@ -256,14 +255,14 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-start justify-center bg-slate-900/30 px-4 pt-[14vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/35 px-4 pt-[14vh] backdrop-blur-[6px]"
       onMouseDown={closePalette}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
-        className="flex max-h-[72vh] w-[560px] max-w-full flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-pop)]"
+        className="flex max-h-[72vh] w-[580px] max-w-full animate-[pop-in_180ms_cubic-bezier(0.22,1,0.36,1)] flex-col overflow-hidden rounded-3xl border border-line bg-panel shadow-[var(--app-shadow-pop)]"
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (event.key === 'Tab') {
@@ -272,7 +271,7 @@ export function CommandPalette() {
           }
         }}
       >
-        <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 transition-colors focus-within:border-brand/40 focus-within:bg-brand-soft/40">
+        <div className="flex shrink-0 items-center gap-2.5 px-5 pb-2 pt-3 transition-colors">
           <Search size={15} className="shrink-0 text-muted" />
           <input
             ref={inputRef}
@@ -303,12 +302,12 @@ export function CommandPalette() {
             }}
             placeholder="搜索连接或执行操作…"
             spellCheck={false}
-            className="h-12 min-w-0 flex-1 bg-transparent text-[12px] text-ink placeholder:text-muted/60 focus:outline-none"
+            className="h-10 min-w-0 flex-1 bg-transparent text-[14px] text-ink placeholder:text-muted/60 focus:outline-none"
           />
           <span className="kbd">ESC</span>
         </div>
 
-        <div id="command-palette-results" role="listbox" aria-label="连接与操作" className="min-h-0 max-h-[380px] overflow-y-auto overscroll-contain p-1.5">
+        <div id="command-palette-results" role="listbox" aria-label="连接与操作" className="min-h-0 max-h-[380px] overflow-y-auto overscroll-contain p-2">
           {results.length === 0 && (
             <div className="px-3 py-10 text-center">
               <p className="text-[12px] text-ink">没有匹配的结果</p>
@@ -336,14 +335,14 @@ export function CommandPalette() {
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => setIndex(itemIndex)}
                   onClick={item.run}
-                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                    active ? 'bg-brand-soft' : 'hover:bg-panel-soft'
+                  className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors duration-100 ${
+                    active ? 'bg-panel-soft' : 'hover:bg-panel-soft/70'
                   }`}
                 >
                   {item.icon}
                   <span className="min-w-0 flex-1">
                     <span
-                      className={`block truncate text-[12px] ${active ? 'text-brand' : 'text-ink'}`}
+                      className={`block truncate text-[13px] ${active ? 'font-medium text-ink' : 'text-ink'}`}
                     >
                       {item.label}
                     </span>
@@ -356,7 +355,7 @@ export function CommandPalette() {
           })}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 border-t border-line bg-panel-soft/50 px-4 py-2 text-[12px] text-muted">
+        <div className="mx-2 mb-2 flex shrink-0 items-center gap-3 rounded-2xl bg-panel-soft/70 px-3 py-2 text-[11px] text-muted">
           <span className="flex items-center gap-1">
             <span className="kbd">↑</span>
             <span className="kbd">↓</span>

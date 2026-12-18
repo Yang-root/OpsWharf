@@ -24,15 +24,15 @@ app.once('browser-window-created', (_, win) => {
       await wait(700)
       const icon = nativeImage.createFromPath(join(root, 'resources/icons/opswharf.256.png'))
       assert.equal(icon.getSize().width, 256)
-      assert.equal(await execute('document.querySelector("nav img")?.naturalWidth'), 1024)
+      assert.equal(await execute('document.querySelector("aside[data-view] img")?.naturalWidth'), 1024)
       await execute('document.querySelector("button[aria-label=设置]").click()')
       await wait(400)
-      assert.equal(await execute('document.querySelectorAll("img[src*=opswharf]").length'), 2)
+      assert.equal(await execute('document.querySelectorAll("aside[data-view] img, main img[src*=opswharf]").length'), 2)
       for (const [label, expected] of [['基础设施','基础设施'], ['专项运维','专项运维'], ['运维分析','诊断工作台'], ['定时任务','定时任务']]) {
         await require('./navigation.cjs').openView(execute, label)
         await wait(300)
         assert.equal(await execute('[...document.querySelectorAll("main h1")].find(e => e.getClientRects().length)?.textContent'), expected)
-        assert.equal(await execute('document.querySelector("nav img")?.naturalWidth'), 1024)
+        assert.equal(await execute('document.querySelector("aside[data-view] img")?.naturalWidth'), 1024)
       }
       assert.equal(await execute('window.api.worker.configure(true).then(s => s.enabled)'), true)
       assert.equal(await execute('window.api.worker.configure(false).then(s => s.enabled)'), false)
@@ -41,4 +41,4 @@ app.once('browser-window-created', (_, win) => {
     } catch (error) { fail(error) }
   })
 })
-require('../out/main/index.js')
+require(join(require('node:path').resolve(process.argv[2] || 'out'), 'main', 'index.js'))

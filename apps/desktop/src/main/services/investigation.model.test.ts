@@ -25,6 +25,30 @@ it('未匹配时报告缺口，不读取其他容器日志，不影响已指定�
   expect(result.hypotheses).toEqual([])
 })
 
+it('仅在探针返回时附加主机排查与日志分析，旧报告不产生新字段', async () => {
+  const logAnalysis = {
+    start: '2026-12-18T11:50:00.000Z', middle: '2026-12-18T11:55:00.000Z', end: '2026-12-18T12:00:00.000Z',
+    current: 1, previous: 0, outside: 0, skippedLines: 0, truncated: false,
+    context: { facts: [], candidates: [], gaps: ['缺少比较基线。'], references: [] }
+  }
+  const hostCheck = {
+    steps: [{ title: '主机资源指标', status: 'warn' as const, summary: '内存使用率 95%' }],
+    findings: [{ severity: 'warning' as const, title: '主机内存使用率偏高' }]
+  }
+  const read = vi.fn(async (kind: ProbeKind): Promise<Sample> => {
+    if (kind === 'systemLog') return { values: { lines: 2, errors: 0, timeouts: 0 }, hostCheck }
+    if (kind === 'docker') return { values: { total: 1, unhealthy: 1 }, containerId: 'a'.repeat(64) }
+    if (kind === 'containerLog') return { values: { lines: 1, errors: 0, timeouts: 0 }, logAnalysis }
+    return { values: { ...healthy.values, memoryPercent: 95 } }
+  })
+  const result = await investigate({ incidentId: 'event', version: 1, connectionId: 'ssh', databaseId: 'db', redisId: 'cache' }, true, '慢', verify, read)
+  expect(result.hostCheck).toEqual(hostCheck)
+  expect(result.steps.find(step => step.kind === 'containerLog')?.logAnalysis).toEqual(logAnalysis)
+  const plain = await investigate(input, true, 'CPU', verify, async () => ({ values: healthy.values }))
+  expect('hostCheck' in plain).toBe(false)
+  expect(plain.steps.every(step => !('logAnalysis' in step))).toBe(true)
+})
+
 it('多项异常同时发生时先覆盖各指定资源，再按证据补查并在七步内停止', async () => {
   const samples: Partial<Record<ProbeKind, Sample>> = {
     host:{values:{...healthy.values,memoryPercent:95}},

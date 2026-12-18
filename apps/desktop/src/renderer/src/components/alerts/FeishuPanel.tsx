@@ -91,7 +91,7 @@ export function FeishuPanel() {
 
   const muted = saved && saved.mutedUntil > now
   return (
-    <section aria-label="飞书群机器人" className="mt-4 rounded-xl border border-line bg-canvas/40 p-4 text-[12px] text-ink">
+    <section aria-label="飞书群机器人" className="mt-4 rounded-2xl border border-line bg-canvas/40 p-4 text-[12px] text-ink">
       <div className="flex items-center gap-2">
         <Send size={15} className="text-brand" />
         <h2 className="text-[14px] font-semibold">飞书群机器人</h2>

@@ -262,7 +262,7 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
           <div
             role="menu"
             aria-label="终端操作"
-            className="absolute z-50 w-[128px] rounded-lg border border-line bg-panel p-1 text-[12px] text-ink shadow-[var(--app-shadow-pop)]"
+            className="absolute z-50 w-[128px] rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-1 text-[12px] text-ink shadow-[var(--app-shadow-pop)]"
             style={{ left: menu.x, top: menu.y }}
           >
             <button

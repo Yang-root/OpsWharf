@@ -1,3 +1,4 @@
+import { hostIndicators } from '../../shared/host-metrics'
 import type {
   DiagnosisFinding,
   DiagnosisLogSource,
@@ -52,26 +53,11 @@ export function extractLogSignals(
     : { logLineCount: lines.length, logErrorCount: matched.length }
 }
 
-function ratio(used: number | null, total: number | null): number | null {
-  if (used === null || total === null || total <= 0) return null
-  return Math.round((used / total) * 1000) / 10
-}
-
-/** 主机指标信号；缺失值不写入，规则会自动跳过。 */
+/** 缺失值不写入，规则会自动跳过。 */
 export function extractMetricsSignals(metrics: SshMetrics): Record<string, number> {
   const signals: Record<string, number> = {}
-  if (metrics.load1 !== null && Number.isFinite(metrics.load1)) {
-    signals.load1 = metrics.load1
-    if (metrics.cpuCount !== null && metrics.cpuCount > 0) {
-      signals.loadPerCpu = Math.round((metrics.load1 / metrics.cpuCount) * 100) / 100
-    }
-  }
-  const memory = ratio(metrics.memoryUsed, metrics.memoryTotal)
-  if (memory !== null) signals.memoryPercent = memory
-  const disk = ratio(metrics.diskUsed, metrics.diskTotal)
-  if (disk !== null) signals.diskPercent = disk
-  if (metrics.uptimeSeconds !== null && metrics.uptimeSeconds >= 0) {
-    signals.hostUptimeSeconds = metrics.uptimeSeconds
+  for (const [key, value] of Object.entries(hostIndicators(metrics))) {
+    if (value !== null) signals[key] = value
   }
   return signals
 }
@@ -422,6 +408,8 @@ export function buildConclusion(
     conclusion = `未发现明显异常；共采集 ${evidence} 项证据`
   }
 
+  if (steps.some(s => s.kind === 'ssh-metrics' && s.status === 'warn' &&
+    GROUP_METRICS.some(key => s.signals?.[key] === undefined))) conclusion += '，主机指标部分缺失'
   if (failed > 0) conclusion += `，${failed} 项未能采集`
   return `${conclusion}。`
 }

@@ -4,6 +4,8 @@ import { HIGH_RULES, LONG_QUERY_SECONDS } from './diagnosis.model'
 export interface Sample {
   values: Record<string, number>
   containerId?: string
+  logAnalysis?: InvestigationStep['logAnalysis']
+  hostCheck?: InvestigationReport['hostCheck']
 }
 
 const labels: Record<ProbeKind, string> = {
@@ -142,6 +144,8 @@ export async function investigate(input: InvestigationInput, ssh: boolean, title
       step.status = 'missing'
       step.summary = '未获得有效数据，请核对连接、权限与采集条件'
     }
+    if (sample.logAnalysis) step.logAnalysis = sample.logAnalysis
+    if (sample.hostCheck) report.hostCheck = sample.hostCheck
     return { signal: step.status === 'signal', missing: step.status === 'missing', sample }
   }
 

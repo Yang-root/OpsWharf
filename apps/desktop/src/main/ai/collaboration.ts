@@ -1,3 +1,4 @@
+import { hostSummary } from '../../shared/host-metrics'
 import type { AiWorkspaceAction } from '../../shared/api'
 import { runDiagnosis } from '../services/diagnosis.service'
 import { runQuery } from '../services/query.service'
@@ -105,11 +106,7 @@ async function dispatch(
     const connectionId = task.connectionId as string
     const metrics = await readConnectionMetrics(connectionId)
     runtime.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
-    const memoryPercent =
-      metrics.memoryUsed !== null && metrics.memoryTotal
-        ? Math.round((metrics.memoryUsed / metrics.memoryTotal) * 100)
-        : null
-    return `负载 ${metrics.load1 ?? '—'}，内存 ${memoryPercent ?? '—'}%`
+    return hostSummary(metrics)
   }
 
   if (task.kind === 'diagnosis') {

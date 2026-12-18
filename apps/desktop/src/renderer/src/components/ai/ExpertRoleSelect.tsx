@@ -128,7 +128,7 @@ export function ExpertRoleSelect({ value, onChange }: ExpertRoleSelectProps) {
           aria-activedescendant={`${id}-${highlighted}`}
           tabIndex={-1}
           style={position}
-          className="fixed z-[70] max-h-[calc(100vh-16px)] overflow-y-auto rounded-xl border border-line bg-panel p-1.5 text-[12px] shadow-[var(--app-shadow-pop)] focus:outline-none"
+          className="fixed z-[70] max-h-[calc(100vh-16px)] overflow-y-auto rounded-2xl border border-line bg-panel p-1.5 text-[12px] shadow-[var(--app-shadow-pop)] focus:outline-none"
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

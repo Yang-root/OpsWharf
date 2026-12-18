@@ -57,20 +57,20 @@ export function WorkerStatusBar() {
     catch { fail('后台设置未保存，请检查本地配置和托盘支持') }
     finally { mark(false) }
   }
-  return <section className="mt-3 rounded-lg border border-line bg-panel px-3 py-2 text-[12px]">
-    <div className="flex flex-wrap items-center gap-2">
-      <strong>本机调度 · 工作台</strong>
+  return <section className="mt-3 rounded-2xl bg-panel-soft/60 px-3.5 py-3 text-[12px]">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <strong className="text-ink">本机调度 · 工作台</strong>
       <span className="text-muted">{data?.heartbeat ? '最近心跳 ' + new Date(data.heartbeat).toLocaleString() : '暂无心跳'}</span>
-      <label className="ml-auto flex items-center gap-2"><input type="checkbox" checked={!!data?.enabled} disabled={!data || busy || data.loginStartup || (node?.enabled && !data.enabled)} onChange={() => void toggle()} />关闭窗口后在托盘运行</label>
-      {data?.loginStartup !== undefined && <label className="flex items-center gap-2">
-        <input type="checkbox" checked={data.loginStartup} disabled={busy || (!data.enabled && !data.loginStartup)}
+      <label className="ml-auto flex cursor-pointer items-center gap-2"><input type="checkbox" className="checkbox" checked={!!data?.enabled} disabled={!data || busy || data.loginStartup || (node?.enabled && !data.enabled)} onChange={() => void toggle()} />关闭窗口后在托盘运行</label>
+      {data?.loginStartup !== undefined && <label className="flex cursor-pointer items-center gap-2">
+        <input type="checkbox" className="checkbox" checked={data.loginStartup} disabled={busy || (!data.enabled && !data.loginStartup)}
           onChange={() => void toggleLogin()} />登录 Windows 后启动托盘
       </label>}
     </div>
-    {node && <div className="mt-2 border-t border-line pt-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2">
-          <input type="checkbox" checked={node.enabled}
+    {node && <div className="mt-2.5 rounded-xl bg-panel px-3 py-2.5 shadow-[var(--app-shadow-card)]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" className="checkbox" checked={node.enabled}
             disabled={!node.supported || busy || (!node.enabled && (data?.enabled || data?.loginStartup || !!node.error))}
             onChange={() => void toggleIndependent()} />退出后独立巡检
         </label>
@@ -79,16 +79,16 @@ export function WorkerStatusBar() {
           data?.enabled ? '需先关闭登录启动与托盘运行' : '未开启'}</span>
         <span className="ml-auto text-muted">{node.heartbeat ? '上次节点心跳 ' + new Date(node.heartbeat).toLocaleString() : '暂无独立节点心跳'}</span>
       </div>
-      {node.error && <p role="alert" className="text-danger">{node.error}</p>}
-      {node.events.length > 0 && <details className="mt-1 text-muted">
+      {node.error && <p role="alert" className="mt-1 text-danger">{node.error}</p>}
+      {node.events.length > 0 && <details className="mt-1.5 text-muted">
         <summary className="cursor-pointer">节点日志 · {events[node.events[0].kind]}</summary>
         <ol className="mt-1 max-h-36 overflow-auto">{node.events.map((event, i) =>
           <li key={i} className="py-0.5"><time className="mr-3 tabular-nums">{new Date(event.at).toLocaleString()}</time>{events[event.kind]}</li>)}</ol>
       </details>}
     </div>}
-    {data?.recoveryError && <p role="alert" className="text-danger">{data.recoveryError}</p>}
-    {(error || data?.error) && <p role="alert" className="text-danger">{error || data?.error}</p>}
-    {data?.gap && <details className="mt-1 text-muted"><summary>上次心跳中断 · {data.gap.pending.length} 项计划需核对</summary>
+    {data?.recoveryError && <p role="alert" className="mt-1 text-danger">{data.recoveryError}</p>}
+    {(error || data?.error) && <p role="alert" className="mt-1 text-danger">{error || data?.error}</p>}
+    {data?.gap && <details className="mt-1.5 text-muted"><summary className="cursor-pointer">上次心跳中断 · {data.gap.pending.length} 项计划需核对</summary>
       {new Date(data.gap.from).toLocaleString()} 至 {new Date(data.gap.until).toLocaleString()}。请核对运行历史。{data.gap.pending.join('、')}
     {!!data.gap.recovered?.length && <p>已启动补检 · {data.gap.recovered.join('、')}</p>}
     </details>}

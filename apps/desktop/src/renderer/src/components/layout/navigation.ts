@@ -1,9 +1,10 @@
+import { workbenchLayout } from '../../lib/workbench-layout'
 import { useLayoutStore } from '../../stores/layout.store'
 import { type AppView, useUiStore } from '../../stores/ui.store'
 import {
   Activity, Bell, BookOpen, Cable, CalendarClock, ClipboardCheck, ClipboardList, Cloud,
-  GitFork, HardDrive, LayoutDashboard, LayoutGrid, Library, Network, Rocket, Settings2,
-  ShieldAlert, Sparkles, Stethoscope, Terminal, TrendingUp, Workflow, Wrench, Zap, type LucideIcon
+  GitFork, HardDrive, LayoutDashboard, LayoutGrid, Library, Network, Rocket,
+  ShieldAlert, Sparkles, Stethoscope, TrendingUp, Workflow, Wrench, Zap, type LucideIcon
 } from 'lucide-react'
 
 export const navigation = [
@@ -39,7 +40,6 @@ export const groups: { label: string; icon: LucideIcon; items: NavItem[] }[] = [
     { id:'connections', label:'连接管理', icon:Cable }, page('infra'), page('storage'),
     { id:'links', label:'资源依赖', icon:GitFork }, { id:'topology', label:'服务拓扑', icon:Network }
   ] },
-  { label:'终端与数据', icon:Terminal, items:[{ id:'workbench', label:'SSH / SQL / Redis / Docker', icon:Terminal }] },
   { label:'应用管理', icon:Rocket, items:[page('releases')] },
   { label:'自动化', icon:Zap, items:[
     page('inspection'), page('scheduled'), page('runbooks'),
@@ -49,18 +49,37 @@ export const groups: { label: string; icon: LucideIcon; items: NavItem[] }[] = [
     page('dashboard'), page('trends'), page('alerts'), page('insights'),
     page('diagnosis'), page('fault'), page('handover')
   ] },
-  { label:'知识库', icon:Library, items:[page('knowledge')] },
-  { label:'设置', icon:Settings2, items:[{ id:'settings', label:'设置', icon:Settings2 }] }
+  { label:'知识库', icon:Library, items:[page('knowledge')] }
 ]
 
+export function toggleWorkbenchExplorer(): void {
+  const layout = useLayoutStore.getState()
+  const { classicNav, sidebarWidth, aiWidth, aiCollapsed, explorerHidden } = layout
+  const fits = workbenchLayout(window.innerWidth, { classicNav, sidebarWidth, aiWidth, aiCollapsed }).explorer
+  if (fits && !explorerHidden) {
+    layout.setExplorerHidden(true)
+    return
+  }
+  layout.setExplorerHidden(false)
+  if (!fits) layout.setAiCollapsed(true)
+}
+
 export function openNavItem(id: NavItem['id']) {
-  const { setView, navigate } = useUiStore.getState()
-  const { setAiCollapsed } = useLayoutStore.getState()
+  const { view, destination, setView, navigate } = useUiStore.getState()
+  const { setAiCollapsed, setExplorerHidden } = useLayoutStore.getState()
   switch (id) {
     case 'assistant': setView('workbench'); setAiCollapsed(false); break
+    case 'workbench':
+      if (view === 'workbench' && !destination) toggleWorkbenchExplorer()
+      else { setExplorerHidden(false); setView('workbench') }
+      break
     case 'connections':
-      if (window.innerWidth < 1260) setAiCollapsed(true)
-      navigate({view:'workbench',section:id})
+      if (view === 'workbench' && destination?.section === 'connections') toggleWorkbenchExplorer()
+      else {
+        if (!workbenchLayout(window.innerWidth, useLayoutStore.getState()).explorer) setAiCollapsed(true)
+        setExplorerHidden(false)
+        navigate({ view: 'workbench', section: id })
+      }
       break
     case 'links': navigate({view:'insights',section:id}); break
     case 'topology': navigate({view:'alerts',section:id}); break

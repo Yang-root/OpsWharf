@@ -1,10 +1,14 @@
+import { observeProgress } from './task-progress'
+import type { ProgressListener } from '../../shared/task-progress'
+import { missingHostIndicators } from '../../shared/host-metrics'
 import { randomUUID } from 'node:crypto'
 import type {
   DiagnosisEvidence,
   DiagnosisReport,
   DiagnosisRunInput,
   DiagnosisStep,
-  DiagnosisTarget
+  DiagnosisTarget,
+  SshMetrics
 } from '../../shared/api'
 import { appendAiAudit, summarizeAuditArgs } from '../ai/audit'
 import { readConnections, type StoredConnection } from '../models/connection.repository'
@@ -26,10 +30,12 @@ import {
   findDiagnosisPlaybook,
   listDiagnosisPlaybooks,
   resolveDiagnosisSteps,
+  type DiagnosisPlaybook,
   type DiagnosisStepDefinition,
   type SqlDialect
 } from './diagnosis-templates'
-import { readConnectionLogTail, readConnectionMetrics } from './ssh.service'
+import type { Client } from 'ssh2'
+import { readClientLogTail, readConnectionLogTail, readConnectionMetrics, type SshLogTail } from './ssh.service'
 
 export { listDiagnosisPlaybooks }
 
@@ -70,8 +76,8 @@ function metricsSummary(signals: Record<string, number>): string {
   const parts: string[] = []
   if (signals.load1 !== undefined) parts.push(`负载 ${signals.load1.toFixed(2)}`)
   if (signals.loadPerCpu !== undefined) parts.push(`每核 ${signals.loadPerCpu.toFixed(2)}`)
-  if (signals.memoryPercent !== undefined) parts.push(`内存 ${signals.memoryPercent}%`)
-  if (signals.diskPercent !== undefined) parts.push(`磁盘 ${signals.diskPercent}%`)
+  if (signals.memoryPercent !== undefined) parts.push(`内存 ${Number(signals.memoryPercent.toFixed(1))}%`)
+  if (signals.diskPercent !== undefined) parts.push(`磁盘 ${Number(signals.diskPercent.toFixed(1))}%`)
   return parts.length > 0 ? parts.join('，') : '指标缺失'
 }
 
@@ -132,22 +138,23 @@ interface StepResult {
   evidence?: DiagnosisEvidence
 }
 
-async function executeSshMetrics(connectionId: string): Promise<StepResult> {
-  const metrics = await readConnectionMetrics(connectionId)
+async function executeSshMetrics(connection: StoredConnection): Promise<StepResult> {
+  const metrics = await readConnectionMetrics(connection.id, connection.updatedAt)
+  return describeMetrics(metrics)
+}
+
+function describeMetrics(metrics: SshMetrics): StepResult {
+  const missing = missingHostIndicators(metrics)
   const signals = extractMetricsSignals(metrics)
   return {
-    status: 'ok',
-    summary: metricsSummary(signals),
+    status: !GROUP_METRICS.some(key => signals[key] !== undefined) ? 'error' : missing ? 'warn' : 'ok',
+    summary: [metricsSummary(signals), missing].filter(Boolean).join('，'),
     signals,
     evidence: { kind: 'metrics', metrics }
   }
 }
 
-async function executeSshLog(
-  connectionId: string,
-  source: 'system' | 'auth'
-): Promise<StepResult> {
-  const tail = await readConnectionLogTail(connectionId, source)
+function describeLog(source: 'system' | 'auth', tail: SshLogTail): StepResult {
   const signals = extractLogSignals(source, tail.lines)
   const matched = matchLogLines(source, tail.lines)
 
@@ -203,7 +210,7 @@ async function executeSql(
 
 /** 事件只允许采集资源指标或容量，不能扩展为日志与活动 SQL。 */
 export async function collectIncidentSignals(connection: StoredConnection): Promise<Record<string, number>> {
-  if (connection.type === 'ssh') return (await executeSshMetrics(connection.id)).signals ?? {}
+  if (connection.type === 'ssh') return (await executeSshMetrics(connection)).signals ?? {}
   const dialect = connection.type
   if (dialect !== 'mysql' && dialect !== 'postgres') throw new Error('不支持的连接')
   const id = dialect === 'mysql' ? DIAGNOSIS_STEP_IDS.dbCapacity : DIAGNOSIS_STEP_IDS.dbStatus
@@ -217,9 +224,10 @@ async function executeStep(
   connection: StoredConnection,
   dialect: SqlDialect | null
 ): Promise<StepResult> {
-  if (step.kind === 'ssh-metrics') return executeSshMetrics(connection.id)
+  if (step.kind === 'ssh-metrics') return executeSshMetrics(connection)
   if (step.kind === 'ssh-log') {
-    return executeSshLog(connection.id, step.logSource ?? 'system')
+    const source = step.logSource ?? 'system'
+    return describeLog(source, await readConnectionLogTail(connection.id, source))
   }
   if (!dialect) throw new Error('缺少数据库方言，无法执行 SQL 步骤')
   const sql = step.sql?.[dialect]
@@ -231,7 +239,7 @@ async function executeStep(
  * 执行诊断剧本：先校验连接，再按固定顺序串行采集。
  * 所有步骤只读；单步失败只标记该步，不中断后续步骤。
  */
-export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisReport> {
+export async function runDiagnosis(input: DiagnosisRunInput, onProgress?: ProgressListener): Promise<DiagnosisReport> {
   const playbook = findDiagnosisPlaybook(input.playbookId)
   if (!playbook) throw new Error('诊断剧本不存在')
 
@@ -243,7 +251,7 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
       if (!host) throw new Error('缺少 SSH 连接')
       return host
     })
-    return runHostGroup(hosts, playbook.name)
+    return runHostGroup(hosts, playbook.name, onProgress)
   }
   const ssh = resolveConnection(connections, input.sshConnectionId, 'ssh')
   const sql = resolveConnection(connections, input.sqlConnectionId, 'sql')
@@ -255,17 +263,46 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
     throw new Error('请选择数据库连接')
   }
 
+  return runPlan(playbook, ssh, sql, executeStep, onProgress)
+}
+
+/** 故障取证期间复用当前客户端；缺失的采样不得改用另一条连接补取。 */
+export async function diagnoseCollectedHost(
+  connection: StoredConnection, client: Client, sample: SshMetrics | null
+): Promise<DiagnosisReport> {
+  const playbook = findDiagnosisPlaybook('host-resource')
+  if (!playbook || connection.type !== 'ssh') throw new Error('主机排查目标或剧本无效')
+  return runPlan(playbook, connection, null, async step => {
+    if (step.kind === 'ssh-metrics') {
+      if (!sample) throw new Error('本次取证未取得主机指标')
+      return describeMetrics(sample)
+    }
+    if (step.kind !== 'ssh-log' || !step.logSource) throw new Error('故障排查不支持此步骤')
+    return describeLog(step.logSource, await readClientLogTail(client, step.logSource))
+  })
+}
+
+async function runPlan(
+  playbook: DiagnosisPlaybook,
+  ssh: StoredConnection | null,
+  sql: StoredConnection | null,
+  execute: typeof executeStep,
+  onProgress?: ProgressListener
+): Promise<DiagnosisReport> {
   const dialect = sql && SQL_TYPES.has(sql.type) ? (sql.type as SqlDialect) : null
   const stepsToRun = resolveDiagnosisSteps(playbook, dialect)
   const startedAt = new Date().toISOString()
   const started = Date.now()
   const steps: DiagnosisStep[] = []
 
+  const notify = observeProgress(onProgress, stepsToRun.length)
+  notify(steps)
   const omitted: string[] = []
   for (const definition of stepsToRun) {
     const reason = playbook.id === 'adaptive-triage' ? triageReason(definition.id, steps) : ''
     if (reason === null) {
       omitted.push(definition.title)
+      notify(steps, stepsToRun.length - omitted.length)
       continue
     }
     const needSsh = definition.kind !== 'sql'
@@ -281,12 +318,13 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
         durationMs: 0,
         summary: '缺少可用连接，已跳过'
       })
+      notify(steps, stepsToRun.length - omitted.length)
       continue
     }
 
     const stepStarted = Date.now()
     try {
-      const result = await executeStep(definition, connection, dialect)
+      const result = await execute(definition, connection, dialect)
       const step: DiagnosisStep = {
         id: definition.id,
         title: definition.title,
@@ -316,6 +354,7 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
       steps.push(step)
       auditStep(step, playbook.id)
     }
+    notify(steps, stepsToRun.length - omitted.length)
   }
 
   const findings = evaluateFindings(steps)
@@ -350,9 +389,11 @@ export async function runDiagnosis(input: DiagnosisRunInput): Promise<DiagnosisR
   }
 }
 
-async function runHostGroup(hosts: StoredConnection[], playbookName: string): Promise<DiagnosisReport> {
+async function runHostGroup(hosts: StoredConnection[], playbookName: string, onProgress?: ProgressListener): Promise<DiagnosisReport> {
   const started = Date.now()
   const steps: DiagnosisStep[] = new Array(hosts.length)
+  const notify = observeProgress(onProgress, hosts.length)
+  notify([])
   let cursor = 0
   async function collect() {
     while (cursor < hosts.length) {
@@ -365,7 +406,7 @@ async function runHostGroup(hosts: StoredConnection[], playbookName: string): Pr
         durationMs: 0, status: 'error', summary: '指标采集失败'
       }
       try {
-        const metrics = await readConnectionMetrics(host.id)
+        const metrics = await readConnectionMetrics(host.id, host.updatedAt)
         const source = extractMetricsSignals(metrics)
         const signals: Record<string, number> = {}
         for (const key of GROUP_METRICS) {
@@ -386,6 +427,7 @@ async function runHostGroup(hosts: StoredConnection[], playbookName: string): Pr
       }
       step.durationMs = Date.now() - start
       steps[index] = step
+      notify(steps.filter(Boolean))
       auditStep(step, 'host-group')
     }
   }

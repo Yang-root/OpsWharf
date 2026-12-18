@@ -1,3 +1,5 @@
+import { ReportControls } from '../common/TaskProgress'
+import { hostMetricRows } from '@shared/host-metrics'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
@@ -91,16 +93,7 @@ function StepIcon({ status }: { status: DiagnosisStepStatus }) {
 
 function EvidenceTable({ evidence }: { evidence: DiagnosisEvidence }) {
   if (evidence.kind === 'metrics') {
-    const metrics = evidence.metrics
-    const rows: [string, string][] = [
-      ['负载 (1/5/15m)', `${metrics.load1 ?? '—'} / ${metrics.load5 ?? '—'} / ${metrics.load15 ?? '—'}`],
-      ['CPU 核数', metrics.cpuCount === null ? '—' : String(metrics.cpuCount)],
-      ['内存使用', metrics.memoryUsed === null ? '—' : String(metrics.memoryUsed)],
-      ['内存总量', metrics.memoryTotal === null ? '—' : String(metrics.memoryTotal)],
-      ['磁盘使用', metrics.diskUsed === null ? '—' : String(metrics.diskUsed)],
-      ['磁盘总量', metrics.diskTotal === null ? '—' : String(metrics.diskTotal)],
-      ['运行时长(s)', metrics.uptimeSeconds === null ? '—' : String(metrics.uptimeSeconds)]
-    ]
+    const rows = hostMetricRows(evidence.metrics)
     return (
       <div className="overflow-x-auto rounded-lg border border-line">
         <table className="w-full text-[12px]">
@@ -185,7 +178,7 @@ function StepCard({ step, index }: { step: DiagnosisStep; index: number }) {
   const signals = Object.entries(step.signals ?? {})
 
   return (
-    <div className="rounded-xl border border-line bg-panel">
+    <div className="rounded-2xl border border-line bg-panel">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
@@ -239,7 +232,7 @@ function StepCard({ step, index }: { step: DiagnosisStep; index: number }) {
 function HostComparison({ report }: { report: DiagnosisReport }) {
   const value = (number?: number, unit = '') => number === undefined ? '—' : number + unit
   return (
-    <div className="overflow-x-auto rounded-xl border border-line bg-panel">
+    <div className="overflow-x-auto rounded-2xl border border-line bg-panel">
       <table aria-label="主机资源对比" className="w-full whitespace-nowrap text-right text-[12px] tabular-nums">
         <thead className="bg-panel-soft text-muted">
           <tr>{['SSH 主机', '每核负载', '内存', '磁盘', '采集结果'].map(label =>
@@ -305,7 +298,7 @@ function ReportPanel({ report }: { report: DiagnosisReport }) {
 
   return (
     <div className="space-y-3">
-      <div className="rounded-xl border border-line bg-panel p-4">
+      <div className="rounded-2xl border border-line bg-panel p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[12px] text-muted">
@@ -368,13 +361,8 @@ function ReportPanel({ report }: { report: DiagnosisReport }) {
 }
 
 export function DiagnosisView() {
-  const playbooks = useDiagnosisStore((s) => s.playbooks)
-  const loaded = useDiagnosisStore((s) => s.loaded)
-  const report = useDiagnosisStore((s) => s.report)
-  const running = useDiagnosisStore((s) => s.running)
-  const error = useDiagnosisStore((s) => s.error)
-  const load = useDiagnosisStore((s) => s.load)
-  const run = useDiagnosisStore((s) => s.run)
+  const session = useDiagnosisStore()
+  const { playbooks, loaded, report, running, error, load, run } = session
 
   const connections = useConnectionStore((s) => s.items)
   const loadConnections = useConnectionStore((s) => s.load)
@@ -449,14 +437,14 @@ export function DiagnosisView() {
         </div>
         {report ? (
           <span className="chip">
-            最近一次：{report.playbookName} · {report.steps.length} 步
+            当前报告：{report.playbookName} · {report.steps.length} 步
           </span>
         ) : null}
       </header>
 
       <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
         <aside className="space-y-3">
-          <div className="rounded-xl border border-line bg-panel p-3">
+          <div className="rounded-2xl border border-line bg-panel p-3">
             <p className="text-[12px] font-medium text-muted">选择剧本</p>
             <div className="mt-2 space-y-1.5">
               {playbooks.map((item) => {
@@ -502,7 +490,7 @@ export function DiagnosisView() {
             </div>
           </div>
 
-          <div className="space-y-2.5 rounded-xl border border-line bg-panel p-3">
+          <div className="space-y-2.5 rounded-2xl border border-line bg-panel p-3">
             <p className="text-[12px] font-medium text-muted">目标连接</p>
             {group ? (
               <fieldset disabled={running} className="min-w-0">
@@ -590,8 +578,9 @@ export function DiagnosisView() {
         </aside>
 
         <main className="min-w-0">
-          {report ? (
-            <ReportPanel report={report} />
+          <ReportControls session={session} unit="步" />
+          {running ? null : report ? (
+            <ReportPanel key={report.id} report={report} />
           ) : (
             <div className="grid min-h-[320px] place-items-center rounded-xl border border-dashed border-line bg-panel/50 px-6 py-10 text-center">
               <div className="max-w-[320px]">

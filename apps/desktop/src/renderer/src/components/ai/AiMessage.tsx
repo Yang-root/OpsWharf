@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { diffLines, stripSqlSuggestion } from '../../lib/sql-suggestion'
+import { cx } from '../../lib/cx'
 import type { AiMessage } from '../../stores/ai.store'
 import type { SqlTab } from '../../stores/workspace.store'
 import { MarkdownText } from './MarkdownText'
@@ -71,15 +72,15 @@ export function AiMessageItem({
 
   if (message.role === 'user') {
     return (
-      <div className="flex justify-end pl-8">
-        <div className="max-w-full rounded-2xl rounded-br-md border border-line bg-panel-soft px-3 py-2 text-[12px] leading-6 text-ink">
+      <div className="flex animate-[rise-in_180ms_ease-out] justify-end pl-8">
+        <div className="max-w-full rounded-[18px] rounded-br-md border border-line/70 bg-panel-soft px-4 py-2.5 text-[12.5px] leading-6 text-ink shadow-[var(--app-shadow-card)]">
           <p className="whitespace-pre-wrap break-words">{message.text}</p>
           {message.attachments?.length ? (
             <p className="mt-1 flex flex-wrap gap-1 text-[12px] leading-4 text-muted">
               {message.attachments.map((name, index) => (
                 <span
                   key={`${name}-${index}`}
-                  className="max-w-[180px] truncate rounded border border-line bg-panel px-1 py-0.5"
+                  className="max-w-[180px] truncate rounded-md bg-panel px-1.5 py-0.5 text-muted"
                   title={name}
                 >
                   {name}
@@ -121,61 +122,79 @@ export function AiMessageItem({
   if (message.thought) summaryParts.push('思考过程')
 
   return (
-    <div className="flex items-start gap-2.5 pr-1">
-      <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-brand-soft text-brand">
-        <Sparkles size={12} />
+    <div className="flex animate-[rise-in_180ms_ease-out] items-start gap-2.5 pr-1">
+      <span className="brand-tile mt-0.5 h-7 w-7 shrink-0 rounded-full">
+        <Sparkles size={13} />
       </span>
 
-      <div className="min-w-0 flex-1 pt-0.5">
+      <div className="min-w-0 flex-1 pt-1">
         {hasDetails && (
           <button
             type="button"
+            aria-expanded={showDetails}
             onClick={() => setDetailsOpen((open) => !open)}
-            className="mb-1.5 flex max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-[12px] text-muted transition-colors hover:bg-panel-soft hover:text-ink"
+            className="mb-1.5 flex max-w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-[12px] text-muted transition-colors duration-150 hover:bg-panel-soft hover:text-ink"
           >
             {streaming ? (
               <Loader2 size={11} className="shrink-0 animate-spin text-brand" />
             ) : (
               failedCount > 0 ? <XCircle size={13} className="shrink-0 text-danger" /> : stopped ? <AlertCircle size={13} className="shrink-0 text-warn" /> : <CheckCircle2 size={13} className="shrink-0 text-success" />
             )}
-            <span className={`shrink-0 font-medium ${failedCount ? 'text-danger' : stopped ? 'text-warn' : ''}`}>{summary}</span>
+            <span
+              className={cx(
+                'shrink-0 font-medium',
+                streaming && 'agent-shimmer',
+                !streaming && failedCount > 0 && 'text-danger',
+                !streaming && !failedCount && stopped && 'text-warn'
+              )}
+            >
+              {summary}
+            </span>
             {!streaming && elapsed !== null && (
               <>
-                <span className="shrink-0 text-muted">·</span>
+                <span className="shrink-0 text-muted/70">·</span>
                 <span className="shrink-0">用时 {formatElapsed(elapsed)}</span>
               </>
             )}
             {summaryParts.length > 0 && (
               <>
-                <span className="shrink-0 text-muted">·</span>
+                <span className="shrink-0 text-muted/70">·</span>
                 <span className="truncate">{summaryParts.join(' · ')}</span>
               </>
             )}
             <ChevronDown
               size={12}
-              className={`ml-0.5 shrink-0 transition-transform ${showDetails ? 'rotate-180' : ''}`}
+              className={cx('ml-0.5 shrink-0 transition-transform duration-200', showDetails && 'rotate-180')}
             />
           </button>
         )}
 
+        {/* 思考过程与工具步骤折叠面板 */}
         {showDetails && (
-          <div className="mb-2 max-h-64 overflow-y-auto rounded-lg border border-line bg-panel-soft/60">
+          <div className="mb-2 max-h-64 overflow-y-auto rounded-2xl bg-panel-soft/70 ring-1 ring-line/70">
             {message.thought && (
-              <div className="border-b border-line/70 px-2.5 py-2">
-                <p className="mb-1 text-[12px] font-medium uppercase tracking-wide text-muted">
+              <div className="px-3 py-2.5">
+                <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium tracking-[0.02em] text-muted">
+                  {streaming && <span className="soft-pulse h-1.5 w-1.5 rounded-full bg-brand" />}
                   思考过程
                 </p>
-                <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-line pl-2 text-[12px] leading-4 text-muted">
+                <p className="whitespace-pre-wrap break-words border-l-2 border-brand/25 pl-2.5 text-[12px] leading-[18px] text-muted">
                   {message.thought}
                 </p>
               </div>
             )}
             {message.tools.length > 0 && (
-              <div className="space-y-1 px-2.5 py-2">
+              <div className={cx('space-y-0.5 px-1.5 pb-2', message.thought ? 'pt-0.5' : 'pt-2')}>
                 {message.tools.map((tool, index) => {
                   const running = streaming && index === message.tools.length - 1
                   return (
-                    <div key={tool.id} className="flex items-center gap-1.5 text-[12px] text-muted">
+                    <div
+                      key={tool.id}
+                      className={cx(
+                        'flex animate-[rise-in_180ms_ease-out] items-center gap-1.5 rounded-lg px-1.5 py-1 text-[12px] text-muted transition-colors',
+                        running && 'bg-panel text-ink shadow-[var(--app-shadow-card)]'
+                      )}
+                    >
                       {running ? (
                         <Loader2 size={10} className="shrink-0 animate-spin text-brand" />
                       ) : toolStatusClass(tool.status) === 'chip-danger' ? (
@@ -186,7 +205,7 @@ export function AiMessageItem({
                       <Wrench size={9} className="shrink-0 text-muted" />
                       <span className="min-w-0 flex-1 truncate">{tool.title}</span>
                       {tool.status ? (
-                        <span className={`chip h-4 shrink-0 ${toolStatusClass(tool.status)}`}>
+                        <span className={`chip h-4 shrink-0 px-1.5 ${toolStatusClass(tool.status)}`}>
                           {TOOL_STATUS_LABEL[tool.status.toLowerCase()] ?? tool.status}
                         </span>
                       ) : null}
@@ -216,7 +235,7 @@ export function AiMessageItem({
               <button
                 type="button"
                 onClick={() => setAnswerCollapsed((collapsed) => !collapsed)}
-                className="mt-0.5 flex items-center gap-1 rounded px-1 py-0.5 text-[12px] text-muted transition-colors hover:text-ink"
+                className="mt-0.5 flex items-center gap-1 rounded-lg px-1.5 py-1 text-[12px] text-muted transition-colors hover:bg-panel-soft hover:text-ink"
               >
                 <ChevronDown
                   size={11}
@@ -227,20 +246,21 @@ export function AiMessageItem({
             )}
           </div>
         ) : message.autoRan ? null : (
-          <p className="animate-pulse text-[12px] text-muted">
+          <p className="agent-shimmer inline-block text-[12px] font-medium">
             {hasDetails ? '正在执行…' : '思考中…'}
           </p>
         )}
 
         {message.autoRan && (
           <div
-            className={`mt-2 flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] leading-4 ${
+            className={cx(
+              'mt-2 flex items-start gap-1.5 rounded-xl px-2.5 py-2 text-[12px] leading-4',
               message.autoRan.running
-                ? 'border-line bg-panel-soft text-muted'
+                ? 'bg-panel-soft text-muted'
                 : message.autoRan.error
-                  ? 'border-danger/25 bg-danger/10 text-danger'
-                  : 'border-success/25 bg-success/10 text-success'
-            }`}
+                  ? 'bg-danger-bg text-danger'
+                  : 'bg-success-bg text-success'
+            )}
           >
             {message.autoRan.running ? (
               <Loader2 size={11} className="mt-px shrink-0 animate-spin text-brand" />
@@ -283,21 +303,21 @@ export function AiMessageItem({
         )}
 
         {message.suggestion && !message.autoRan ? (
-          <div className="mt-2 overflow-hidden rounded-lg border border-line bg-panel">
-            <div className="flex items-center justify-between gap-2 border-b border-line px-2.5 py-1.5 text-[12px]">
+          <div className="mt-2 overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+            <div className="flex items-center justify-between gap-2 bg-panel-soft/60 px-3 py-2 text-[12px]">
               <span className="font-medium text-ink">建议 SQL</span>
               <span className="text-muted">只写入编辑器，不会执行</span>
             </div>
             {targetTab ? (
-              <div className="max-h-40 overflow-auto py-1 font-mono text-[12px] leading-4">
+              <div className="max-h-40 overflow-auto py-1.5 font-mono text-[12px] leading-5">
                 {diff.map((line, index) => (
                   <div
                     key={`${message.id}-${index}`}
-                    className={`whitespace-pre-wrap break-all px-2.5 ${
+                    className={`whitespace-pre-wrap break-all px-3 ${
                       line.kind === 'add'
-                        ? 'bg-success/10 text-success'
+                        ? 'bg-success-bg text-success'
                         : line.kind === 'remove'
-                          ? 'bg-danger/10 text-danger'
+                          ? 'bg-danger-bg text-danger'
                           : 'text-muted'
                     }`}
                   >
@@ -307,15 +327,15 @@ export function AiMessageItem({
                 ))}
               </div>
             ) : (
-              <p className="px-2.5 py-2 text-[12px] leading-4 text-muted">
+              <p className="px-3 py-2.5 text-[12px] leading-4 text-muted">
                 目标 查询标签 已关闭或已切换连接，请重新发起。
               </p>
             )}
-            <div className="flex items-center justify-end gap-1 border-t border-line px-2 py-1.5">
+            <div className="flex items-center justify-end gap-1 px-3 py-2">
               <button
                 type="button"
                 onClick={() => onDismiss(message.id)}
-                className="btn btn-ghost h-6 px-2 text-[12px]"
+                className="btn btn-ghost h-7 px-2.5 text-[12px]"
               >
                 放弃
               </button>
@@ -326,7 +346,7 @@ export function AiMessageItem({
                   if (!targetTab || !message.suggestion) return
                   onApply(targetTab.id, message.suggestion.sql, message.id)
                 }}
-                className="btn h-6 bg-brand-soft px-2 text-[12px] text-brand hover:bg-brand/15 disabled:cursor-not-allowed disabled:opacity-40"
+                className="btn btn-primary h-7 px-2.5 text-[12px]"
               >
                 应用到编辑器
               </button>

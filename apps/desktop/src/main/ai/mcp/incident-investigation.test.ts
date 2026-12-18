@@ -10,6 +10,7 @@ import { saveTopology, topologyState } from '../../services/incident-topology.se
 const fixture = vi.hoisted(() => ({
   dir: '',
   probe: vi.fn(),
+  close: vi.fn(),
   read: vi.fn(),
   connections: ['ssh', 'mysql', 'redis'].map(type => ({
     id: type, type, host: 'private-host', env: 'test' as const, port: 22, updatedAt: 'initial', name: 'private-name'
@@ -19,7 +20,10 @@ vi.mock('electron', () => new Proxy({ app: { getPath: () => fixture.dir } }, {
   get: (target, key) => Reflect.get(target, key) ?? {}
 }))
 vi.mock('../../models/connection.repository', () => ({ readConnections: fixture.read }))
-vi.mock('../../services/investigation-probes', () => ({ probe: fixture.probe }))
+vi.mock('../../services/investigation-probes', () => ({
+  probe: fixture.probe,
+  createProbeSession: () => ({ read: fixture.probe, close: fixture.close })
+}))
 
 const audit = vi.fn()
 const request = { incidentId: 'evt', version: 1, connectionId: 'ssh', symptom: 'slow' }
@@ -33,6 +37,7 @@ function tool(scope: Set<string> | null = null, toolName = name) {
 beforeEach(() => {
   fixture.dir = mkdtempSync(join(tmpdir(), 'ops074-mcp-'))
   audit.mockClear()
+  fixture.close.mockClear()
   fixture.read.mockReset().mockResolvedValue(fixture.connections)
   fixture.probe.mockReset().mockResolvedValue({ values: {
     memoryPercent: 30, diskPercent: 40, loadPerCpu: 0.3, total: 3, unhealthy: 0,

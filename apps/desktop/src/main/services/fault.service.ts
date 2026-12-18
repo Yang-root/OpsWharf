@@ -1,3 +1,4 @@
+import { hostIndicators, hostPercent, displayPercent } from '../../shared/host-metrics'
 import { containerFacts } from '../domain/container-facts'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -37,10 +38,11 @@ import {
   updateStoredFaultPolicy
 } from '../models/fault.repository'
 import { listDeployRecords } from '../models/deploy.repository'
-import { runDiagnosis } from './diagnosis.service'
+import { diagnoseCollectedHost } from './diagnosis.service'
+import { analyzeFaultLogs, hostCheckEvidence } from './fault-analysis'
+import { safeText } from './insights-logs'
 import { executeDockerAction, prepareDockerAction } from './docker.service'
-import { resolveSshTarget } from './ssh.service'
-import type { StoredConnection } from '../models/connection.repository'
+import { resolveSshTarget, type ResolvedSshTarget } from './ssh.service'
 import {
   appendFaultTimeline,
   assertFaultPolicyInput,
@@ -157,7 +159,7 @@ function failedEvidence(
     status: classifyEvidenceError(message),
     collectedAt: new Date().toISOString(),
     summary: '采集失败',
-    error: message
+    error: safeText(message).slice(0, 500)
   }
 }
 
@@ -334,13 +336,12 @@ interface EvidenceBundle {
 }
 
 async function collectEvidence(
-  connection: StoredConnection,
+  { connection, target }: ResolvedSshTarget,
   containerId: string,
   options: FaultDiagnoseInput
 ): Promise<EvidenceBundle> {
   const evidence: FaultEvidenceItem[] = []
-  const target = await resolveSshTarget(connection.id)
-  const client = await connectSshClient(target.target)
+  const client = await connectSshClient(target)
   let container: DockerContainerInfo | null = null
   let inspect: DockerContainerInspect | null = null
   let metrics: SshMetrics | null = null
@@ -393,14 +394,19 @@ async function collectEvidence(
 
       try {
         const logs = await readDockerContainerLogs(client, container.id, LOG_TAIL)
+        const end = Date.now()
+        const logAnalysis = analyzeFaultLogs(logs.text, logs.truncated, end)
+        const masked = safeText(logs.text)
+        const detail = truncateDetail(masked)
         evidence.push({
           id: 'logs',
           title: '容器日志',
           source: 'docker',
           status: 'ok',
-          collectedAt: new Date().toISOString(),
-          summary: `最近 ${LOG_TAIL} 行${logs.truncated ? '（已截断）' : ''}`,
-          detail: truncateDetail(logs.text)
+          collectedAt: new Date(end).toISOString(),
+          summary: '最多 ' + LOG_TAIL + ' 行' + (logs.truncated || detail !== masked ? '（片段已截断）' : '') +
+            (logAnalysis ? '' : ' · 日志分析不可用'),
+          detail, logAnalysis
         })
       } catch (error) {
         evidence.push(failedEvidence('logs', '容器日志', 'docker', error))
@@ -415,14 +421,21 @@ async function collectEvidence(
         source: 'ssh-metrics',
         status: 'ok',
         collectedAt: new Date().toISOString(),
-        summary:
-          metrics.memoryTotal && metrics.memoryUsed !== null
-            ? `内存已用 ${Math.round((metrics.memoryUsed / metrics.memoryTotal) * 100)}%`
-            : '指标已采集',
+        summary: '内存已用 ' + displayPercent(hostIndicators(metrics).memoryPercent, 0) +
+          ' · 可用 ' + displayPercent(hostPercent(metrics.memoryAvailable, metrics.memoryTotal)),
         detail: truncateDetail(JSON.stringify(metrics))
       })
     } catch (error) {
       evidence.push(failedEvidence('metrics', '主机指标', 'ssh-metrics', error))
+    }
+
+    if (options.runDiagnosisPlaybook === true && container) {
+      try {
+        const report = await diagnoseCollectedHost(connection, client, metrics)
+        evidence.push(hostCheckEvidence(report))
+      } catch (error) {
+        evidence.push(failedEvidence('diagnosis', '诊断剧本', 'diagnosis', error))
+      }
     }
   } finally {
     client.end()
@@ -462,38 +475,17 @@ async function collectEvidence(
     evidence.push(failedEvidence('deploy', '近期部署', 'deploy', error))
   }
 
-  if (options.runDiagnosisPlaybook) {
-    try {
-      const report = await runDiagnosis({ playbookId: 'host-resource', sshConnectionId: connection.id })
-      evidence.push({
-        id: 'diagnosis',
-        title: '诊断剧本',
-        source: 'diagnosis',
-        status: 'ok',
-        collectedAt: new Date().toISOString(),
-        summary: report.conclusion,
-        detail: truncateDetail(
-          JSON.stringify({
-            steps: report.steps.map((step) => ({ title: step.title, status: step.status, summary: step.summary })),
-            findings: report.findings.map((item) => ({ severity: item.severity, title: item.title }))
-          })
-        )
-      })
-    } catch (error) {
-      evidence.push(failedEvidence('diagnosis', '诊断剧本', 'diagnosis', error))
-    }
-  }
-
   return { container, inspect, metrics, evidence, recentDeploys }
 }
 
 function diskInfo(metrics: SshMetrics | null): { free: number | null; percent: number | null } {
-  if (!metrics || metrics.diskTotal === null || metrics.diskUsed === null || metrics.diskTotal <= 0) {
+  const percent = hostPercent(metrics?.diskUsed, metrics?.diskTotal)
+  if (!metrics || metrics.diskTotal === null || metrics.diskUsed === null || percent === null) {
     return { free: null, percent: null }
   }
   return {
     free: Math.max(0, metrics.diskTotal - metrics.diskUsed),
-    percent: (metrics.diskUsed / metrics.diskTotal) * 100
+    percent
   }
 }
 
@@ -518,7 +510,7 @@ export async function diagnoseFaultEvent(input: FaultDiagnoseInput): Promise<Fau
   let bundle: EvidenceBundle
   try {
     const resolved = await resolveSshTarget(event.connectionId)
-    bundle = await collectEvidence(resolved.connection, event.targetContainerId, input)
+    bundle = await collectEvidence(resolved, event.targetContainerId, input)
   } catch (error) {
     const message = errorMessage(error)
     event.evidence = [failedEvidence('container', '容器状态', 'docker', error)]

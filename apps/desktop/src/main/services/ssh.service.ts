@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { BrowserWindow, dialog, type WebContents } from 'electron'
+import { BrowserWindow, dialog, type OpenDialogOptions, type WebContents } from 'electron'
 import { appendAiAudit } from '../ai/audit'
 import type { Client, ClientChannel, SFTPWrapper } from 'ssh2'
 import type {
@@ -16,14 +17,24 @@ import type {
   SshDownloadResult,
   SshListDirInput,
   SshListDirResult,
+  SshLocalListDirInput,
+  SshLocalListDirResult,
   SshMetrics,
   SshMetricsHistory,
   SshProbeResult,
   SshMetricsSample,
   SshMkdirInput,
   SshMkdirResult,
+  SshPickLocalFilesInput,
+  SshPickLocalFilesResult,
   SshResizeInput,
   SshSessionInput,
+  SshSftpDownloadInput,
+  SshSftpTransferEvent,
+  SshSftpTransferResult,
+  SshSftpUploadInput,
+  SshTransferDirection,
+  SshTransferStatus,
   SshUploadInput,
   SshUploadResult,
   SshWriteInput
@@ -45,17 +56,31 @@ import {
 import { readConnections, withConnections, rememberHostKey, type StoredConnection } from '../models/connection.repository'
 import { getSecret } from '../models/secret.store'
 import {
+  assertLocalPath,
   assertMkdirName,
   assertRemotePath,
   assertSessionToken,
   assertTerminalInput,
   assertTerminalSize,
+  assertTransferId,
   assertWithinHome
 } from './ssh-guard'
+import {
+  listLocalDirectory,
+  resolveLocalDirectory
+} from './sftp-local'
+import {
+  downloadRemotePaths,
+  MAX_TRANSFER_ROOTS,
+  uploadLocalPaths,
+  type TransferOutcome,
+  type TransferProgress
+} from './sftp-transfer'
 
 const MONITOR_INTERVAL_MS = 5000
 const MAX_SAMPLES = 120
 const MAX_WRITE_BYTES = 256 * 1024
+const TRANSFER_PROGRESS_INTERVAL_MS = 120
 
 interface SshSession {
   id: string
@@ -70,8 +95,11 @@ interface SshSession {
   closed: boolean
   samples: SshMetricsSample[]
   monitor: NodeJS.Timeout | null
-  sampling: boolean
+  sampling?: Promise<SshMetrics>
+  sampleFailed?: boolean
+  latest?: { started: number; metrics: SshMetrics }
   lastNet: { at: number; rx: number; tx: number } | null
+  transferBusy: boolean
 }
 
 const sessions = new Map<string, SshSession>()
@@ -81,12 +109,15 @@ export interface ResolvedSshTarget {
   target: SshTarget
 }
 
-export async function resolveSshTarget(connectionId: string): Promise<ResolvedSshTarget> {
+export async function resolveSshTarget(connectionId: string, expectedRevision?: string): Promise<ResolvedSshTarget> {
   return withConnections(async (items) => {
     const connection = items.find((item) => item.id === connectionId)
     if (!connection) throw new Error('连接不存在')
     if (connection.type !== 'ssh') throw new Error('该连接不是 SSH 类型')
 
+    if (expectedRevision !== undefined && connection.updatedAt !== expectedRevision) {
+      throw new Error('连接已更新，请重新核对采集目标')
+    }
     const password = (await getSecret(connection.id)) ?? ''
     const privateKey = (await getSecret(`${connection.id}:privateKey`)) ?? ''
     const passphrase = (await getSecret(`${connection.id}:passphrase`)) ?? ''
@@ -194,26 +225,45 @@ function recordSample(session: SshSession, metrics: SshMetrics): void {
   }
 }
 
-function startMonitor(session: SshSession): void {
-  const tick = async (): Promise<void> => {
-    if (session.closed || session.sampling) return
-    session.sampling = true
-    try {
-      recordSample(session, await readSshMetrics(session.client))
-    } catch {
-      // 采样失败静默跳过，不影响终端
-    } finally {
-      session.sampling = false
-    }
+/** 终端自己的历史定时器与前台读取共享一次采样，不跨会话或独立任务。 */
+function sampleSession(session: SshSession): Promise<SshMetrics> {
+  if (session.closed) return Promise.reject(new Error('SSH 会话已断开'))
+  if (session.sampling) return session.sampling
+  const started = Date.now()
+  const latest = session.latest
+  if (latest && started >= latest.started && started - latest.started < MONITOR_INTERVAL_MS) {
+    return Promise.resolve(latest.metrics)
   }
+  session.latest = undefined
+  session.sampling = readSshMetrics(session.client).then(metrics => {
+    if (session.closed) throw new Error('SSH 会话已断开')
+    recordSample(session, metrics)
+    session.latest = { started, metrics }
+    session.sampleFailed = false
+    return metrics
+  }).catch(error => {
+    session.sampleFailed = true
+    throw error
+  }).finally(() => { session.sampling = undefined })
+  return session.sampling
+}
 
-  void tick()
-  session.monitor = setInterval(() => void tick(), MONITOR_INTERVAL_MS)
+function startMonitor(session: SshSession): void {
+  // 前台请求自行接收失败；后台失败不打断终端，也不写入伪造的零值。
+  const tick = () => {
+    if (session.closed) return
+    void sampleSession(session).catch(() => undefined)
+    // 若前台刚采集过，等该样本到期即采集，避免错过一整轮。
+    const age = session.latest ? Date.now() - session.latest.started : 0
+    const delay = age > 0 && age < MONITOR_INTERVAL_MS ? MONITOR_INTERVAL_MS - age : MONITOR_INTERVAL_MS
+    session.monitor = setTimeout(tick, delay)
+  }
+  tick()
 }
 
 function stopMonitor(session: SshSession): void {
   if (session.monitor) {
-    clearInterval(session.monitor)
+    clearTimeout(session.monitor)
     session.monitor = null
   }
 }
@@ -295,12 +345,12 @@ export async function connect(input: SshConnectInput, sender: WebContents): Prom
     closed: false,
     samples: [],
     monitor: null,
-    sampling: false,
-    lastNet: null
+    lastNet: null,
+    transferBusy: false
   }
   live = session
   sessions.set(session.id, session)
-  startMonitor(session)
+  if (!pendingClose) startMonitor(session)
 
   for (const chunk of pendingData.splice(0)) emitData(session, chunk)
   if (pendingClose) emitClose(session, '连接已断开')
@@ -402,22 +452,270 @@ export async function mkdir(input: SshMkdirInput, ownerId: number): Promise<SshM
   return { path: target }
 }
 
+/* ---------------------------- 090 图形化 SFTP ---------------------------- */
+
+function assertTransferSessionId(input: { sessionId?: unknown } | null | undefined): string {
+  if (!input || typeof input !== 'object' || typeof input.sessionId !== 'string' || !input.sessionId) {
+    throw new Error('SSH 会话标识不合法')
+  }
+  return input.sessionId
+}
+
+function collectRootPaths(input: unknown, validate: (path: string) => string): string[] {
+  if (!Array.isArray(input)) throw new Error('传输路径列表不合法')
+  if (input.length === 0) throw new Error('请选择至少一个传输路径')
+  if (input.length > MAX_TRANSFER_ROOTS) {
+    throw new Error(`单次最多传输 ${MAX_TRANSFER_ROOTS} 个顶层路径`)
+  }
+  return input.map((item) => {
+    if (typeof item !== 'string') throw new Error('传输路径必须是字符串')
+    return validate(item)
+  })
+}
+
+function transferStatus(outcome: TransferOutcome): SshTransferStatus {
+  const issues = outcome.failedFiles + outcome.skippedFiles
+  if (issues === 0) return 'done'
+  if (outcome.failedFiles > 0 && outcome.doneFiles === 0) return 'error'
+  return 'partial'
+}
+
+interface TransferEmitter {
+  push: (
+    progress: TransferProgress,
+    status: SshSftpTransferEvent['status'],
+    immediate?: boolean,
+    error?: string
+  ) => void
+  stop: () => void
+}
+
+/** 进度事件节流发送：文件切换即时发送，字节进度按 120ms 合并，结束时强制发送。 */
+function createTransferEmitter(
+  sender: WebContents,
+  transferId: string,
+  direction: SshTransferDirection
+): TransferEmitter {
+  let lastSentAt = 0
+  let lastKey = ''
+  let timer: NodeJS.Timeout | null = null
+  let pending: SshSftpTransferEvent | null = null
+
+  const send = (event: SshSftpTransferEvent): void => {
+    if (!sender.isDestroyed()) sender.send('ssh:sftpTransfer', event)
+  }
+  const flush = (): void => {
+    timer = null
+    if (!pending) return
+    lastSentAt = Date.now()
+    send(pending)
+    pending = null
+  }
+  const makeEvent = (
+    progress: TransferProgress,
+    status: SshSftpTransferEvent['status'],
+    error?: string
+  ): SshSftpTransferEvent => ({
+    transferId,
+    direction,
+    status,
+    totalFiles: progress.totalFiles,
+    doneFiles: progress.doneFiles,
+    currentName: progress.currentName,
+    transferred: progress.transferred,
+    total: progress.total,
+    ...(error ? { error } : {})
+  })
+
+  return {
+    push: (progress, status, immediate = false, error) => {
+      const event = makeEvent(progress, status, error)
+      const key = `${progress.currentName ?? ''}|${progress.doneFiles}|${progress.totalFiles}`
+      const now = Date.now()
+      if (immediate || key !== lastKey || now - lastSentAt >= TRANSFER_PROGRESS_INTERVAL_MS) {
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        lastKey = key
+        lastSentAt = now
+        pending = null
+        send(event)
+        return
+      }
+      pending = event
+      if (!timer) {
+        timer = setTimeout(flush, Math.max(10, TRANSFER_PROGRESS_INTERVAL_MS - (now - lastSentAt)))
+      }
+    },
+    stop: () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      pending = null
+    }
+  }
+}
+
+export async function listLocalDir(
+  input?: SshLocalListDirInput
+): Promise<SshLocalListDirResult> {
+  if (input !== undefined && (typeof input !== 'object' || input === null)) {
+    throw new Error('本地目录参数不合法')
+  }
+  const path = input && 'path' in input && input.path !== undefined ? input.path : undefined
+  if (path !== undefined && typeof path !== 'string') {
+    throw new Error('本地目录参数不合法')
+  }
+  return listLocalDirectory(path, homedir())
+}
+
+export async function pickLocalFiles(
+  input?: SshPickLocalFilesInput
+): Promise<SshPickLocalFilesResult> {
+  const options: OpenDialogOptions = {
+    title: '选择要上传的文件',
+    properties: ['openFile', 'multiSelections']
+  }
+  const defaultPath = input && typeof input.defaultPath === 'string' ? input.defaultPath : ''
+  if (defaultPath) {
+    try {
+      options.defaultPath = assertLocalPath(defaultPath)
+    } catch {
+      // 非法或过期的默认目录直接忽略，由系统决定初始位置
+    }
+  }
+  const focused = BrowserWindow.getFocusedWindow()
+  const picked = focused
+    ? await dialog.showOpenDialog(focused, options)
+    : await dialog.showOpenDialog(options)
+  return { paths: picked.canceled ? [] : picked.filePaths }
+}
+
+export async function sftpUpload(
+  input: SshSftpUploadInput,
+  sender: WebContents
+): Promise<SshSftpTransferResult> {
+  const transferId = assertTransferId(input?.transferId)
+  const sessionId = assertTransferSessionId(input)
+  const session = requireSession({ sessionId }, sender.id)
+  const sftp = requireSftp(session)
+  if (session.transferBusy) throw new Error('当前会话已有传输任务，请稍候')
+  session.transferBusy = true
+
+  let emitter: TransferEmitter | null = null
+  try {
+    if (typeof input.remoteDir !== 'string') throw new Error('远程目录参数不合法')
+    const remoteDir = await resolveWithinHome(session, input.remoteDir)
+    const localPaths = collectRootPaths(input.localPaths, (path) => assertLocalPath(path))
+
+    emitter = createTransferEmitter(sender, transferId, 'upload')
+    const outcome = await uploadLocalPaths(sftp, localPaths, remoteDir, {
+      onProgress: (progress) => emitter?.push(progress, 'running'),
+      isCancelled: () => session.closed || !session.sftp
+    })
+    const status = transferStatus(outcome)
+    const result: SshSftpTransferResult = {
+      transferId,
+      direction: 'upload',
+      status,
+      ...outcome
+    }
+    emitter.push(
+      { totalFiles: outcome.totalFiles, doneFiles: outcome.doneFiles, currentName: null, transferred: 0, total: 0 },
+      status,
+      true
+    )
+    return result
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '上传失败'
+    emitter?.push(
+      { totalFiles: 0, doneFiles: 0, currentName: null, transferred: 0, total: 0 },
+      'error',
+      true,
+      message
+    )
+    throw error
+  } finally {
+    emitter?.stop()
+    session.transferBusy = false
+  }
+}
+
+export async function sftpDownload(
+  input: SshSftpDownloadInput,
+  sender: WebContents
+): Promise<SshSftpTransferResult> {
+  const transferId = assertTransferId(input?.transferId)
+  const sessionId = assertTransferSessionId(input)
+  const session = requireSession({ sessionId }, sender.id)
+  const sftp = requireSftp(session)
+  if (session.transferBusy) throw new Error('当前会话已有传输任务，请稍候')
+  session.transferBusy = true
+
+  let emitter: TransferEmitter | null = null
+  try {
+    if (typeof input.localDir !== 'string') throw new Error('本地目录参数不合法')
+    const localDir = await resolveLocalDirectory(input.localDir)
+    const remotePaths = collectRootPaths(input.remotePaths, (path) => assertRemotePath(path))
+    const resolvedPaths: string[] = []
+    for (const path of remotePaths) {
+      resolvedPaths.push(await resolveWithinHome(session, path))
+    }
+
+    emitter = createTransferEmitter(sender, transferId, 'download')
+    const outcome = await downloadRemotePaths(sftp, resolvedPaths, localDir, {
+      onProgress: (progress) => emitter?.push(progress, 'running'),
+      isCancelled: () => session.closed || !session.sftp
+    })
+    const status = transferStatus(outcome)
+    const result: SshSftpTransferResult = {
+      transferId,
+      direction: 'download',
+      status,
+      ...outcome
+    }
+    emitter.push(
+      { totalFiles: outcome.totalFiles, doneFiles: outcome.doneFiles, currentName: null, transferred: 0, total: 0 },
+      status,
+      true
+    )
+    return result
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '下载失败'
+    emitter?.push(
+      { totalFiles: 0, doneFiles: 0, currentName: null, transferred: 0, total: 0 },
+      'error',
+      true,
+      message
+    )
+    throw error
+  } finally {
+    emitter?.stop()
+    session.transferBusy = false
+  }
+}
+
 export async function metrics(input: SshSessionInput, ownerId: number): Promise<SshMetrics> {
   const session = requireSession(input, ownerId)
-  return readSshMetrics(session.client)
+  return sampleSession(session)
 }
 
 export function metricsHistory(input: SshSessionInput, ownerId: number): SshMetricsHistory {
   const session = requireSession(input, ownerId)
-  return { samples: session.samples.slice() }
+  const last = session.samples.at(-1)
+  const age = last ? Date.now() - last.at : 0
+  const stale = !!session.sampleFailed || age < 0 || age >= 2 * MONITOR_INTERVAL_MS
+  return { samples: session.samples.slice(), stale }
 }
 
 /**
  * 为 AI 工具采集一次主机指标：短连接、固定模板、采集后立即关闭。
  * 不接受任何用户命令，也不创建可复用的交互会话。
  */
-export async function readConnectionMetrics(connectionId: string): Promise<SshMetrics> {
-  const { target } = await resolveSshTarget(connectionId)
+export async function readConnectionMetrics(connectionId: string, expectedRevision?: string): Promise<SshMetrics> {
+  const { target } = await resolveSshTarget(connectionId, expectedRevision)
   const connection = await connectSsh(
     target,
     { cols: 80, rows: 24 },
@@ -457,23 +755,27 @@ export async function readConnectionLogTail(
   )
 
   try {
-    const raw = await readSshLogTail(connection.client, source)
-    const all = raw
-      .replace(/\r\n?/g, '\n')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-    const totalLines = all.length
-    let lines = totalLines > MAX_LOG_LINES ? all.slice(totalLines - MAX_LOG_LINES) : all
-    let truncated = totalLines > MAX_LOG_LINES
-    const text = lines.join('\n')
-    if (text.length > MAX_LOG_CHARS) {
-      lines = text.slice(text.length - MAX_LOG_CHARS).split('\n')
-      truncated = true
-    }
-    return { lines, totalLines, truncated }
+    return await readClientLogTail(connection.client, source)
   } finally {
     closeSshSession(connection)
   }
+}
+
+export async function readClientLogTail(client: Client, source: DiagnosisLogSource): Promise<SshLogTail> {
+  const raw = await readSshLogTail(client, source)
+  const all = raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+  const totalLines = all.length
+  let lines = totalLines > MAX_LOG_LINES ? all.slice(totalLines - MAX_LOG_LINES) : all
+  let truncated = totalLines > MAX_LOG_LINES
+  const text = lines.join('\n')
+  if (text.length > MAX_LOG_CHARS) {
+    lines = text.slice(text.length - MAX_LOG_CHARS).split('\n')
+    truncated = true
+  }
+  return { lines, totalLines, truncated }
 }
 
 /** 批量主机指标：固定只读模板，逐台执行，失败只标记该项。 */
@@ -492,7 +794,7 @@ export async function batchMetrics(input: BatchMetricsInput): Promise<BatchMetri
     try {
       if (!connection) throw new Error('连接不存在')
       if (connection.type !== 'ssh') throw new Error('该连接不是 SSH 类型')
-      const metrics = await readConnectionMetrics(id)
+      const metrics = await readConnectionMetrics(id, connection.updatedAt)
       results.push({ connectionId: id, name, ok: true, metrics })
     } catch (cause) {
       results.push({

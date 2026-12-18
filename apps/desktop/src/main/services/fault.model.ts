@@ -1,3 +1,4 @@
+import { hostPercent } from '../../shared/host-metrics'
 import { containerFacts } from '../domain/container-facts'
 import type { StoredFaultPolicy } from '../domain/fault-history'
 export * from '../domain/fault-history'
@@ -320,7 +321,9 @@ export function computeFaultEvidenceHash(
         id: item.id,
         status: item.status,
         summary: item.summary,
-        detail: item.detail ?? ''
+        detail: item.detail ?? '',
+        hostCheck: item.hostCheck,
+        logAnalysis: item.logAnalysis
       }))
   })
   return createHash('sha256').update(payload).digest('hex')
@@ -400,23 +403,16 @@ export function evaluateFaultFindings(input: FaultRuleInput): FaultRuleResult {
     })
   }
 
-  if (
-    metrics &&
-    metrics.memoryTotal !== null &&
-    metrics.memoryTotal > 0 &&
-    metrics.memoryUsed !== null
-  ) {
-    const ratio = metrics.memoryUsed / metrics.memoryTotal
-    if (ratio < 0.1) {
-      findings.push({
-        id: 'memory-pressure',
-        severity: 'warning',
-        kind: 'suspected',
-        title: '内存可用偏低',
-        detail: `已用 ${Math.round(ratio * 100)}%，可能影响服务稳定性`,
-        evidenceIds: [evidenceIds.metrics]
-      })
-    }
+  const available = hostPercent(metrics?.memoryAvailable, metrics?.memoryTotal)
+  if (available !== null && available < 10) {
+    findings.push({
+      id: 'memory-pressure',
+      severity: 'warning',
+      kind: 'suspected',
+      title: '内存可用偏低',
+      detail: '可用内存低于 10%，可能影响服务稳定性',
+      evidenceIds: [evidenceIds.metrics]
+    })
   }
 
   if (input.diskFreeBytes !== null && input.diskFreeBytes < 1024 * 1024 * 1024) {

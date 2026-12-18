@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { IncidentDetail, InvestigationInput, InvestigationReport, ProbeKind, TopologyState } from '@shared/incidents'
 import { confirmAction } from '../../lib/feedback'
 import { topologySelection } from '../../lib/investigation-topology'
+import { HostCheckDetail, LogAnalysisDetail, partialHostCheck } from '../insights/AnalysisDetails'
 import { TopologyPath } from './ServiceTopologyPanel'
 
 const symptoms = { auto: '根据告警判断', slow: '响应变慢', unavailable: '服务不可用' }
@@ -41,6 +42,20 @@ function Report({ report, connections }: { report: InvestigationReport; connecti
         <p>{step.summary}</p>
       </li>)}
     </ol>
+    {report.hostCheck && <section aria-label="本次主机排查"
+      className="space-y-2 rounded-md border border-line p-2 text-[12px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <h4 className="font-medium">主机排查</h4>
+        {partialHostCheck(report.hostCheck) && <span className="text-danger">部分步骤失败或跳过</span>}
+        <span className="ml-auto text-muted">复用本次连接与主机采样</span>
+      </div>
+      <HostCheckDetail check={report.hostCheck} />
+    </section>}
+    {report.steps.map((step, i) => step.logAnalysis && <section key={i} aria-label="容器日志分析"
+      className="space-y-2 text-[12px]">
+      <h4 className="font-medium">容器日志分析</h4>
+      <LogAnalysisDetail logs={step.logAnalysis} />
+    </section>)}
     <h4 className="font-medium">候选原因</h4>
     {!report.hypotheses.length && <p className="text-muted">现有证据不足以判断原因。</p>}
     {report.hypotheses.map((text, i) => <p key={i}>{text}</p>)}

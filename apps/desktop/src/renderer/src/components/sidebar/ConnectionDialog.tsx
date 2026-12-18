@@ -590,7 +590,7 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
             )}
           </div>
 
-          <label className="mt-4 flex items-start gap-2.5 rounded-lg border border-line bg-panel-soft px-3 py-2.5">
+          <label className="mt-4 flex items-start gap-2.5 rounded-xl border border-line bg-panel-soft px-3 py-2.5">
             <input
               type="checkbox"
               className="mt-0.5"

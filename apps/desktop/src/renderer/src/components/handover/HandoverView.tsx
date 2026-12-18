@@ -136,7 +136,7 @@ function Section({
   render: () => ReactNode
 }) {
   return (
-    <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+    <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
       <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
         <div>
           <h2 className="text-[14px] font-semibold text-ink">{title}</h2>
@@ -208,11 +208,11 @@ export function HandoverView() {
     <div className="mx-auto w-full max-w-[1180px] p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
+          <span className="brand-tile h-11 w-11 rounded-2xl">
             <ClipboardList size={18} />
           </span>
           <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-ink">交接班</h1>
+            <h1 className="text-page-title text-ink">交接班</h1>
             <p className="mt-0.5 text-[12px] text-muted">
               只读汇总定时巡检、故障事件、告警通知与发布观察，按周期对比上一周期；采集失败不记正常。
             </p>
@@ -313,7 +313,7 @@ export function HandoverView() {
             </p>
           </section>
 
-          <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
             <div className="flex items-center justify-between border-b border-line px-4 py-3">
               <div>
                 <h2 className="text-[14px] font-semibold text-ink">数据源</h2>
@@ -351,7 +351,7 @@ export function HandoverView() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
             <div className="border-b border-line px-4 py-3">
               <h2 className="text-[14px] font-semibold text-ink">周期对比</h2>
               <p className="mt-0.5 text-[12px] text-muted">本周期与紧邻的上一等长周期</p>

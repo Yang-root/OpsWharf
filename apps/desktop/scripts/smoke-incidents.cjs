@@ -107,7 +107,7 @@ app.once('browser-window-created', (_, win) => {
       await check('值班交接摘要')
       await require('./navigation.cjs').openView(js, '故障处理')
       await wait(300)
-      assert.equal(await js('document.querySelector("nav[data-view]").dataset.view'),'fault')
+      assert.equal(await js('document.querySelector("aside[data-view]").dataset.view'),'fault')
       await require('./navigation.cjs').openView(js, '告警与通知')
       await wait(500)
       await check('值班交接摘要')

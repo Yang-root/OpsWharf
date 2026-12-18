@@ -291,7 +291,7 @@ export function AiModelsSection() {
           {models?.providers.map((provider) => (
             <div
               key={provider.providerId}
-              className="flex items-start gap-3 rounded-lg border border-line bg-panel-soft/50 px-3 py-2"
+              className="flex items-start gap-3 rounded-2xl bg-panel-soft/60 px-3.5 py-3 transition-colors duration-150 hover:bg-panel-soft"
             >
               <div className="min-w-0 flex-1">
                 <p className="text-[12px] font-medium text-ink">
@@ -368,7 +368,7 @@ export function AiModelsSection() {
         )}
 
         {draft && (
-          <div className="mt-3 rounded-lg border border-line bg-panel-soft/40 p-3">
+          <div className="mt-3 rounded-2xl bg-panel-soft/50 p-3.5">
             <div className="flex items-center justify-between">
               <p className="text-[12px] font-semibold text-ink">
                 {draft.isNew ? '添加提供商' : `编辑 ${draft.label || draft.providerId}`}
@@ -481,7 +481,7 @@ export function AiModelsSection() {
               {draft.models.map((row, index) => (
                 <div
                   key={index}
-                  className="grid gap-2 rounded-lg border border-line bg-panel px-2.5 py-2 md:grid-cols-12"
+                  className="grid gap-2 rounded-xl bg-panel px-3 py-2.5 shadow-[var(--app-shadow-card)] md:grid-cols-12"
                 >
                   <label className="md:col-span-3">
                     <span className="text-[12px] text-muted">模型 ID</span>
@@ -594,7 +594,7 @@ export function AiModelsSection() {
         )}
       </div>
 
-      <div className="mt-4 rounded-lg border border-line bg-panel-soft/50 px-3 py-2">
+      <div className="mt-4 rounded-2xl bg-panel-soft/60 px-3.5 py-3">
         <p className="text-[12px] font-medium text-ink">当前模型</p>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <select

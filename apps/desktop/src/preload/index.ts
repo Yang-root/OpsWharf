@@ -1,4 +1,5 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { ProgressListener, TaskProgress } from '../shared/task-progress'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type {
   AttachmentFileInput,
   AttachmentPickInput,
@@ -99,9 +100,14 @@ import type {
   SshDataEvent,
   SshDownloadInput,
   SshListDirInput,
+  SshLocalListDirInput,
   SshMkdirInput,
+  SshPickLocalFilesInput,
   SshResizeInput,
   SshSessionInput,
+  SshSftpDownloadInput,
+  SshSftpTransferEvent,
+  SshSftpUploadInput,
   SshTunnelCloseInput,
   SshTunnelInput,
   SshUploadInput,
@@ -134,6 +140,26 @@ async function invoke<T>(channel: string, ...payload: unknown[]): Promise<T> {
 import { createInfraApi } from './infra'
 import { createInsightsApi } from './insights'
 import { createMaintenanceApi } from './maintenance'
+
+async function invokeTask<T>(channel: string, input: unknown, listener?: ProgressListener): Promise<T> {
+  if (!listener) return invoke<T>(channel, input)
+  const request = crypto.randomUUID()
+  const handler = (_event: IpcRendererEvent, id: string, counts: TaskProgress) => {
+    if (request !== id) return
+    try {
+      listener(counts)
+    } catch {
+      // 页面卸载后，观察者错误不应影响同窗口的其他任务。
+    }
+  }
+  ipcRenderer.on('tasks:progress', handler)
+  try {
+    return await invoke<T>(channel, input, request)
+  } finally {
+    ipcRenderer.removeListener('tasks:progress', handler)
+  }
+}
+
 const api: DesktopApi = {
   worker: {
     status: () => invoke('worker:status'),
@@ -152,7 +178,9 @@ const api: DesktopApi = {
     readImage: (id: string) => invoke('attachments:readImage', id)
   },
   app: {
-    getInfo: () => invoke('app:getInfo')
+    getInfo: () => invoke('app:getInfo'),
+    setTitleBarTheme: (input: { theme: 'light' | 'dark' }) => invoke('app:setTitleBarTheme', input),
+    pathForFile: (file: File) => webUtils.getPathForFile(file)
   },
   connections: {
     list: () => invoke('connections:list'),
@@ -194,7 +222,7 @@ const api: DesktopApi = {
   },
   inspection: {
     templates: () => invoke('inspection:templates'),
-    run: (input: InspectionRunInput) => invoke('inspection:run', input),
+    run: (input: InspectionRunInput, onProgress) => invokeTask('inspection:run', input, onProgress),
     exportReport: (input: InspectionExportInput) => invoke('inspection:exportReport', input)
   },
   handover: {
@@ -275,7 +303,7 @@ const api: DesktopApi = {
   },
   diagnosis: {
     playbooks: () => invoke('diagnosis:playbooks'),
-    run: (input: DiagnosisRunInput) => invoke('diagnosis:run', input)
+    run: (input: DiagnosisRunInput, onProgress) => invokeTask('diagnosis:run', input, onProgress)
   },
   redis: {
     overview: (input: RedisOverviewInput) => invoke('redis:overview', input),
@@ -294,6 +322,10 @@ const api: DesktopApi = {
     upload: (input: SshUploadInput) => invoke('ssh:upload', input),
     download: (input: SshDownloadInput) => invoke('ssh:download', input),
     mkdir: (input: SshMkdirInput) => invoke('ssh:mkdir', input),
+    listLocalDir: (input?: SshLocalListDirInput) => invoke('ssh:listLocalDir', input),
+    pickLocalFiles: (input?: SshPickLocalFilesInput) => invoke('ssh:pickLocalFiles', input),
+    sftpUpload: (input: SshSftpUploadInput) => invoke('ssh:sftpUpload', input),
+    sftpDownload: (input: SshSftpDownloadInput) => invoke('ssh:sftpDownload', input),
     metrics: (input: SshSessionInput) => invoke('ssh:metrics', input),
     metricsHistory: (input: SshSessionInput) => invoke('ssh:metricsHistory', input),
     openTunnel: (input: SshTunnelInput) => invoke('ssh:openTunnel', input),
@@ -313,6 +345,13 @@ const api: DesktopApi = {
       ipcRenderer.on('ssh:close', handler)
       return () => {
         ipcRenderer.removeListener('ssh:close', handler)
+      }
+    },
+    onTransfer: (listener: (event: SshSftpTransferEvent) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: SshSftpTransferEvent) => listener(payload)
+      ipcRenderer.on('ssh:sftpTransfer', handler)
+      return () => {
+        ipcRenderer.removeListener('ssh:sftpTransfer', handler)
       }
     }
   },
@@ -357,7 +396,7 @@ const api: DesktopApi = {
     detail: (id: string, version?: number) => invoke('runbooks:detail', id, version),
     save: (input: RunbookInput) => invoke('runbooks:save', input),
     remove: (id: string) => invoke('runbooks:remove', id),
-    run: (input: RunbookRunInput) => invoke('runbooks:run', input),
+    run: (input: RunbookRunInput, onProgress) => invokeTask('runbooks:run', input, onProgress),
     runs: (limit?: number) => invoke('runbooks:runs', limit),
     review: (runId: string, outcome: 'confirmed' | 'not-applied') => invoke('runbooks:review', runId, outcome),
     runDetail: (runId: string) => invoke('runbooks:runDetail', runId)

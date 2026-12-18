@@ -65,7 +65,14 @@ function createWindow(): void {
     minHeight: 700,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: '#0e1014',
+    backgroundColor: '#f2f0ec',
+    // Windows：隐藏系统白色标题栏，内容延伸到顶部；原生最小化/最大化/关闭按钮以浮层形式保留
+    ...(process.platform === 'win32'
+      ? {
+          titleBarStyle: 'hidden' as const,
+          titleBarOverlay: { color: '#f2f0ec', symbolColor: '#2f2b26', height: 32 }
+        }
+      : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

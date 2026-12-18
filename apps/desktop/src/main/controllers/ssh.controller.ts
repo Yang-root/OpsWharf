@@ -4,9 +4,13 @@ import type {
   SshConnectInput,
   SshDownloadInput,
   SshListDirInput,
+  SshLocalListDirInput,
   SshMkdirInput,
+  SshPickLocalFilesInput,
   SshResizeInput,
   SshSessionInput,
+  SshSftpDownloadInput,
+  SshSftpUploadInput,
   SshTunnelCloseInput,
   SshTunnelInput,
   SshUploadInput,
@@ -18,11 +22,15 @@ import {
   disconnect,
   download,
   listDir,
+  listLocalDir,
   metrics,
   metricsHistory,
   mkdir,
+  pickLocalFiles,
   probeHostKey,
   resize,
+  sftpDownload,
+  sftpUpload,
   upload,
   write
 } from '../services/ssh.service'
@@ -37,6 +45,12 @@ export function registerSshController(ipc: IpcMain): void {
   ipc.handle('ssh:upload', (event, input: SshUploadInput) => upload(input, event.sender.id))
   ipc.handle('ssh:download', (event, input: SshDownloadInput) => download(input, event.sender.id))
   ipc.handle('ssh:mkdir', (event, input: SshMkdirInput) => mkdir(input, event.sender.id))
+  ipc.handle('ssh:listLocalDir', (_event, input?: SshLocalListDirInput) => listLocalDir(input))
+  ipc.handle('ssh:pickLocalFiles', (_event, input?: SshPickLocalFilesInput) => pickLocalFiles(input))
+  ipc.handle('ssh:sftpUpload', (event, input: SshSftpUploadInput) => sftpUpload(input, event.sender))
+  ipc.handle('ssh:sftpDownload', (event, input: SshSftpDownloadInput) =>
+    sftpDownload(input, event.sender)
+  )
   ipc.handle('ssh:metrics', (event, input: SshSessionInput) => metrics(input, event.sender.id))
   ipc.handle('ssh:metricsHistory', (event, input: SshSessionInput) =>
     metricsHistory(input, event.sender.id)
