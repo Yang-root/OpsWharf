@@ -2,7 +2,7 @@ import type { ScheduledTask, ScheduledTaskInput } from '../../../shared/api'
 import { readConnections } from '../../models/connection.repository'
 import { findInspectionTemplate, listInspectionTemplates } from '../../services/inspection-templates'
 import { normalizeTaskInput, previewCronExpression } from '../../services/scheduled-task.model'
-import type { OpsToolOptions } from './tools'
+import type { OpsToolOptions } from './tools/context'
 
 export type PlanGuard = { revisions: Record<string,string>; check: () => Promise<void> }
 export type SavePlan = (input: ScheduledTaskInput, guard: PlanGuard) => Promise<ScheduledTask>

@@ -38,6 +38,8 @@ export function transaction<T>(operation: (db: DatabaseSync, settings: IncidentS
       CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, key TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS event_key ON events(key);
+      CREATE TABLE IF NOT EXISTS notification_links(
+        ref TEXT PRIMARY KEY, incident TEXT NOT NULL REFERENCES events(id), manual INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS mapping(key TEXT PRIMARY KEY, binding TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS service_topology(id TEXT PRIMARY KEY, revision TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS service_health(id TEXT PRIMARY KEY REFERENCES service_topology(id) ON DELETE CASCADE,

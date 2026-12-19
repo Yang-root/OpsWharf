@@ -33,9 +33,18 @@ function cached<T>(entry: CacheEntry<T> | undefined, now: number): entry is Cach
   return Boolean(entry) && now - (entry as CacheEntry<T>).at < CACHE_TTL_MS
 }
 
+function stripTableNamePrefix(name: string): string {
+  return name.replace(/^(?:tbl_|tb_|t_)/i, '')
+}
+
+function stripTableCommentSuffix(comment: string): string {
+  return comment.replace(/(?:列表|数据|记录|信息|表)$/u, '')
+}
+
 /**
  * 从自然语言与编辑器 SQL 中挑出被提到的表。
  * 只做确定性子串匹配：表名至少 3 个字符，注释至少 2 个字符，避免误命中。
+ * 支持去除表名前缀（t_/tb_/tbl_）与注释后缀（表/信息/记录/数据/列表）后的核心词匹配。
  */
 export function pickHintedTables(
   tables: readonly SqlObjectTable[],
@@ -46,8 +55,12 @@ export function pickHintedTables(
   return tables.filter((table) => {
     const name = table.name.toLowerCase()
     if (name.length >= 3 && text.includes(name)) return true
+    const shortName = stripTableNamePrefix(table.name).toLowerCase()
+    if (shortName !== name && shortName.length >= 3 && text.includes(shortName)) return true
     const comment = (table.comment ?? '').trim().toLowerCase()
-    return comment.length >= 2 && text.includes(comment)
+    if (comment.length >= 2 && text.includes(comment)) return true
+    const shortComment = stripTableCommentSuffix(comment)
+    return shortComment.length >= 2 && shortComment !== comment && text.includes(shortComment)
   })
 }
 
@@ -91,9 +104,30 @@ export function formatSchemaBlock(input: {
   if (listed.length) lines.push(`- 表：${listed.join('、')}`)
   if (input.total > listed.length) lines.push(`- 其余 ${input.total - listed.length} 个表未展示`)
 
+  const loaded: string[] = []
+  const failed: string[] = []
+  const loadedTables: Array<{ table: SqlObjectTable; columns: readonly SqlObjectColumn[] }> = []
   for (const table of input.hinted) {
     const columns = input.columns.get(table.name)
-    if (!columns?.length) continue
+    if (!columns?.length) {
+      failed.push(table.name)
+      continue
+    }
+    loaded.push(table.name)
+    loadedTables.push({ table, columns })
+  }
+  // 先写字段可用性提示，避免列明细过多被截断时丢掉防猜约束
+  if (loaded.length > 0) {
+    lines.push(
+      `- 已加载字段明细的表：${loaded.join('、')}；其他表仅有表名。写其他表的 SQL 前必须先查询表结构，禁止按表名或常见框架猜测字段。`
+    )
+  } else {
+    lines.push('- 未加载任何表的字段明细（当前仅有表名）。写 SQL 前必须先查询表结构，禁止按表名或常见框架猜测字段。')
+  }
+  if (failed.length > 0) {
+    lines.push(`- 以下表字段读取失败或为空，禁止猜测字段（需先查询表结构）：${failed.join('、')}`)
+  }
+  for (const { table, columns } of loadedTables) {
     lines.push(`### ${tableLabel(table)}`)
     for (const column of columns.slice(0, MAX_COLUMNS_PER_TABLE)) lines.push(columnLine(column))
     if (columns.length > MAX_COLUMNS_PER_TABLE) {

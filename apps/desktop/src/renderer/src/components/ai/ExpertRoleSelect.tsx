@@ -105,7 +105,7 @@ export function ExpertRoleSelect({ value, onChange }: ExpertRoleSelectProps) {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         title="选择本次排查的侧重点"
-        className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[12px] transition-colors ${open ? 'border-brand/40 bg-brand-soft text-brand' : 'border-line bg-panel text-muted hover:border-line-strong hover:bg-panel-soft hover:text-ink'}`}
+        className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-1.5 text-[12px] transition-colors ${open ? 'border-brand/40 bg-brand-soft text-brand' : 'border-line bg-panel text-muted hover:border-line-strong hover:bg-panel-soft hover:text-ink'}`}
         onClick={() => open ? close() : show()}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return

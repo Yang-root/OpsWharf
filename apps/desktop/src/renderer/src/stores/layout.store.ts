@@ -3,8 +3,8 @@ import { persist } from 'zustand/middleware'
 
 export type AiMode = 'copilot' | 'agent'
 
-const SIDEBAR_MIN = 240
-const SIDEBAR_MAX = 360
+export const SIDEBAR_MIN = 200
+export const SIDEBAR_MAX = 360
 export const AI_MIN = 320
 export const AI_MAX = 760
 

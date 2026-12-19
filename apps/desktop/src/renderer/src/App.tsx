@@ -126,7 +126,7 @@ export default function App() {
                   {showExplorer && <ResizeHandle
                     label="连接栏宽度"
                     value={sidebarWidth}
-                    min={240}
+                    min={200}
                     max={360}
                     onDrag={(dx) => setSidebarWidth(useLayoutStore.getState().sidebarWidth + dx)}
                     onReset={() => setSidebarWidth(268)}

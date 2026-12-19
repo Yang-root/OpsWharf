@@ -4,14 +4,17 @@ import {
   assertLocalPort,
   assertMkdirName,
   assertRemoteHost,
+  assertRemoteMode,
   assertRemotePath,
   assertRemotePort,
+  assertRenameName,
   assertSafeEntryName,
   assertSessionToken,
   assertTerminalInput,
   assertTerminalSize,
   assertTransferId,
-  assertWithinHome
+  assertWithinHome,
+  normalizeRemotePath
 } from './ssh-guard'
 
 describe('assertRemotePath', () => {
@@ -141,5 +144,30 @@ describe('assertLocalPort / assertRemotePort / assertRemoteHost', () => {
     expect(() => assertRemoteHost('')).toThrow()
     expect(() => assertRemoteHost('127.0.0.1; rm -rf /')).toThrow()
     expect(() => assertRemoteHost('host name')).toThrow()
+  })
+})
+
+describe('远程管理操作校验（092）', () => {
+  it('词法归一化并保留基础路径校验', () => {
+    expect(normalizeRemotePath('/opt//app/./a/../file.txt')).toBe('/opt/app/file.txt')
+    expect(normalizeRemotePath('/')).toBe('/')
+    expect(() => normalizeRemotePath('opt/app')).toThrow('/ 开头')
+    expect(() => normalizeRemotePath('/opt;rm')).toThrow('不允许包含')
+  })
+
+  it('重命名名称拒绝路径分隔符、控制字符与 . / ..', () => {
+    expect(assertRenameName(' new name.txt ')).toBe('new name.txt')
+    for (const name of ['', '   ', '.', '..', 'a/b', 'a\\b', 'a\nb', 'x'.repeat(256)]) {
+      expect(() => assertRenameName(name)).toThrow()
+    }
+  })
+
+  it('权限值仅允许 0-7777 整数', () => {
+    expect(assertRemoteMode(0o644)).toBe(0o644)
+    expect(assertRemoteMode(0)).toBe(0)
+    expect(assertRemoteMode(0o7777)).toBe(0o7777)
+    for (const mode of [-1, 0o10000, 1.5, Number.NaN, '755', null]) {
+      expect(() => assertRemoteMode(mode)).toThrow('权限值')
+    }
   })
 })

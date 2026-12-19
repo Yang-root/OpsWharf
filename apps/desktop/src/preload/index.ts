@@ -105,6 +105,11 @@ import type {
   SshPickLocalFilesInput,
   SshResizeInput,
   SshSessionInput,
+  SshOpenRemoteFileInput,
+  SshRemoteChmodInput,
+  SshRemoteDeleteInput,
+  SshRemotePathInput,
+  SshRemoteRenameInput,
   SshSftpDownloadInput,
   SshSftpTransferEvent,
   SshSftpUploadInput,
@@ -161,6 +166,13 @@ async function invokeTask<T>(channel: string, input: unknown, listener?: Progres
 }
 
 const api: DesktopApi = {
+  taskHistory: {
+    list: () => invoke('tasks:list'),
+    detail: ref => invoke('tasks:detail', ref)
+  },
+  activity: {
+    summary: () => invoke('activity:summary')
+  },
   worker: {
     status: () => invoke('worker:status'),
     setLoginStartup: enabled => invoke('worker:login', enabled),
@@ -260,6 +272,7 @@ const api: DesktopApi = {
     setRefreshInterval: (seconds) => invoke('dashboard:setRefreshInterval', seconds)
   },
   incidents: {
+    trace: input => invoke('incidents:trace', input),
     impact: input => invoke('incidents:impact', input),
     health: input => invoke('incidents:health', input),
     topology: () => invoke('incidents:topology'),
@@ -326,6 +339,11 @@ const api: DesktopApi = {
     pickLocalFiles: (input?: SshPickLocalFilesInput) => invoke('ssh:pickLocalFiles', input),
     sftpUpload: (input: SshSftpUploadInput) => invoke('ssh:sftpUpload', input),
     sftpDownload: (input: SshSftpDownloadInput) => invoke('ssh:sftpDownload', input),
+    statRemote: (input: SshRemotePathInput) => invoke('ssh:statRemote', input),
+    renameRemote: (input: SshRemoteRenameInput) => invoke('ssh:renameRemote', input),
+    deleteRemote: (input: SshRemoteDeleteInput) => invoke('ssh:deleteRemote', input),
+    chmodRemote: (input: SshRemoteChmodInput) => invoke('ssh:chmodRemote', input),
+    openRemoteFile: (input: SshOpenRemoteFileInput) => invoke('ssh:openRemoteFile', input),
     metrics: (input: SshSessionInput) => invoke('ssh:metrics', input),
     metricsHistory: (input: SshSessionInput) => invoke('ssh:metricsHistory', input),
     openTunnel: (input: SshTunnelInput) => invoke('ssh:openTunnel', input),

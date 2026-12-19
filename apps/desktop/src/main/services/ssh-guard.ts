@@ -30,7 +30,31 @@ export function assertTerminalInput(data: string): string {
   return data
 }
 
-/** 词法归一化：折叠空段、. 与 ..，作为 realpath 之外的兜底。 */
+/** 远程路径词法归一化：折叠空段、. 与 ..，作为 realpath 之外的兜底。 */
+export function normalizeRemotePath(path: string): string {
+  return normalizePath(assertRemotePath(path))
+}
+
+/** 重命名名称：禁止路径分隔符、控制字符与 . / ..。 */
+export function assertRenameName(name: unknown): string {
+  if (typeof name !== 'string') throw new Error('名称必须是字符串')
+  const text = name.trim()
+  if (!text) throw new Error('名称不能为空')
+  if (text.length > 255) throw new Error('名称最多 255 个字符')
+  if (text === '.' || text === '..') throw new Error('名称不合法')
+  if (/[\\/]/.test(text)) throw new Error('名称不能包含路径分隔符')
+  if (/[\u0000-\u001f]/.test(text)) throw new Error('名称不能包含控制字符')
+  return text
+}
+
+/** 远程文件权限值：允许 0-7777 的八进制整数。 */
+export function assertRemoteMode(mode: unknown): number {
+  if (typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0 || mode > 0o7777) {
+    throw new Error('权限值需为 0-7777 之间的八进制整数')
+  }
+  return mode
+}
+
 function normalizePath(path: string): string {
   const stack: string[] = []
   for (const part of path.split('/')) {

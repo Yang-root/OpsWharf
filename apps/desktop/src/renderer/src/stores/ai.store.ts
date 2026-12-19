@@ -57,6 +57,8 @@ export interface AiMessage {
   tools: AiToolNote[]
   /** Copilot 发起时的目标连接，用于校验应用目标 */
   connectionId?: string
+  /** Copilot 本次上下文类型；非 SQL 上下文不解析 SQL 建议、不自动执行 */
+  contextKind?: AiWorkspaceContext['kind']
   suggestion: { sql: string } | null
   /** 只读建议已自动写入并执行 */
   autoRan?: AiAutoRun
@@ -193,7 +195,10 @@ function clearHistory(): void {
   }
 }
 
-function assistantMessage(connectionId?: string): AiMessage {
+function assistantMessage(
+  connectionId?: string,
+  contextKind?: AiWorkspaceContext['kind']
+): AiMessage {
   return {
     id: crypto.randomUUID(),
     role: 'assistant',
@@ -202,6 +207,7 @@ function assistantMessage(connectionId?: string): AiMessage {
     at: new Date().toISOString(),
     tools: [],
     connectionId,
+    ...(contextKind ? { contextKind } : {}),
     suggestion: null
   }
 }
@@ -466,8 +472,12 @@ export const useAiStore = create<AiState>((set, get) => ({
         suggestion: null,
         ...(options?.attachmentNames?.length ? { attachments: options.attachmentNames } : {})
       })
-      if (mode === 'copilot') messages.push(assistantMessage(context?.connectionId))
-      else messages.push(assistantMessage())
+      if (mode === 'copilot') {
+        const isSqlContext = !context || context.kind === 'sql'
+        messages.push(
+          assistantMessage(isSqlContext ? context?.connectionId : undefined, context?.kind)
+        )
+      } else messages.push(assistantMessage())
       return {
         messages: { ...state.messages, [mode]: messages },
         streaming: { ...state.streaming, [mode]: true },
@@ -633,7 +643,12 @@ export const useAiStore = create<AiState>((set, get) => ({
 
         if (event.mode === 'copilot' && !state.cancelled[event.mode]) {
           const last = messages[messages.length - 1]
-          if (last && last.role === 'assistant' && !last.suggestion) {
+          if (
+            last &&
+            last.role === 'assistant' &&
+            !last.suggestion &&
+            (last.contextKind === undefined || last.contextKind === 'sql')
+          ) {
             const suggestion = extractSqlSuggestion(last.text)
             if (suggestion) {
               const userText =

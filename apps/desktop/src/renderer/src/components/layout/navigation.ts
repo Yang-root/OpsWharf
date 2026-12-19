@@ -3,13 +3,13 @@ import { useLayoutStore } from '../../stores/layout.store'
 import { type AppView, useUiStore } from '../../stores/ui.store'
 import {
   Activity, Bell, BookOpen, Cable, CalendarClock, ClipboardCheck, ClipboardList, Cloud,
-  GitFork, HardDrive, LayoutDashboard, LayoutGrid, Library, Network, Rocket,
+  GitFork, HardDrive, LayoutDashboard, Library, Network, Rocket,
   ShieldAlert, Sparkles, Stethoscope, TrendingUp, Workflow, Wrench, Zap, type LucideIcon
 } from 'lucide-react'
 
 export const navigation = [
   ['workbench', '工作台', LayoutDashboard],
-  ['dashboard', '仪表盘', LayoutGrid],
+  ['dashboard', '资源图谱', Network],
   ['trends', '趋势', TrendingUp],
   ['inspection', '巡检中心', ClipboardCheck],
   ['handover', '交接班', ClipboardList],

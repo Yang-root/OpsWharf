@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type {
   DeployDetail,
@@ -473,12 +474,15 @@ async function consumeReleaseTicket(release: ReleaseRecord): Promise<void> {
 
 export async function prepareRelease(
   input: ReleasePreviewInput,
-  options: { origin?: ReleaseOrigin } = {}
+  options: { origin?: ReleaseOrigin; expectedApplication?: ReleaseApplication } = {}
 ): Promise<ReleasePreview> {
   if (!input || typeof input !== 'object') throw new Error('发布参数无效')
   const application = await getApplication(
     typeof input.applicationId === 'string' ? input.applicationId : ''
   )
+  if (options.expectedApplication && !isDeepStrictEqual(application, options.expectedApplication)) {
+    throw Error('批次中的应用配置已变化，请重新预览')
+  }
   await assertReleaseNotFrozen(application.env)
   const imageTag = assertImageTag(input.imageTag)
   assertTagAllowed(imageTag, application.tagPatterns)
@@ -675,9 +679,7 @@ export async function prepareReleaseBatch(
   options: { origin?: ReleaseOrigin } = {}
 ): Promise<ReleaseBatchPreview> {
   const valid = validateReleaseBatchInput(input)
-  const applications = (await readReleaseApplications()).filter((item) =>
-    valid.items.some((entry) => entry.applicationId === item.id)
-  )
+  const applications = await listReleaseApplications()
   const resolved = valid.items.map((entry) => {
     const application = applications.find((item) => item.id === entry.applicationId)
     if (!application) throw new Error(`发布应用不存在：${entry.applicationId}`)
@@ -856,7 +858,7 @@ async function runReleaseBatch(
             imageTag: item.imageTag,
             ...(source.ticketId ? { ticketId: source.ticketId } : {})
           },
-          { origin: pending.origin }
+          { origin: pending.origin, expectedApplication: pending.applications[index] }
         )
         const started = await executePending(
           {
@@ -1109,6 +1111,9 @@ async function executePending(
     )
   )
 
+  if (!isDeepStrictEqual(await getApplication(pending.application.id), pending.application)) {
+    throw Error('应用配置已变化，请重新预览')
+  }
   const { deployId } = await executeDeploy({
     previewId: pending.preview.deployPreview.previewId,
     ...(input.confirmedName ? { confirmedName: input.confirmedName } : {}),

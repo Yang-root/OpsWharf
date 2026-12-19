@@ -195,6 +195,7 @@ export interface ImpactReport {
   }[]
 }
 export interface IncidentsApi {
+  trace(input: import('./alert-trace').TraceRequest): IncidentResult<import('./alert-trace').AlertTrace>
   impact(input:CheckInput): IncidentResult<ImpactReport>
   health(input:ServiceHealthInput): IncidentResult<ImpactReport>
   topology(): IncidentResult<TopologyState>

@@ -289,6 +289,17 @@ describe('Compose 部署预览', () => {
 })
 
 describe('Compose 部署执行', () => {
+  it('初始回执写入失败时禁止远端部署及重放', async () => {
+    const preview = await prepareDeploy(deployInput())
+    vi.mocked(connectSshClient).mockClear()
+    vi.mocked(saveDeployRecord).mockRejectedValueOnce(Error('写入中断'))
+    const input = { previewId: preview.previewId }
+    await expect(executeDeploy(input)).rejects.toThrow('写入中断')
+    await expect(executeDeploy(input)).rejects.toThrow('不存在或已执行')
+    expect(connectSshClient).not.toHaveBeenCalled()
+    expect(state.upCalls).toBe(0)
+  })
+
   it('写入运行记录期间目标被替换，预检失败且不建立部署连接', async () => {
     const preview = await prepareDeploy(deployInput())
     vi.mocked(connectSshClient).mockClear()

@@ -38,4 +38,11 @@ describe('maskSensitive', () => {
     const sql = 'SELECT token, secret FROM users WHERE id = 1'
     expect(maskSensitive(sql)).toBe(sql)
   })
+
+  it('脱敏 JSON 敏感字段与 Redis AUTH 参数', () => {
+    const filter = '{"password": "secret", "status": "ok"}'
+    expect(maskSensitive(filter)).toBe('{"password": "***", "status": "ok"}')
+    expect(maskSensitive('AUTH my-token')).toBe('AUTH ***')
+    expect(maskSensitive('AUTH default my-token')).toBe('AUTH ***')
+  })
 })

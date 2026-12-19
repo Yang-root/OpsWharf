@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { RedisKeyDetail, RedisKeyInfo, RedisOverview } from '@shared/api'
-import type { RedisTab } from '../../stores/workspace.store'
+import { useWorkspaceStore, type RedisTab } from '../../stores/workspace.store'
 
 const MAX_KEYS = 500
 
@@ -73,6 +73,7 @@ export function RedisWorkspace({ tab }: RedisWorkspaceProps) {
 
   const scanSeq = useRef(0)
   const detailSeq = useRef(0)
+  const updateRedisContext = useWorkspaceStore((s) => s.updateRedisContext)
 
   useEffect(() => {
     let alive = true
@@ -157,6 +158,22 @@ export function RedisWorkspace({ tab }: RedisWorkspaceProps) {
     void loadPage('0', 'replace', { db: tab.db, pattern: tab.pattern })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.scanNonce])
+
+  // 只同步 Copilot 需要的只读摘要；不包含键值内容与命令输出行
+  const selectedType = detail?.type ?? null
+  const selectedTtl = detail?.ttl ?? null
+  const contextError = detailError ?? cmdError ?? error
+  useEffect(() => {
+    updateRedisContext(tab.id, {
+      db,
+      pattern,
+      command: cmd,
+      selectedKey: selected,
+      selectedType,
+      selectedTtl,
+      error: contextError
+    })
+  }, [tab.id, db, pattern, cmd, selected, selectedType, selectedTtl, contextError, updateRedisContext])
 
   async function openKey(key: string): Promise<void> {
     const seq = ++detailSeq.current

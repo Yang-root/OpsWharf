@@ -290,15 +290,31 @@ export function SettingsView() {
               style={{ fontSize: `${editorFontSize}px` }}
             >
               <div className={editorWrap ? 'whitespace-pre-wrap break-all' : 'overflow-x-auto whitespace-pre'}>
-                <span style={{ color: 'var(--cm-keyword)' }}>SELECT</span>{' '}
-                <span style={{ color: 'var(--app-ink)' }}>id, name, email</span>{' '}
-                <span style={{ color: 'var(--cm-keyword)' }}>FROM</span>{' '}
-                <span style={{ color: 'var(--cm-type)' }}>users</span>{' '}
-                <span style={{ color: 'var(--cm-keyword)' }}>WHERE</span>{' '}
-                <span style={{ color: 'var(--app-ink)' }}>city = </span>
+                <span style={{ color: 'var(--cm-keyword)', fontWeight: 600 }}>SELECT</span>{' '}
+                <span style={{ color: 'var(--cm-builtin)' }}>COUNT</span>
+                <span style={{ color: 'var(--cm-bracket)' }}>(</span>
+                <span style={{ color: 'var(--cm-operator)' }}>*</span>
+                <span style={{ color: 'var(--cm-bracket)' }}>)</span>{' '}
+                <span style={{ color: 'var(--cm-keyword)', fontWeight: 600 }}>AS</span>{' '}
+                <span style={{ color: 'var(--cm-alias)' }}>total</span>
+                <span style={{ color: 'var(--cm-punctuation)' }}>,</span>{' '}
+                <span style={{ color: 'var(--cm-identifier)' }}>name</span>{' '}
+                <span style={{ color: 'var(--cm-keyword)', fontWeight: 600 }}>FROM</span>{' '}
+                <span style={{ color: 'var(--cm-quoted-identifier)' }}>`users`</span>{' '}
+                <span style={{ color: 'var(--cm-keyword)', fontWeight: 600 }}>WHERE</span>{' '}
+                <span style={{ color: 'var(--cm-identifier)' }}>city</span>{' '}
+                <span style={{ color: 'var(--cm-operator)' }}>=</span>{' '}
                 <span style={{ color: 'var(--cm-string)' }}>&apos;上海&apos;</span>{' '}
-                <span style={{ color: 'var(--cm-keyword)' }}>LIMIT</span>{' '}
-                <span style={{ color: 'var(--cm-number)' }}>20</span>;
+                <span style={{ color: 'var(--cm-keyword)', fontWeight: 600 }}>AND</span>{' '}
+                <span style={{ color: 'var(--cm-identifier)' }}>active</span>{' '}
+                <span style={{ color: 'var(--cm-operator)' }}>=</span>{' '}
+                <span style={{ color: 'var(--cm-bool)' }}>TRUE</span>{' '}
+                <span style={{ color: 'var(--cm-keyword)', fontWeight: 600 }}>LIMIT</span>{' '}
+                <span style={{ color: 'var(--cm-number)' }}>20</span>
+                <span style={{ color: 'var(--cm-punctuation)' }}>;</span>{' '}
+                <span style={{ color: 'var(--cm-comment)', fontStyle: 'italic' }}>
+                  -- 只读查询
+                </span>
               </div>
             </div>
           </div>

@@ -42,7 +42,19 @@ export type Destination =
   | { view: 'alerts'; section: 'topology' }
   | { view: 'insights'; section: 'links' }
 
+export interface AlertPosition {
+  filter: 'all' | 'unread'
+  page: number
+  trace?: {
+    notificationId: string
+    runId?: string
+    section: 'trace' | 'incident' | 'fault'
+    targetId?: string
+  }
+}
+
 interface UiState {
+  alertPosition: AlertPosition
   // 仅记当前窗口的位置，不缓存详情、授权或编辑内容。
   incidentPosition?: { query: IncidentQuery; id?: string }
   destination?: Destination
@@ -62,6 +74,7 @@ interface UiState {
 }
 
 export const useUiStore = create<UiState>((set) => ({
+  alertPosition: { filter: 'all', page: 1 },
   confirmation: null,
   toast: null,
   view: 'workbench',

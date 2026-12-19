@@ -33,10 +33,10 @@ export function Feedback() {
         </div>
       )}
       {toast && (
-        <div role={toast.kind === 'error' ? 'alert' : 'status'} className={`fixed bottom-10 left-1/2 z-[120] flex max-w-[min(600px,90vw)] -translate-x-1/2 animate-[rise-in_140ms_ease-out] items-start gap-2 rounded-2xl border bg-panel px-4 py-3 text-[12px] shadow-[var(--app-shadow-pop)] ${toast.kind === 'error' ? 'border-danger/35 text-danger' : toast.kind === 'info' ? 'border-line text-ink' : 'border-success/30 text-ink'}`}>
-          <Icon size={16} className={`mt-0.5 shrink-0 ${toast.kind === 'success' ? 'text-success' : ''}`} />
+        <div role={toast.kind === 'error' ? 'alert' : 'status'} className={`fixed bottom-10 left-1/2 z-[120] flex max-w-[min(600px,90vw)] -translate-x-1/2 animate-[rise-in_140ms_ease-out] items-center gap-2 rounded-2xl border bg-panel px-[13.5px] py-[7px] text-[12px] shadow-[var(--app-shadow-pop)] ${toast.kind === 'error' ? 'border-danger/35 text-danger' : toast.kind === 'info' ? 'border-line text-ink' : 'border-success/30 text-ink'}`}>
+          <Icon size={16} className={`shrink-0 ${toast.kind === 'success' ? 'text-success' : ''}`} />
           {toast.kind === 'error' ? <ErrorNotice message={toast.message} /> : <span className="min-w-0 break-words leading-5">{toast.message}</span>}
-          <button type="button" aria-label="关闭提示" className="icon-btn -mr-1 -mt-1" onClick={() => useUiStore.setState({ toast: null })}><X size={14} /></button>
+          <button type="button" aria-label="关闭提示" className="icon-btn -mr-1" onClick={() => useUiStore.setState({ toast: null })}><X size={14} /></button>
         </div>
       )}
     </>

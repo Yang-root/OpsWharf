@@ -1,3 +1,4 @@
+import { TaskHistoryButton } from './TaskHistory'
 import { useEffect, useState } from 'react'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import { useUiStore } from '../../stores/ui.store'
@@ -39,6 +40,7 @@ export function ContinueTasks({ onOpen, hideEmpty }: { onOpen?: () => void; hide
   return <section className="mt-1 rounded-2xl bg-panel-soft/60 p-2 text-[12px]" aria-label="继续任务">
     <div className="flex items-center justify-between gap-2 px-1.5">
       <h2 className="text-[11px] font-medium tracking-[0.02em] text-muted">继续任务{items?.length ? ' · ' + items.length : ''}</h2>
+      <TaskHistoryButton compact={!hideEmpty} />
       <button className="icon-btn h-7 w-7" aria-label="刷新待处理任务" onClick={() => refresh(n => n + 1)}>
         <RefreshCw size={13}/>
       </button>

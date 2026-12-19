@@ -340,12 +340,13 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
               setServicesOpen(false)
               setDockerOpen(false)
             }}
-            className={`btn h-7 px-2 text-[12px] ${
+            title="SFTP 文件管理"
+            aria-label="SFTP 文件管理"
+            className={`btn h-7 w-7 p-0 ${
               dirOpen ? 'border border-brand/30 bg-brand-soft text-brand' : 'btn-ghost'
             }`}
           >
             <Folder size={12} />
-            SFTP
           </button>
 
           {connected && (
@@ -383,8 +384,8 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
         </p>
       )}
 
-      <div className="flex min-h-0 flex-1 bg-panel">
-        <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-x-auto bg-panel">
+        <div className="flex min-w-[160px] flex-1 flex-col">
           <div className={`min-h-0 flex-1 ${scriptsOpen || dockerOpen || servicesOpen ? 'hidden' : ''}`}>
             <SshTerminal
               token={token}
@@ -425,6 +426,11 @@ export function SshWorkspace({ tab, active }: SshWorkspaceProps) {
             homePath={homePath}
             connected={connected}
             sftpAvailable={sftpAvailable}
+            onInsertTerminal={(text) => {
+              if (!sessionId) return
+              window.api.ssh.write({ sessionId, data: text }).catch(() => {})
+              terminalRef.current?.focus()
+            }}
           />
         )}
       </div>

@@ -24,6 +24,6 @@ export function parsePreferences(text: string): Preferences {
   if (!['light', 'dark', 'system'].includes(theme) || !['indigo','blue','teal','emerald','violet','rose','orange'].includes(accent) ||
     !['black','follow'].includes(terminalTheme) || typeof editorWrap !== 'boolean' ||
     typeof aiCollapsed !== 'boolean' || !range(editorFontSize, 12, 15) || !range(aiWidth,320,760) ||
-    !range(sidebarWidth,240,360) || ![70,80,90,null].includes(warn)) throw new Error('备份数据缺失或无效，设置未更改')
+    !range(sidebarWidth,200,360) || ![70,80,90,null].includes(warn)) throw new Error('备份数据缺失或无效，设置未更改')
   return { theme, accent, terminalTheme, editorFontSize, editorWrap, aiCollapsed, aiWidth, sidebarWidth, warn }
 }

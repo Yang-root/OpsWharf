@@ -35,37 +35,46 @@ function enqueue(task: () => Promise<void>): Promise<void> {
   return next
 }
 
-async function readAll(): Promise<DeployDetail[]> {
+async function readAll(strict = false): Promise<DeployDetail[]> {
   try {
     const value = await readJsonFile<unknown>(await deploymentsPath(), [])
+    if (strict && !Array.isArray(value)) throw Error('部署记录格式异常')
     if (!Array.isArray(value)) return []
-    return value.filter(
+    const rows = value.filter(
       (item): item is DeployDetail =>
         Boolean(item) &&
         typeof item === 'object' &&
         typeof (item as DeployDetail).id === 'string' &&
         Array.isArray((item as DeployDetail).steps)
     )
-  } catch {
+    if (strict && rows.length !== value.length) throw Error('部署记录格式异常')
+    return rows
+  } catch (error) {
+    if (strict) throw error
     // 历史损坏不应拖垮主进程；保留空历史，后续写入会重建文件
     return []
   }
 }
 
 /** 原子写 + 串行读改写，最多保留 200 条，按开始时间倒序。 */
-export function saveDeployRecord(detail: DeployDetail): Promise<void> {
+export function saveDeployRecord(detail: DeployDetail, reserveVersion = false): Promise<void> {
   return enqueue(async () => {
-    const records = (await readAll()).filter((item) => item.id !== detail.id)
+    const records = (await readAll(reserveVersion)).filter((item) => item.id !== detail.id)
+    if (reserveVersion) {
+      // 和首次写入共用一个队列，禁止两个并发预览占用同一版本。
+      const next = await versionAfter(records, detail.connectionId, detail.project)
+      if (detail.version !== next) throw Error('部署版本已变化，请重新预览')
+    }
     records.push(detail)
     records.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
     await writeJsonFile(await deploymentsPath(), records.slice(0, MAX_DEPLOYMENTS))
   })
 }
 
-export async function listDeployRecords(limit = 50): Promise<DeploySummary[]> {
+export async function listDeployRecords(limit = 50, strict = false): Promise<DeploySummary[]> {
   await writeQueue
   const bounded = Math.min(Math.max(Math.trunc(limit) || 50, 1), MAX_DEPLOYMENTS)
-  const records = await readAll()
+  const records = await readAll(strict)
   return records
     .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))
     .slice(0, bounded)
@@ -151,7 +160,10 @@ async function listVersionNumbers(connectionId: string, project: string): Promis
 /** 版本号取历史记录与版本文件中的最大值加一。 */
 export async function nextDeployVersion(connectionId: string, project: string): Promise<number> {
   await writeQueue
-  const records = await readAll()
+  return versionAfter(await readAll(true), connectionId, project)
+}
+
+async function versionAfter(records: DeployDetail[], connectionId: string, project: string) {
   let max = 0
   for (const record of records) {
     if (record.connectionId === connectionId && record.project === project) {

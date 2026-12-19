@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, Loader2, Play } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 type Block =
@@ -190,9 +190,21 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   })
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+const SQL_LANG = /^(sql|mysql|postgres|postgresql|sqlite|tsql|plsql)$/i
+
+function CodeBlock({
+  lang,
+  code,
+  onRunSql
+}: {
+  lang: string
+  code: string
+  onRunSql?: (sql: string) => void | Promise<void>
+}) {
   const [copied, setCopied] = useState(false)
+  const [running, setRunning] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isSql = SQL_LANG.test(lang.trim())
 
   useEffect(() => {
     return () => {
@@ -211,19 +223,48 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     }
   }
 
+  async function run(): Promise<void> {
+    if (!onRunSql || running) return
+    setRunning(true)
+    try {
+      await onRunSql(code)
+    } finally {
+      setRunning(false)
+    }
+  }
+
   return (
     <div className="my-2 overflow-hidden rounded-xl bg-panel-soft/60">
-      <div className="flex items-center justify-between border-b border-line bg-panel-soft/60 px-2.5 py-1 text-[12px] uppercase tracking-wide text-muted">
+      <div className="flex items-center justify-between gap-2 border-b border-line bg-panel-soft/60 px-2.5 py-1 text-[12px] uppercase tracking-wide text-muted">
         <span>{lang || 'code'}</span>
-        <button
-          type="button"
-          onClick={() => void copy()}
-          title="复制代码"
-          className="flex items-center gap-1 rounded px-1 py-0.5 normal-case text-muted transition-colors hover:text-ink"
-        >
-          {copied ? <Check size={10} /> : <Copy size={10} />}
-          {copied ? '已复制' : '复制'}
-        </button>
+        <div className="flex shrink-0 items-center gap-1 normal-case">
+          <button
+            type="button"
+            onClick={() => void copy()}
+            title="复制代码"
+            className="flex items-center gap-1 rounded px-1 py-0.5 normal-case text-muted transition-colors hover:text-ink"
+          >
+            {copied ? <Check size={10} /> : <Copy size={10} />}
+            {copied ? '已复制' : '复制'}
+          </button>
+          {isSql && onRunSql ? (
+            <button
+              type="button"
+              onClick={() => void run()}
+              disabled={running}
+              title="在 SQL 工作区执行这段语句"
+              aria-label="执行 SQL"
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 normal-case font-medium text-brand transition-colors hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {running ? (
+                <Loader2 size={10} className="animate-spin" />
+              ) : (
+                <Play size={10} fill="currentColor" strokeWidth={0} />
+              )}
+              {running ? '执行中…' : '执行'}
+            </button>
+          ) : null}
+        </div>
       </div>
       <pre className="max-h-72 overflow-auto p-2.5 font-mono text-[12px] leading-5 text-ink">
         <code>{code}</code>
@@ -245,7 +286,13 @@ function Heading({ level, text }: { level: number; text: string }) {
   )
 }
 
-export function MarkdownText({ text }: { text: string }) {
+export function MarkdownText({
+  text,
+  onRunSql
+}: {
+  text: string
+  onRunSql?: (sql: string) => void | Promise<void>
+}) {
   const blocks = parseBlocks(text)
 
   return (
@@ -254,7 +301,7 @@ export function MarkdownText({ text }: { text: string }) {
         const key = `block-${index}`
 
         if (block.type === 'code') {
-          return <CodeBlock key={key} lang={block.lang} code={block.code} />
+          return <CodeBlock key={key} lang={block.lang} code={block.code} onRunSql={onRunSql} />
         }
 
         if (block.type === 'heading') {

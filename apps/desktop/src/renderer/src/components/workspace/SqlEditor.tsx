@@ -1,14 +1,27 @@
 import { sql } from '@codemirror/lang-sql'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { Compartment } from '@codemirror/state'
-import { EditorView, keymap } from '@codemirror/view'
+import { Compartment, Facet, type Extension } from '@codemirror/state'
+import {
+  Decoration,
+  EditorView,
+  keymap,
+  ViewPlugin,
+  type DecorationSet,
+  type ViewUpdate
+} from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { basicSetup } from 'codemirror'
 import { useEffect, useRef } from 'react'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
+import {
+  SQL_DIALECTS,
+  sqlSemanticRanges,
+  type SqlHighlightDialect
+} from '../../lib/sql-highlight'
 
 interface SqlEditorProps {
   active?: boolean
+  dialect: SqlHighlightDialect
   value: string
   onChange: (value: string) => void
   onRun: () => void
@@ -19,7 +32,7 @@ const baseTheme = EditorView.theme({
   '&': {
     height: '100%',
     backgroundColor: 'transparent',
-    color: 'var(--app-ink)'
+    color: 'var(--cm-text)'
   },
   '.cm-scroller': {
     fontFamily: 'var(--app-font-mono)',
@@ -44,15 +57,72 @@ const baseTheme = EditorView.theme({
 })
 
 const highlightStyle = HighlightStyle.define([
-  { tag: tags.keyword, color: 'var(--cm-keyword)' },
-  { tag: [tags.string, tags.special(tags.string)], color: 'var(--cm-string)' },
-  { tag: [tags.number, tags.bool, tags.null], color: 'var(--cm-number)' },
-  { tag: tags.comment, color: 'var(--cm-comment)', fontStyle: 'italic' },
-  { tag: [tags.operator, tags.punctuation, tags.paren, tags.brace], color: 'var(--cm-operator)' },
-  { tag: [tags.name, tags.variableName, tags.propertyName], color: 'var(--app-ink)' },
+  { tag: tags.keyword, color: 'var(--cm-keyword)', fontWeight: '600' },
+  { tag: tags.special(tags.string), color: 'var(--cm-quoted-identifier)' },
+  { tag: tags.string, color: 'var(--cm-string)' },
+  { tag: [tags.number, tags.integer, tags.float], color: 'var(--cm-number)' },
+  { tag: [tags.bool, tags.null], color: 'var(--cm-bool)' },
+  {
+    tag: [tags.comment, tags.lineComment, tags.blockComment],
+    color: 'var(--cm-comment)',
+    fontStyle: 'italic'
+  },
+  { tag: tags.operator, color: 'var(--cm-operator)' },
+  { tag: [tags.punctuation, tags.separator], color: 'var(--cm-punctuation)' },
+  { tag: [tags.paren, tags.brace, tags.squareBracket], color: 'var(--cm-bracket)' },
+  { tag: tags.standard(tags.name), color: 'var(--cm-builtin)' },
+  { tag: tags.special(tags.name), color: 'var(--cm-variable)' },
+  {
+    tag: [tags.name, tags.variableName, tags.propertyName, tags.definition(tags.name)],
+    color: 'var(--cm-identifier)'
+  },
   { tag: [tags.typeName, tags.className], color: 'var(--cm-type)' },
   { tag: tags.invalid, color: 'var(--app-danger)' }
 ])
+
+const sqlDialectFacet = Facet.define<SqlHighlightDialect, SqlHighlightDialect>({
+  combine: (values) => values[values.length - 1] ?? 'mysql'
+})
+
+function sqlLanguageExtensions(dialect: SqlHighlightDialect): Extension {
+  return [sqlDialectFacet.of(dialect), sql({ dialect: SQL_DIALECTS[dialect] })]
+}
+
+const aliasMark = Decoration.mark({
+  attributes: { style: 'color: var(--cm-alias)' }
+})
+const functionMark = Decoration.mark({
+  attributes: { style: 'color: var(--cm-builtin)' }
+})
+
+function buildSqlSemanticDecorations(view: EditorView): DecorationSet {
+  const ranges = sqlSemanticRanges(view.state.doc.toString(), view.state.facet(sqlDialectFacet))
+  if (!ranges.length) return Decoration.none
+  return Decoration.set(
+    ranges.map((range) =>
+      (range.role === 'alias' ? aliasMark : functionMark).range(range.from, range.to)
+    ),
+    true
+  )
+}
+
+const sqlSemanticHighlighter = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet
+    constructor(view: EditorView) {
+      this.decorations = buildSqlSemanticDecorations(view)
+    }
+    update(update: ViewUpdate) {
+      if (
+        update.docChanged ||
+        update.startState.facet(sqlDialectFacet) !== update.state.facet(sqlDialectFacet)
+      ) {
+        this.decorations = buildSqlSemanticDecorations(update.view)
+      }
+    }
+  },
+  { decorations: (plugin) => plugin.decorations }
+)
 
 function fontTheme(size: number): ReturnType<typeof EditorView.theme> {
   return EditorView.theme({
@@ -62,6 +132,7 @@ function fontTheme(size: number): ReturnType<typeof EditorView.theme> {
 
 export function SqlEditor({
   active = true,
+  dialect,
   value,
   onChange,
   onRun,
@@ -77,12 +148,13 @@ export function SqlEditor({
   const onRunRef = useRef(onRun)
   const onSelectionChangeRef = useRef(onSelectionChange)
 
+  const languageCompartment = useRef(new Compartment()).current
   const themeCompartment = useRef(new Compartment()).current
   const fontCompartment = useRef(new Compartment()).current
   const wrapCompartment = useRef(new Compartment()).current
 
-  const initialRef = useRef({ fontSize, wrap, resolved })
-  initialRef.current = { fontSize, wrap, resolved }
+  const initialRef = useRef({ fontSize, wrap, resolved, dialect })
+  initialRef.current = { fontSize, wrap, resolved, dialect }
 
   onChangeRef.current = onChange
   onRunRef.current = onRun
@@ -97,9 +169,10 @@ export function SqlEditor({
       parent: hostRef.current,
       extensions: [
         basicSetup,
-        sql(),
+        languageCompartment.of(sqlLanguageExtensions(initial.dialect)),
         baseTheme,
         syntaxHighlighting(highlightStyle),
+        sqlSemanticHighlighter,
         themeCompartment.of(EditorView.darkTheme.of(initial.resolved === 'dark')),
         fontCompartment.of(fontTheme(initial.fontSize)),
         wrapCompartment.of(initial.wrap ? EditorView.lineWrapping : []),
@@ -142,6 +215,12 @@ export function SqlEditor({
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
     }
   }, [value])
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: languageCompartment.reconfigure(sqlLanguageExtensions(dialect))
+    })
+  }, [dialect, languageCompartment])
 
   useEffect(() => {
     viewRef.current?.dispatch({

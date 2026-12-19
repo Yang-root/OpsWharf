@@ -29,9 +29,9 @@ export async function buildCopilotPrompt(
   }
 
   let schemaBlock: string | null = null
-  if (connection && connectionId) {
+  if (connection && connectionId && input.context?.kind === 'sql') {
     const label = `${connection.database || connection.filePath || '默认库'}（${CONNECTION_TYPE_LABEL[connection.type]}）`
-    const hint = [input.text, input.context?.sql ?? ''].join('\n')
+    const hint = [input.text, input.context.sql ?? ''].join('\n')
     schemaBlock = await buildCopilotSchema(connectionId, label, hint)
   }
 
