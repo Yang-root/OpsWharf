@@ -1,0 +1,122 @@
+import { expect, it } from 'vitest'
+import { analyzeAgentIntent, buildAgentTaskContract, writeRestrictionReason } from './cross-module'
+
+it('定时巡检多资源请求拆分为多份计划并分项汇报', () => {
+  const text = '每天早上九点检查测试环境的订单主机和数据库，失败时给我报告。'
+  const intent = analyzeAgentIntent(text)
+  expect(intent.domain).toBe('inspection_plan')
+  expect(intent.mode).toBe('change')
+  expect(intent.scheduledRequest).toBe(true)
+  expect(intent.mixedResources).toBe(true)
+  expect(intent.deliveryChannels).toEqual([])
+
+  const contract = buildAgentTaskContract({ text, authorizedCount: 2 })
+  expect(contract.writeBlockedReason).toBeNull()
+  expect(contract.promptBlock).toContain('权限模式：变更（仍须逐次审批）')
+  expect(contract.promptBlock).toContain('涉及多类资源，必须按资源类型/模板拆成多份计划')
+  expect(contract.promptBlock).toContain('不得重复创建已成功的计划')
+  expect(contract.promptBlock).toContain('计划创建并启用只代表计划已保存')
+  expect(contract.promptBlock).toContain('不代表巡检已经执行')
+  expect(contract.promptBlock).toContain('ops_task_history')
+  expect(contract.promptBlock).toContain('事实')
+  expect(contract.promptBlock).toContain('需人工核对')
+  expect(contract.promptBlock).toContain('SQL 字段核对')
+  expect(contract.promptBlock).toContain('SHOW COLUMNS FROM 表名')
+  expect(contract.promptBlock).toContain('禁止按常见框架或表名猜测列名')
+})
+
+it('外发交付只按实际执行结果说明', () => {
+  const text = '每天九点巡检生产主机并导出报告文件，再发到群里。'
+  const contract = buildAgentTaskContract({ text, authorizedCount: 1 })
+  expect(contract.deliveryChannels).toEqual(['file', 'message'])
+  expect(contract.promptBlock).toContain('用户要求导出文件、消息/通知')
+  expect(contract.promptBlock).toContain('仅当对应能力被实际调用并返回成功结果后')
+  expect(contract.promptBlock).toContain('不得用聊天文本冒充已发送或已生成文件')
+})
+
+it('只分析先别改锁定写工具并保留证据口径', () => {
+  const text = '测试环境的订单服务为什么变慢？只分析，先别改。'
+  const intent = analyzeAgentIntent(text)
+  expect(intent.domain).toBe('incident')
+  expect(intent.mode).toBe('read_only')
+  expect(intent.readOnlyLocked).toBe(true)
+  expect(intent.mixedResources).toBe(false)
+
+  const contract = buildAgentTaskContract({ text, authorizedCount: 2, incidentReferenced: true })
+  expect(contract.writeBlockedReason).toContain('仅授权只读分析')
+  expect(contract.promptBlock).toContain('包含事件引用')
+  expect(contract.promptBlock).toContain('本地工具层会直接拦截全部写工具')
+  expect(contract.promptBlock).toContain('不会弹出审批也不会执行')
+  expect(contract.promptBlock).not.toContain('本轮允许在已授权范围内发起变更')
+  expect(contract.promptBlock).toContain('错误字符串')
+  expect(contract.promptBlock).toContain('不能单独证明根因')
+  expect(contract.promptBlock).toContain('证据缺口')
+})
+
+it('锁定表达覆盖显式变更请求', () => {
+  const intent = analyzeAgentIntent('把支付服务发布到生产环境，只分析先别改，不要部署')
+  expect(intent.domain).toBe('release')
+  expect(intent.mode).toBe('read_only')
+  expect(intent.readOnlyLocked).toBe(true)
+  expect(writeRestrictionReason(intent)).toContain('仅授权只读分析')
+})
+
+it('分析疑问默认只读，不因出现发布/应用等词误判为变更', () => {
+  const intent = analyzeAgentIntent('订单应用为什么昨天发布后变慢了，帮我看看')
+  expect(intent.mode).toBe('read_only')
+  expect(intent.readOnlyLocked).toBe(false)
+  expect(writeRestrictionReason(intent)).toContain('只读查询或分析')
+  expect(intent.domain).toBe('release')
+})
+
+it('草稿模式禁止提交变更', () => {
+  const text = '生成一份测试环境巡检方案草稿'
+  const intent = analyzeAgentIntent(text)
+  expect(intent.mode).toBe('draft')
+  expect(writeRestrictionReason(intent)).toContain('草稿或建议')
+  const contract = buildAgentTaskContract({ text })
+  expect(contract.promptBlock).toContain('权限模式：草稿/建议')
+  expect(contract.promptBlock).toContain('不会弹出审批也不会执行')
+})
+
+it('发布变更要求统一预览、中断查原记录、成功后核验且不默认回滚', () => {
+  const text = '把支付服务发布到测试环境，发布后检查健康状态，失败先告诉我。'
+  const intent = analyzeAgentIntent(text)
+  expect(intent.domain).toBe('release')
+  expect(intent.mode).toBe('change')
+  expect(intent.readOnlyLocked).toBe(false)
+
+  const contract = buildAgentTaskContract({ text, authorizedCount: 3 })
+  expect(contract.writeBlockedReason).toBeNull()
+  expect(contract.promptBlock).toContain('统一预览')
+  expect(contract.promptBlock).toContain('未确认前不得提交变更')
+  expect(contract.promptBlock).toContain('禁止自动重试或再次部署')
+  expect(contract.promptBlock).toContain('应用、连接、项目和版本全部匹配时，才进入健康检查')
+  expect(contract.promptBlock).toContain('不得默认回滚')
+  expect(contract.promptBlock).toContain('分别报告发布动作、健康检查、业务验证与回滚状态')
+  expect(contract.promptBlock).toContain('未执行的验证明确标注“未执行”')
+})
+
+it('历史续查只读核对原记录且不恢复写权限', () => {
+  const text = '继续刚才的发布，检查卡住的版本和结果'
+  const intent = analyzeAgentIntent(text)
+  expect(intent.domain).toBe('release')
+  expect(intent.mode).toBe('read_only')
+  expect(intent.continuation).toBe(true)
+  expect(intent.historicalReference).toBe(true)
+  const contract = buildAgentTaskContract({ text, authorizedCount: 2 })
+  expect(contract.writeBlockedReason).toContain('只读查询或分析')
+  expect(contract.promptBlock).toContain('按原任务/运行/发布/事件编号')
+  expect(contract.promptBlock).toContain('不重跑已结束或结果不明的任务')
+  expect(contract.promptBlock).toContain('历史编号或旧批准不授予写权限')
+  expect(contract.promptBlock).toContain('不能把历史成功当作本次执行成功')
+})
+
+it('空范围与未授权提示写入任务约定', () => {
+  const contract = buildAgentTaskContract({ text: '帮我看看现在是什么情况' })
+  expect(contract.authorizedCount).toBe(0)
+  expect(contract.promptBlock).toContain('授权连接数：0')
+  expect(contract.promptBlock).toContain('未授权时仅作本地解释并提示用户选择任务范围')
+  expect(contract.promptBlock).toContain('默认仅在当前对话与工作台展示结果')
+  expect(contract.promptBlock).toContain('不声称已发送外部消息')
+})

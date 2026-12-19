@@ -4,6 +4,11 @@ const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0
 const CREDENTIAL_URL = /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^@\s/]+)@/gi
 const SECRET_FIELD =
   /\b(password|passwd|pwd|secret|token|api[_-]?key)\b(\s*[:=]\s*)(["']?)([^\s"',;]+)/gi
+/** JSON/Mongo filter 中的带引号敏感字段，如 `"password": "xxx"`。 */
+const QUOTED_SECRET_FIELD =
+  /(["'])(password|passwd|pwd|secret|token|api[_-]?key)\1(\s*:\s*)(["']?)([^\s"',;}]+)/gi
+/** Redis AUTH 等命令参数脱敏。 */
+const AUTH_COMMAND = /\b(AUTH)\s+\S+(?:\s+\S+)?/gi
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi
 const PHONE = /(?<!\d)(1[3-9]\d{9})(?!\d)/g
 const ID_CARD = /(?<![\dXx])(\d{17}[\dXx])(?![\dXx])/g
@@ -26,9 +31,15 @@ export function maskSensitive(text: string): string {
   return text
     .replace(PRIVATE_KEY, '[已脱敏私钥]')
     .replace(CREDENTIAL_URL, '$1$2:***@')
+    .replace(
+      QUOTED_SECRET_FIELD,
+      (_match, quote: string, key: string, separator: string, valueQuote: string) =>
+        `${quote}${key}${quote}${separator}${valueQuote}***`
+    )
     .replace(SECRET_FIELD, (_match, key: string, separator: string, quote: string) =>
       `${key}${separator}${quote}***`
     )
+    .replace(AUTH_COMMAND, '$1 ***')
     .replace(BEARER, 'Bearer ***')
     .replace(PHONE, (value) => maskPhone(value))
     .replace(ID_CARD, (value) => maskIdCard(value))

@@ -123,4 +123,12 @@ describe('部署历史仓储', () => {
     // 再次启动恢复不应重复修改
     await expect(recoverInterruptedDeployments()).resolves.toBe(0)
   })
+  it('并发预览同一版本时只允许一次初始写入，过期版本不覆盖历史', async () => {
+    const first = { ...detail('reserve-a', 'running', '2030-01-01'), project: 'reserve' }
+    const results = await Promise.allSettled([saveDeployRecord(first, true),
+      saveDeployRecord({ ...first, id: 'reserve-b' }, true)])
+    expect(results.map(r => r.status)).toEqual(['fulfilled', 'rejected'])
+    expect(await getDeployRecord('reserve-b')).toBeNull()
+    expect(await nextDeployVersion(first.connectionId, first.project)).toBe(2)
+  })
 })

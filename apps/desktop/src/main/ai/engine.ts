@@ -62,6 +62,7 @@ import {
 import { DEEPSEEK_PROVIDER_ID, findProvider, providerSecretId, resolveActiveModel } from './model-settings'
 import { buildLaunchConfig, ensureOpsProfile, resolveDshVersion } from './profile'
 import { composeRolePrompt } from './roles'
+import { buildAgentTaskContract, type AgentTaskContract } from './cross-module'
 import { validateTaskScope, type ScopeRequest } from './task-scope'
 import { planModelAlignment } from './session-model'
 import { readPersistedSessions, writePersistedSessions } from './session-store'
@@ -122,7 +123,7 @@ class AiEngine {
   private agentSessionId: string | null = null
   private copilotSessionId: string | null = null
   private scope: ReadonlySet<string> = new Set()
-  private task?: ScopeRequest
+  private task?: ScopeRequest & { taskContract?: AgentTaskContract }
   private inflight = new Set<string>()
   /** 后台分析会话：无 MCP 工具、无审批，只收集文本。 */
   private analyses = new Map<string, { chunks: string[] }>()
@@ -203,16 +204,28 @@ class AiEngine {
       throw new Error('上一条消息仍在处理，请稍候或先停止')
     }
 
-    // 每次 prompt 覆盖作用域，prompt 期间保持不变
+    // 每次 prompt 覆盖作用域与任务约定，prompt 期间保持不变
     const {scope,targets,notice} = await validateTaskScope(input)
-    const prompt = await this.buildAgentPrompt(composeRolePrompt(input.role, text) + '\n\n' + notice, scope)
+    const taskContract = buildAgentTaskContract({
+      text,
+      authorizedCount: scope.size,
+      incidentReferenced: input.taskScope?.incident !== undefined
+    })
+    const prompt = await this.buildAgentPrompt(
+      composeRolePrompt(input.role, text) + '\n\n' + notice + '\n\n' + taskContract.promptBlock,
+      scope
+    )
     // 等待记忆读取期间可能有新请求，重新检查避免覆盖作用域
     if (this.inflight.has(sessionId)) {
       throw new Error('上一条消息仍在处理，请稍候或先停止')
     }
     if (this.agentSessionId !== sessionId) throw new Error('会话已切换，请重新发送')
     this.scope = scope
-    this.task = {scopeConnectionIds:[...scope],taskScope:{targets,incident:input.taskScope?.incident}}
+    this.task = {
+      scopeConnectionIds:[...scope],
+      taskScope:{targets,incident:input.taskScope?.incident},
+      taskContract
+    }
     try {
       this.dispatchAttachments('agent', sessionId, prompt, resolved.textBlocks.map((item) => item.text), resolved.images)
     } catch (error) {
@@ -436,6 +449,7 @@ class AiEngine {
             action
           }),
         getPolicy: () => this.policy,
+        taskWriteBlock: () => this.task?.taskContract?.writeBlockedReason ?? null,
         remember: (input) => {
           void upsertConnectionMemory(input)
         }

@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { mkdir as mkdirLocal, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import { BrowserWindow, dialog, type OpenDialogOptions, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, shell, type OpenDialogOptions, type WebContents } from 'electron'
 import { appendAiAudit } from '../ai/audit'
-import type { Client, ClientChannel, SFTPWrapper } from 'ssh2'
+import type { Client, ClientChannel, SFTPWrapper, Stats } from 'ssh2'
 import type {
   BatchMetricsInput,
   BatchMetricsItem,
@@ -25,8 +25,18 @@ import type {
   SshMetricsSample,
   SshMkdirInput,
   SshMkdirResult,
+  SshOpenRemoteFileInput,
+  SshOpenRemoteFileResult,
   SshPickLocalFilesInput,
   SshPickLocalFilesResult,
+  SshRemoteChmodInput,
+  SshRemoteChmodResult,
+  SshRemoteDeleteInput,
+  SshRemoteDeleteResult,
+  SshRemotePathInput,
+  SshRemoteRenameInput,
+  SshRemoteRenameResult,
+  SshRemoteStatResult,
   SshResizeInput,
   SshSessionInput,
   SshSftpDownloadInput,
@@ -49,6 +59,7 @@ import {
   readSshLogTail,
   readSshMetrics,
   resolveSftpPath,
+  toFriendlySshSftpMessage,
   uploadSshFile,
   writeSshFile,
   type SshTarget
@@ -58,13 +69,23 @@ import { getSecret } from '../models/secret.store'
 import {
   assertLocalPath,
   assertMkdirName,
+  assertRemoteMode,
   assertRemotePath,
+  assertRenameName,
+  assertSafeEntryName,
   assertSessionToken,
   assertTerminalInput,
   assertTerminalSize,
   assertTransferId,
-  assertWithinHome
+  assertWithinHome,
+  normalizeRemotePath
 } from './ssh-guard'
+import {
+  chmodRemotePath,
+  deleteRemotePaths,
+  renameRemotePath,
+  statRemotePath
+} from './sftp-ops'
 import {
   listLocalDirectory,
   resolveLocalDirectory
@@ -295,16 +316,10 @@ function requireSftp(session: SshSession): SFTPWrapper {
   return session.sftp
 }
 
-function requireHome(session: SshSession): string {
-  if (!session.homePath) throw new Error('无法确定 home 目录，已拒绝该操作')
-  return session.homePath
-}
-
-async function resolveWithinHome(session: SshSession, path: string): Promise<string> {
+/** 解析远程路径并 realpath：不再限制在 home 内，访问权限由登录账号的操作系统权限决定。 */
+async function resolveRemotePath(session: SshSession, path: string): Promise<string> {
   const sftp = requireSftp(session)
-  const home = requireHome(session)
-  const resolved = await resolveSftpPath(sftp, assertRemotePath(path))
-  return assertWithinHome(home, resolved)
+  return resolveSftpPath(sftp, assertRemotePath(path))
 }
 
 function joinRemote(dir: string, name: string): string {
@@ -402,7 +417,7 @@ export async function listDir(input: SshListDirInput, ownerId: number): Promise<
 export async function upload(input: SshUploadInput, ownerId: number): Promise<SshUploadResult> {
   const session = requireSession(input, ownerId)
   const sftp = requireSftp(session)
-  const remoteDir = await resolveWithinHome(session, input.remoteDir)
+  const remoteDir = await resolveRemotePath(session, input.remoteDir)
 
   const options = { title: '选择要上传的文件', properties: ['openFile' as const] }
   const focused = BrowserWindow.getFocusedWindow()
@@ -414,7 +429,6 @@ export async function upload(input: SshUploadInput, ownerId: number): Promise<Ss
   const localPath = picked.filePaths[0]
   const name = basename(localPath)
   const remotePath = joinRemote(remoteDir, name)
-  assertWithinHome(requireHome(session), remotePath)
 
   const info = await stat(localPath)
   await uploadSshFile(sftp, localPath, remotePath)
@@ -424,7 +438,7 @@ export async function upload(input: SshUploadInput, ownerId: number): Promise<Ss
 export async function download(input: SshDownloadInput, ownerId: number): Promise<SshDownloadResult> {
   const session = requireSession(input, ownerId)
   const sftp = requireSftp(session)
-  const remotePath = await resolveWithinHome(session, input.remotePath)
+  const remotePath = await resolveRemotePath(session, input.remotePath)
 
   const options = {
     defaultPath: input.name || basename(remotePath),
@@ -443,10 +457,9 @@ export async function download(input: SshDownloadInput, ownerId: number): Promis
 export async function mkdir(input: SshMkdirInput, ownerId: number): Promise<SshMkdirResult> {
   const session = requireSession(input, ownerId)
   const sftp = requireSftp(session)
-  const remoteDir = await resolveWithinHome(session, input.remoteDir)
+  const remoteDir = await resolveRemotePath(session, input.remoteDir)
   const name = assertMkdirName(input.name)
   const target = joinRemote(remoteDir, name)
-  assertWithinHome(requireHome(session), target)
 
   await mkdirSsh(sftp, target)
   return { path: target }
@@ -607,7 +620,7 @@ export async function sftpUpload(
   let emitter: TransferEmitter | null = null
   try {
     if (typeof input.remoteDir !== 'string') throw new Error('远程目录参数不合法')
-    const remoteDir = await resolveWithinHome(session, input.remoteDir)
+    const remoteDir = await resolveRemotePath(session, input.remoteDir)
     const localPaths = collectRootPaths(input.localPaths, (path) => assertLocalPath(path))
 
     emitter = createTransferEmitter(sender, transferId, 'upload')
@@ -661,7 +674,7 @@ export async function sftpDownload(
     const remotePaths = collectRootPaths(input.remotePaths, (path) => assertRemotePath(path))
     const resolvedPaths: string[] = []
     for (const path of remotePaths) {
-      resolvedPaths.push(await resolveWithinHome(session, path))
+      resolvedPaths.push(await resolveRemotePath(session, path))
     }
 
     emitter = createTransferEmitter(sender, transferId, 'download')
@@ -695,6 +708,110 @@ export async function sftpDownload(
     emitter?.stop()
     session.transferBusy = false
   }
+}
+
+function requireInputSession(
+  input: { sessionId?: unknown } | null | undefined,
+  ownerId: number
+): SshSession {
+  if (!input || typeof input !== 'object' || typeof input.sessionId !== 'string' || !input.sessionId) {
+    throw new Error('SSH 会话标识不合法')
+  }
+  return requireSession({ sessionId: input.sessionId }, ownerId)
+}
+
+/** 管理类操作统一词法归一化，并禁止直接操作根目录。 */
+function manageRemotePath(path: unknown): string {
+  if (typeof path !== 'string') throw new Error('远程路径必须是字符串')
+  const normalized = normalizeRemotePath(path)
+  if (normalized === '/') throw new Error('不允许操作根目录')
+  return normalized
+}
+
+export async function statRemote(
+  input: SshRemotePathInput,
+  ownerId: number
+): Promise<SshRemoteStatResult> {
+  const session = requireInputSession(input, ownerId)
+  const sftp = requireSftp(session)
+  return statRemotePath(sftp, manageRemotePath(input.remotePath))
+}
+
+export async function renameRemote(
+  input: SshRemoteRenameInput,
+  ownerId: number
+): Promise<SshRemoteRenameResult> {
+  const session = requireInputSession(input, ownerId)
+  const sftp = requireSftp(session)
+  const path = manageRemotePath(input.remotePath)
+  const newName = assertRenameName(input.newName)
+  const target = await renameRemotePath(sftp, path, newName)
+  return { path: target }
+}
+
+export async function deleteRemote(
+  input: SshRemoteDeleteInput,
+  ownerId: number
+): Promise<SshRemoteDeleteResult> {
+  const session = requireInputSession(input, ownerId)
+  const sftp = requireSftp(session)
+  const paths = collectRootPaths(input.remotePaths, (path) => manageRemotePath(path))
+  if (session.transferBusy) throw new Error('当前会话已有传输任务，请稍候')
+  session.transferBusy = true
+  try {
+    return await deleteRemotePaths(sftp, paths)
+  } finally {
+    session.transferBusy = false
+  }
+}
+
+export async function chmodRemote(
+  input: SshRemoteChmodInput,
+  ownerId: number
+): Promise<SshRemoteChmodResult> {
+  const session = requireInputSession(input, ownerId)
+  const sftp = requireSftp(session)
+  const path = manageRemotePath(input.remotePath)
+  const mode = assertRemoteMode(input.mode)
+  await chmodRemotePath(sftp, path, mode)
+  return { path, mode }
+}
+
+/** 下载远程普通文件到独立临时目录后交给系统默认程序打开。 */
+export async function openRemoteFile(
+  input: SshOpenRemoteFileInput,
+  ownerId: number
+): Promise<SshOpenRemoteFileResult> {
+  const session = requireInputSession(input, ownerId)
+  const sftp = requireSftp(session)
+  if (typeof input.remotePath !== 'string') throw new Error('远程路径必须是字符串')
+  const target = await resolveRemotePath(session, input.remotePath)
+  const info = await new Promise<Stats>((resolve, reject) => {
+    sftp.stat(target, (error, stats) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve(stats)
+    })
+  })
+  if (!info.isFile()) throw new Error('仅支持打开远程普通文件，目录请直接进入')
+
+  let name: string
+  try {
+    name = assertSafeEntryName(basename(target))
+  } catch {
+    throw new Error('远端文件名不兼容本地系统，无法打开')
+  }
+  const dir = join(app.getPath('temp'), 'opswharf-open', randomUUID())
+  await mkdirLocal(dir, { recursive: true })
+  const localPath = join(dir, name)
+  await new Promise<void>((resolve, reject) => {
+    sftp.fastGet(target, localPath, (error) => {
+      if (error) reject(new Error(toFriendlySshSftpMessage(error)))
+      else resolve()
+    })
+  })
+  const openError = await shell.openPath(localPath)
+  if (openError) throw new Error(`无法打开文件：${openError}`)
+  return { path: localPath }
 }
 
 export async function metrics(input: SshSessionInput, ownerId: number): Promise<SshMetrics> {

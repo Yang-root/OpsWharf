@@ -60,6 +60,9 @@ const SORT_OPTIONS: { id: ChartSort; label: string }[] = [
 
 const TOP_OPTIONS = [0, 3, 5, 10, 20, 50]
 
+/** 坐标轴标签字号 */
+const AXIS_FONT = 11
+
 const FALLBACK_SERIES = [
   '#4f46e5',
   '#10b981',
@@ -104,6 +107,42 @@ function readTheme(): ChartTheme {
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+/** 估算文本像素宽度：全角按字号计，半角约 0.62 倍（略保守，避免标签相碰）。 */
+function textWidth(text: string, fontSize: number): number {
+  let width = 0
+  for (const ch of text) {
+    width += /[\u2e80-\u9fff\uff00-\uffef]/.test(ch) ? fontSize : fontSize * 0.62
+  }
+  return width
+}
+
+/** 超宽标签保留首尾、省略中间，长订单号这类前后都有辨识度的文本不会只剩前缀。 */
+function middleEllipsis(label: string, maxWidth: number, fontSize: number): string {
+  if (textWidth(label, fontSize) <= maxWidth) return label
+  const chars = Array.from(label)
+  const build = (h: number, t: number): string =>
+    `${chars.slice(0, h).join('')}…${t > 0 ? chars.slice(chars.length - t).join('') : ''}`
+  let head = Math.ceil(chars.length / 2)
+  let tail = chars.length - head
+  // 首尾交替削减，保证两头信息都尽量保留
+  while (head + tail > 1 && textWidth(build(head, tail), fontSize) > maxWidth) {
+    if (head >= tail && head > 1) head -= 1
+    else if (tail > 0) tail -= 1
+    else if (head > 1) head -= 1
+    else break
+  }
+  return build(head, tail)
+}
+
+/** 把轴刻度规整到 1 / 2 / 2.5 / 5 / 10 × 10^n 的舒适步长。 */
+function niceStep(span: number, intervals: number): number {
+  const raw = span / Math.max(1, intervals)
+  const magnitude = Math.pow(10, Math.floor(Math.log10(raw || 1)))
+  const norm = raw / magnitude
+  const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10
+  return step * magnitude
 }
 
 function downloadBlob(blob: Blob, name: string): void {
@@ -217,10 +256,15 @@ export function ResultChart({
     .filter(Boolean)
     .join(' · ')
 
-  const perLabel = multiSeries ? Math.max(56, series.length * 16 + 24) : 56
+  const longestLabel = labels.reduce(
+    (longest, label) => Math.max(longest, textWidth(label, AXIS_FONT)),
+    0
+  )
+  const idealBand = Math.max(56, Math.min(72, longestLabel + 16))
+  const perLabel = multiSeries ? Math.max(idealBand, series.length * 16 + 24) : idealBand
   const width = isPie ? 560 : Math.max(560, Math.min(labels.length, 60) * perLabel + 96)
   const height = isPie ? 300 : 320
-  const margin = { top: multiSeries ? 72 : 56, right: 24, bottom: 68, left: 64 }
+  const margin = { top: multiSeries ? 72 : 56, right: 32, bottom: 46, left: 64 }
   const innerWidth = width - margin.left - margin.right
   const innerHeight = height - margin.top - margin.bottom
 
@@ -233,18 +277,29 @@ export function ResultChart({
   )
   const rawMin = Math.min(0, ...values)
   const rawMax = Math.max(0, ...values)
-  const span = rawMax - rawMin || 1
-  const min = rawMin
-  const max = rawMax + (rawMax === rawMin ? 1 : span * 0.08)
+  const allZero = rawMax === rawMin
+  const dataSpan = rawMax - rawMin || Math.abs(rawMax) || 1
+  const yStep = niceStep(allZero ? 4 : dataSpan, 4)
+  const min = Math.floor(rawMin / yStep) * yStep
+  const max = Math.ceil((allZero ? yStep : rawMax + dataSpan * 0.04) / yStep) * yStep
   const yScale = (value: number): number =>
     margin.top + innerHeight - ((value - min) / (max - min)) * innerHeight
-  const ticks = Array.from({ length: 5 }, (_, index) => min + ((max - min) * index) / 4)
-  const rotateLabels = labels.length > 8 || labels.some((label) => label.length > 6)
+  const tickCount = Math.max(1, Math.round((max - min) / yStep))
+  const ticks = Array.from({ length: tickCount + 1 }, (_, index) => min + yStep * index)
   const band = labels.length > 0 ? innerWidth / labels.length : innerWidth
   const lineX = (index: number): number =>
     labels.length > 1
       ? margin.left + (innerWidth * index) / (labels.length - 1)
       : margin.left + innerWidth / 2
+  // X 轴标签统一水平放置：按点位间距自适应截断（保留首尾），过密时等距抽稀
+  const labelSpacing =
+    resolved.type === 'bar'
+      ? band
+      : labels.length > 1
+        ? innerWidth / (labels.length - 1)
+        : innerWidth
+  const labelStep = Math.max(1, Math.ceil(44 / Math.max(labelSpacing, 1)))
+  const labelFit = Math.max(24, Math.min(96, labelSpacing * labelStep - 10))
 
   const pieTotal = points.reduce((sum, point) => sum + Math.max(0, point.value), 0)
   const pieCenter = { x: 190, y: 168, radius: 104 }
@@ -679,7 +734,7 @@ export function ResultChart({
                       fill={theme.ink}
                       fontFamily="PingFang SC, Microsoft YaHei, sans-serif"
                     >
-                      {truncate(slice.point.label, 14)}
+                      {middleEllipsis(slice.point.label, 84, 12)}
                     </text>
                     <text
                       x={530}
@@ -711,9 +766,9 @@ export function ResultChart({
                       />
                       <text
                         x={margin.left - 8}
-                        y={y + 3}
+                        y={y + 3.5}
                         textAnchor="end"
-                        fontSize={12}
+                        fontSize={AXIS_FONT}
                         fill={theme.muted}
                       >
                         {formatCompact(tick)}
@@ -724,7 +779,7 @@ export function ResultChart({
 
                 {resolved.type === 'bar' &&
                   series.map((item, seriesIndex) => {
-                    const groupWidth = Math.min(56, band * 0.72)
+                    const groupWidth = Math.min(36, band * 0.62)
                     const gap = series.length > 1 ? 1.5 : 0
                     const barWidth = Math.max(
                       2,
@@ -738,6 +793,7 @@ export function ResultChart({
                       const baseY = yScale(0)
                       const top = Math.min(valueY, baseY)
                       const barHeight = Math.max(1, Math.abs(baseY - valueY))
+                      // 单系列柱状图沿用多色分类配色，多系列按系列分色
                       const color = multiSeries
                         ? item.color
                         : theme.series[index % theme.series.length]
@@ -748,7 +804,7 @@ export function ResultChart({
                             y={top}
                             width={barWidth}
                             height={barHeight}
-                            rx={2}
+                            rx={3}
                             fill={color}
                           >
                             <title>
@@ -759,9 +815,9 @@ export function ResultChart({
                           {!multiSeries && labels.length <= 16 && (
                             <text
                               x={center}
-                              y={top - 5}
+                              y={top - 6}
                               textAnchor="middle"
-                              fontSize={12}
+                              fontSize={AXIS_FONT}
                               fill={theme.muted}
                             >
                               {formatCompact(point.value)}
@@ -839,6 +895,14 @@ export function ResultChart({
                   )}
 
                 {labels.map((label, index) => {
+                  const isEdge = labels.length > 1 && index === labels.length - 1
+                  if (
+                    labelStep > 1 &&
+                    index % labelStep !== 0 &&
+                    !(isEdge && (labels.length - 1) % labelStep >= Math.ceil(labelStep / 2))
+                  ) {
+                    return null
+                  }
                   const x =
                     resolved.type === 'bar'
                       ? margin.left + band * (index + 0.5)
@@ -847,14 +911,14 @@ export function ResultChart({
                     <text
                       key={`label-${index}`}
                       x={x}
-                      y={height - 22}
-                      textAnchor={rotateLabels ? 'end' : 'middle'}
-                      fontSize={12}
+                      y={height - 14}
+                      textAnchor="middle"
+                      fontSize={AXIS_FONT}
                       fill={theme.muted}
                       fontFamily="PingFang SC, Microsoft YaHei, sans-serif"
-                      transform={rotateLabels ? `rotate(-35 ${x} ${height - 22})` : undefined}
                     >
-                      {truncate(label, 12)}
+                      <title>{label}</title>
+                      {middleEllipsis(label, labelFit, AXIS_FONT)}
                     </text>
                   )
                 })}

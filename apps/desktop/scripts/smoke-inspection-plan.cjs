@@ -16,7 +16,7 @@ writeFileSync(join(profile,'scheduled-tasks.json'), JSON.stringify({ version:1,t
 }]}))
 const collectedAt = '2026-12-18T02:00:00.000Z'
 writeFileSync(join(profile,'scheduled-task-runs.json'), JSON.stringify({ version:1,runs:[{
-  id:'run-085',taskId:'test-082',status:'success',startedAt:collectedAt,finishedAt:collectedAt,
+  id:'run-085',taskId:'test-082',taskName:'本地测试',status:'success',startedAt:collectedAt,finishedAt:collectedAt,
   items:[
     { connectionId:'mock',name:'主机',ok:true,hostSample:{
       source:'ssh-metrics',collectedAt,targetRevision:'v1',missing:'缺少有效指标：磁盘使用率'
@@ -37,6 +37,51 @@ app.once('browser-window-created',(_,win) => {
     const wait = () => new Promise(resolve => setTimeout(resolve,600))
     try {
       await wait()
+      const click = selector => js('document.querySelector(' + JSON.stringify(selector) + ').click()')
+      const dialogText = () => js('document.querySelector("dialog[open]").innerText')
+      const runsPath = join(profile,'scheduled-task-runs.json')
+      const original = require('node:fs').readFileSync(runsPath)
+      writeFileSync(join(profile,'deployments.json'), '{}')
+      await click('button[aria-label="任务记录"]')
+      await wait()
+      assert.match(await dialogText(), /读取失败 · Docker 部署/)
+      const search = value => js(`(() => {
+        const input = document.querySelector('dialog input')
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(value)})
+        input.dispatchEvent(new Event('input', { bubbles:true }))
+      })()`)
+      await search('missing')
+      await wait()
+      assert.match(await dialogText(), /未找到匹配记录/)
+      await search('run-085')
+      await wait()
+      await click('dialog [data-task-ref="scheduled:run-085"]')
+      await wait()
+      assert.match(await dialogText(), /run-085[\s\S]*test-082[\s\S]*仅显示运行摘要/)
+      writeFileSync(runsPath, JSON.stringify({version:1,runs:[]}))
+      const refreshTask = () => click('dialog [aria-label="刷新任务记录"]')
+      await refreshTask()
+      await wait()
+      assert.match(await dialogText(), /记录不存在或已清理/)
+      writeFileSync(runsPath,original)
+      const { ipcMain } = require('electron')
+      ipcMain.removeHandler('tasks:detail')
+      let delayed, count = 0
+      ipcMain.handle('tasks:detail', () => {
+        if (++count === 1) return new Promise(resolve => { delayed = resolve })
+        return { row:{ id:'run-085',source:'scheduled',title:'最新回执',targets:[] },lines:[] }
+      })
+      await refreshTask()
+      await wait()
+      await refreshTask()
+      await wait()
+      assert.equal(count,2)
+      delayed(null)
+      await wait()
+      assert.match(await dialogText(), /最新回执/)
+      await click('dialog [aria-label="关闭任务记录"]')
+      await wait()
+      console.log('PASS 095: partial failure, filter, exact ID, eviction and stale response')
       await require('./navigation.cjs').openView(js, '定时任务')
       await wait()
       assert.match(await js('document.body.innerText'),/任务编号 test-082/)

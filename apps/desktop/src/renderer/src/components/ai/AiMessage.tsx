@@ -10,8 +10,11 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { diffLines, stripSqlSuggestion } from '../../lib/sql-suggestion'
 import { cx } from '../../lib/cx'
+import { stabilizeStreamingMarkdown, useSmoothText } from '../../lib/use-smooth-text'
 import type { AiMessage } from '../../stores/ai.store'
 import type { SqlTab } from '../../stores/workspace.store'
+import { AgentThinkingSteps, type AgentThinkingStep } from './AgentThinkingSteps'
+import { AgentToolCalls } from './AgentToolCalls'
 import { MarkdownText } from './MarkdownText'
 
 const TOOL_STATUS_LABEL: Record<string, string> = {
@@ -44,6 +47,7 @@ interface AiMessageItemProps {
   streaming: boolean
   onApply: (tabId: string, sql: string, messageId: string) => void
   onDismiss: (messageId: string) => void
+  onRunSql?: (sql: string) => void | Promise<void>
 }
 
 export function AiMessageItem({
@@ -51,9 +55,11 @@ export function AiMessageItem({
   targetTab,
   streaming,
   onApply,
-  onDismiss
+  onDismiss,
+  onRunSql
 }: AiMessageItemProps) {
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const [thoughtOpenSet, setThoughtOpenSet] = useState<boolean | null>(null)
   const [answerCollapsed, setAnswerCollapsed] = useState(false)
   const [elapsed, setElapsed] = useState<number | null>(null)
   const startRef = useRef<number | null>(streaming ? Date.now() : null)
@@ -69,6 +75,8 @@ export function AiMessageItem({
       startRef.current = null
     }
   }, [streaming])
+
+  const smooth = useSmoothText(message.text, streaming)
 
   if (message.role === 'user') {
     return (
@@ -112,9 +120,20 @@ export function AiMessageItem({
           message.workspaces?.some((other) => other.kind === 'chart')
         )
     ) ?? []
+  // 逐字展开时用平滑文本，并暂缓露出未闭合的 Markdown 行内标记
+  const streamedText = smooth.typing ? stabilizeStreamingMarkdown(smooth.text) : message.text
   const displayText =
-    message.autoRan || hasSqlWorkspace ? stripSqlSuggestion(message.text) : message.text
+    message.autoRan || hasSqlWorkspace ? stripSqlSuggestion(streamedText) : streamedText
   const isLong = displayText.length > 700 || displayText.split('\n').length > 16
+  const lastTool = message.tools[message.tools.length - 1]
+  // 阶段只看真实状态：有正文 → 写下答案；最近一次工具还在跑 → 调用工具；否则 → 思考
+  const thinkingStep: AgentThinkingStep = message.text
+    ? 'write'
+    : lastTool && /run|pending|start/i.test(lastTool.status)
+      ? 'tool'
+      : 'think'
+  const live = streaming || smooth.typing
+  const thoughtOpen = thoughtOpenSet ?? (streaming && !message.text)
 
   const summaryParts: string[] = []
   if (message.tools.length > 0) summaryParts.push(`${message.tools.length} 个工具`)
@@ -128,7 +147,38 @@ export function AiMessageItem({
       </span>
 
       <div className="min-w-0 flex-1 pt-1">
-        {hasDetails && (
+        {message.tools.length > 0 && (
+          <AgentToolCalls tools={message.tools} streaming={streaming} stopped={stopped} />
+        )}
+
+        {message.tools.length > 0 && message.thought ? (
+          <div className="mb-2">
+            <button
+              type="button"
+              aria-expanded={thoughtOpen}
+              onClick={() => setThoughtOpenSet(!thoughtOpen)}
+              className="flex items-center gap-1.5 rounded-lg py-0.5 pr-1.5 text-[12px] text-muted transition-colors hover:text-ink"
+            >
+              {streaming ? (
+                <span className="soft-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />
+              ) : (
+                <Sparkles size={12} className="shrink-0" />
+              )}
+              <span className="font-medium">思考过程</span>
+              <ChevronDown
+                size={12}
+                className={cx('shrink-0 transition-transform duration-200', thoughtOpen && 'rotate-180')}
+              />
+            </button>
+            {thoughtOpen && (
+              <p className="mt-1 max-h-56 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-brand/25 pl-2.5 text-[12px] leading-[18px] text-muted">
+                {message.thought}
+              </p>
+            )}
+          </div>
+        ) : null}
+
+        {hasDetails && message.tools.length === 0 && (
           <button
             type="button"
             aria-expanded={showDetails}
@@ -170,7 +220,7 @@ export function AiMessageItem({
         )}
 
         {/* 思考过程与工具步骤折叠面板 */}
-        {showDetails && (
+        {showDetails && message.tools.length === 0 && (
           <div className="mb-2 max-h-64 overflow-y-auto rounded-2xl bg-panel-soft/70 ring-1 ring-line/70">
             {message.thought && (
               <div className="px-3 py-2.5">
@@ -217,6 +267,9 @@ export function AiMessageItem({
           </div>
         )}
 
+        {/* 当前阶段状态：思考 / 调用工具 / 写下答案，只显示正在发生的那一个 */}
+        {live && !message.autoRan && <AgentThinkingSteps active={thinkingStep} />}
+
         {displayText ? (
           <div>
             <div
@@ -226,7 +279,7 @@ export function AiMessageItem({
                   : 'relative'
               }
             >
-              <MarkdownText text={displayText} />
+              <MarkdownText text={displayText} onRunSql={streaming ? undefined : onRunSql} />
               {answerCollapsed && (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-panel via-panel/70 to-transparent" />
               )}
@@ -245,7 +298,7 @@ export function AiMessageItem({
               </button>
             )}
           </div>
-        ) : message.autoRan ? null : (
+        ) : message.autoRan || streaming ? null : (
           <p className="agent-shimmer inline-block text-[12px] font-medium">
             {hasDetails ? '正在执行…' : '思考中…'}
           </p>
@@ -254,20 +307,18 @@ export function AiMessageItem({
         {message.autoRan && (
           <div
             className={cx(
-              'mt-2 flex items-start gap-1.5 rounded-xl px-2.5 py-2 text-[12px] leading-4',
-              message.autoRan.running
-                ? 'bg-panel-soft text-muted'
-                : message.autoRan.error
-                  ? 'bg-danger-bg text-danger'
-                  : 'bg-success-bg text-success'
+              'mt-2 flex items-start gap-1.5 text-[12px] leading-4',
+              message.autoRan.error
+                ? 'rounded-lg bg-danger-bg/60 px-2 py-1.5 text-danger'
+                : 'text-muted/90'
             )}
           >
             {message.autoRan.running ? (
-              <Loader2 size={11} className="mt-px shrink-0 animate-spin text-brand" />
+              <Loader2 size={11} className="mt-[2px] shrink-0 animate-spin text-brand/70" />
             ) : message.autoRan.error ? (
-              <XCircle size={11} className="mt-px shrink-0" />
+              <XCircle size={11} className="mt-[2px] shrink-0" />
             ) : (
-              <CheckCircle2 size={11} className="mt-px shrink-0" />
+              <CheckCircle2 size={11} className="mt-[2px] shrink-0 text-success/70" />
             )}
             <span className="min-w-0 flex-1 break-words">
               {message.autoRan.running

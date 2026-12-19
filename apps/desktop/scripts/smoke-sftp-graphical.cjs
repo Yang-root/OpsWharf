@@ -18,7 +18,10 @@ mkdirSync(join(localRoot, 'docs'))
 writeFileSync(join(localRoot, 'upload.txt'), 'hello world')
 writeFileSync(join(localRoot, 'docs', 'guide.md'), '# guide')
 const remoteFiles = {
-  '/home/ops': { dirs: ['releases', 'logs'], files: { 'readme.txt': 'remote readme' } },
+  '/home/ops': {
+    dirs: ['releases', 'logs'],
+    files: { 'readme.txt': 'remote readme', 'extra.txt': 'delete me' }
+  },
   '/home/ops/releases': { dirs: [], files: {} },
   '/home/ops/logs': { dirs: [], files: { 'app.log': 'remote log' } }
 }
@@ -28,7 +31,18 @@ const host = {
 }
 const uploads = []
 const downloads = []
+const writes = []
+const renames = []
+const deletes = []
+const chmods = []
+const opened = []
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+function splitRemote(path) {
+  const index = path.lastIndexOf('/')
+  if (index <= 0) return { parent: '/', name: path.slice(1) }
+  return { parent: path.slice(0, index), name: path.slice(index + 1) }
+}
 
 function remoteEntries(path) {
   const node = remoteFiles[path]
@@ -67,7 +81,9 @@ function progress(input, direction, status, patch) {
 const overrides = {
   'connections:list': () => [host],
   'ssh:connect': () => ({ sessionId: 'mock-session', sftpAvailable: true, homePath: '/home/ops' }),
-  'ssh:write': () => {},
+  'ssh:write': (_, input) => {
+    writes.push(input?.data ?? '')
+  },
   'ssh:resize': () => {},
   'ssh:disconnect': () => {},
   'ssh:metrics': () => null,
@@ -110,7 +126,7 @@ const overrides = {
     await sleep(450)
     for (const remotePath of input.remotePaths) {
       const base = remotePath.split('/').pop()
-      if (base === 'readme.txt') writeFileSync(join(input.localDir, base), 'downloaded')
+      if (base.endsWith('.txt')) writeFileSync(join(input.localDir, base), 'downloaded')
     }
     event.sender.send('ssh:sftpTransfer', progress(input, 'download', 'done', {
       totalFiles: input.remotePaths.length, doneFiles: input.remotePaths.length,
@@ -121,13 +137,79 @@ const overrides = {
       totalFiles: input.remotePaths.length, doneFiles: input.remotePaths.length,
       failedFiles: 0, skippedFiles: 0, errors: [], skipped: []
     }
+  },
+  'ssh:statRemote': (_, input) => {
+    const { parent, name } = splitRemote(input.remotePath)
+    const node = remoteFiles[parent]
+    if (!node) throw new Error('目录不存在')
+    const isDir = node.dirs.includes(name)
+    if (!isDir && node.files[name] === undefined) throw new Error('文件不存在')
+    return {
+      path: input.remotePath,
+      name,
+      type: isDir ? 'dir' : 'file',
+      size: isDir ? 0 : Buffer.byteLength(node.files[name]),
+      modifiedAt: Date.now() - 30000,
+      accessedAt: Date.now() - 10000,
+      mode: isDir ? 0o040755 : 0o100644,
+      uid: 1000,
+      gid: 100,
+      isSymbolicLink: false,
+      linkTarget: null
+    }
+  },
+  'ssh:renameRemote': (_, input) => {
+    const { parent, name } = splitRemote(input.remotePath)
+    const node = remoteFiles[parent]
+    if (!node) throw new Error('目录不存在')
+    const target = input.newName
+    if (node.dirs.includes(name)) {
+      node.dirs = node.dirs.map(item => (item === name ? target : item))
+      remoteFiles[input.remotePath] = remoteFiles[`${parent === '/' ? '' : parent}/${target}`] || { dirs: [], files: {} }
+    } else if (node.files[name] !== undefined) {
+      node.files[target] = node.files[name]
+      delete node.files[name]
+    } else {
+      throw new Error('文件不存在')
+    }
+    renames.push(input)
+    return { path: `${parent === '/' ? '' : parent}/${target}` }
+  },
+  'ssh:deleteRemote': (_, input) => {
+    let deleted = 0
+    for (const remotePath of input.remotePaths) {
+      const { parent, name } = splitRemote(remotePath)
+      const node = remoteFiles[parent]
+      if (!node) continue
+      if (node.files[name] !== undefined) {
+        delete node.files[name]
+        deleted += 1
+      } else {
+        const index = node.dirs.indexOf(name)
+        if (index >= 0) {
+          node.dirs.splice(index, 1)
+          delete remoteFiles[remotePath]
+          deleted += 1
+        }
+      }
+    }
+    deletes.push(input.remotePaths)
+    return { deleted, failed: 0, errors: [] }
+  },
+  'ssh:chmodRemote': (_, input) => {
+    chmods.push(input)
+    return { path: input.remotePath, mode: input.mode }
+  },
+  'ssh:openRemoteFile': (_, input) => {
+    opened.push(input)
+    return { path: join(localRoot, 'mock-open.txt') }
   }
 }
 const handle = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (name, listener) => handle(name, overrides[name] ?? listener)
 
 const fail = error => { console.error(error?.stack || error); app.exit(1) }
-setTimeout(() => fail(new Error('SFTP UI timeout')), 40000)
+setTimeout(() => fail(new Error('SFTP UI timeout')), 60000)
 app.once('browser-window-created', (_, win) => {
   win.show = () => {}
   win.webContents.setBackgroundThrottling(false)
@@ -186,8 +268,40 @@ app.once('browser-window-created', (_, win) => {
       })()`)
       assert.ok(ok, '拖拽元素未找到')
     }
-    const localRow = name => `[...document.querySelectorAll('[data-sftp-local] button')].find(b => b.textContent.includes(${JSON.stringify(name)}))`
-    const remoteRow = name => `[...document.querySelectorAll('[data-sftp-remote] button')].find(b => b.textContent.includes(${JSON.stringify(name)}))`
+    const localRow = name => `[...document.querySelectorAll('[data-sftp-local] [role="button"]')].find(b => b.textContent.includes(${JSON.stringify(name)}))`
+    const remoteRow = name => `[...document.querySelectorAll('[data-sftp-remote] [role="button"]')].find(b => b.textContent.includes(${JSON.stringify(name)}))`
+    async function rightClick(expr) {
+      const ok = await js(`(() => {
+        const el = ${expr}
+        if (!el) return false
+        el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 520, clientY: 320 }))
+        return true
+      })()`)
+      assert.ok(ok, '右键目标未找到')
+      await wait(140)
+    }
+    async function clickMenu(label) {
+      const ok = await js(`(() => {
+        const item = [...document.querySelectorAll('[data-sftp-menu] [role="menuitem"]')]
+          .find(b => b.textContent.trim().includes(${JSON.stringify(label)}))
+        if (!item || item.disabled) return false
+        item.click()
+        return true
+      })()`)
+      assert.ok(ok, '右键菜单项不可用：' + label)
+      await wait(160)
+    }
+    async function setInput(selector, value) {
+      const ok = await js(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)})
+        if (!el) return false
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)})
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      })()`)
+      assert.ok(ok, '输入框未找到：' + selector)
+      await wait(100)
+    }
     try {
       win.setSize(1440, 920)
       await wait(700)
@@ -196,12 +310,22 @@ app.once('browser-window-created', (_, win) => {
       await check('document.querySelector("[aria-label=主机监控]:not([disabled])")', 'SSH 会话就绪')
       await clickText('SFTP', 'main')
       await check('document.querySelector("[data-sftp-panel]")', 'SFTP 面板')
-      await check(`document.querySelector('[data-sftp-local]')?.innerText.includes('upload.txt')`, '本地列表')
       await check(`document.querySelector('[data-sftp-remote]')?.innerText.includes('releases')`, '远程列表')
       await check(`document.querySelector('[data-sftp-remote]')?.innerText.includes('readme.txt')`, '远程文件')
+      await check(`!document.querySelector('[data-sftp-local]')`, '默认隐藏本地目录')
       const width = await js(`document.querySelector('[data-sftp-panel]').style.width`)
       assert.equal(width, '620px')
 
+      await clickText('本地目录', 'main')
+      await check(`document.querySelector('[data-sftp-local]')?.innerText.includes('upload.txt')`, '展开后本地列表')
+      await check(`document.querySelector('[data-sftp-panel]').style.width === '760px'`, '展开本地后自动加宽')
+      await check(`document.querySelector('[data-sftp-toggle-local]').getAttribute('aria-pressed') === 'true'`, '本地目录按钮激活态')
+
+      const resize = 'document.querySelector(\'[aria-label="SFTP 面板宽度"]\')'
+      await key(resize, 'Home')
+      await check(`document.querySelector('[data-sftp-panel]').style.width === '360px'`, '双栏允许手动收窄')
+      await key(resize, 'Enter')
+      await check(`document.querySelector('[data-sftp-panel]').style.width === '760px'`, '双栏复位')
       await drag(localRow('upload.txt'), remoteRow('releases'))
       await check(`document.querySelector('[data-sftp-task="upload"]')?.innerText.includes('传输中')`, '上传进行中')
       await wait(250)
@@ -241,7 +365,124 @@ app.once('browser-window-created', (_, win) => {
       assert.equal(downloads[1].localDir, localRoot)
       await check(`[...document.querySelectorAll('[data-sftp-task="download"]')].filter(el => el.innerText.includes('已完成')).length === 2`, '工具条下载完成')
       await check('document.querySelector("[data-sftp-panel]").innerText.includes("SFTP")', '面板标题')
-      console.log('PASS 090: graphical SFTP dual panes, folder-target drop, bidirectional drag, toolbar transfers')
+
+      // 092：右键菜单与远程条目操作
+      await js(`(() => {
+        try {
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (text) => { window.__copied = text } }
+          })
+        } catch {}
+      })()`)
+      await js(`document.querySelector('[data-sftp-remote]').click()`)
+      await wait(100)
+
+      await rightClick(remoteRow('readme.txt'))
+      await check(`(() => {
+        const menu = document.querySelector('[data-sftp-menu]')
+        if (!menu) return false
+        const text = menu.innerText
+        return ['打开', '下载', '删除', '重命名', '复制文件路径', '路径写入终端', '属性', '权限'].every(item => text.includes(item))
+      })()`, '远程右键菜单 8 项')
+      await clickMenu('复制文件路径')
+      await check(`window.__copied === '/home/ops/readme.txt'`, '复制远程路径')
+      await check(`document.querySelector('[data-sftp-panel]').innerText.includes('已复制 1 个远程路径')`, '复制路径提示')
+
+      const writesBefore = writes.length
+      await rightClick(remoteRow('readme.txt'))
+      await clickMenu('路径写入终端')
+      assert.equal(writes.length, writesBefore + 1)
+      assert.equal(writes.at(-1), '/home/ops/readme.txt ')
+      await check(`document.querySelector('[data-sftp-panel]').innerText.includes('路径已写入终端输入')`, '写入终端提示')
+      await js(`(() => {
+        const row = ${remoteRow('readme.txt')}
+        row.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+      })()`)
+      await wait(140)
+      assert.equal(writes.length, writesBefore + 2, '中键应写入终端')
+
+      await rightClick(remoteRow('readme.txt'))
+      await clickMenu('打开')
+      await wait(140)
+      assert.equal(opened.length, 1)
+      assert.equal(opened[0].remotePath, '/home/ops/readme.txt')
+      await check(`document.querySelector('[data-sftp-panel]').innerText.includes('已用系统默认程序打开 readme.txt')`, '打开文件提示')
+
+      await rightClick(remoteRow('readme.txt'))
+      await clickMenu('属性')
+      await check(`(() => {
+        const dialog = document.querySelector('[data-sftp-dialog="properties"]')
+        if (!dialog) return false
+        const text = dialog.innerText
+        return text.includes('普通文件') && text.includes('644') && text.includes('1000 / 100') && text.includes('/home/ops/readme.txt')
+      })()`, '属性弹窗内容')
+      await clickText('关闭', '[data-sftp-dialog]')
+
+      await rightClick(remoteRow('readme.txt'))
+      await clickMenu('权限')
+      await check(`document.querySelector('#sftp-permission-mode')?.value === '644'`, '权限弹窗初始八进制值')
+      await setInput('#sftp-permission-mode', '755')
+      await clickText('保存权限', '[data-sftp-dialog]')
+      await wait(140)
+      assert.equal(chmods.length, 1)
+      assert.deepEqual(chmods[0], { sessionId: 'mock-session', remotePath: '/home/ops/readme.txt', mode: 0o755 })
+      await check(`document.querySelector('[data-sftp-panel]').innerText.includes('权限更新为 755')`, '权限保存提示')
+
+      await rightClick(remoteRow('readme.txt'))
+      await clickMenu('重命名')
+      await check(`document.querySelector('[data-sftp-dialog="rename"] input')?.value === 'readme.txt'`, '重命名弹窗初始值')
+      await setInput('[data-sftp-dialog="rename"] input', 'notes.txt')
+      await clickText('重命名', '[data-sftp-dialog]')
+      await check(`document.querySelector('[data-sftp-remote]')?.innerText.includes('notes.txt') && !document.querySelector('[data-sftp-remote]')?.innerText.includes('readme.txt')`, '重命名后刷新')
+      assert.equal(renames.length, 1)
+      assert.equal(renames[0].newName, 'notes.txt')
+
+      await rightClick(remoteRow('extra.txt'))
+      await clickMenu('下载')
+      await wait(620)
+      assert.equal(downloads.at(-1).remotePaths[0], '/home/ops/extra.txt')
+      assert.equal(downloads.at(-1).localDir, localRoot)
+
+      await rightClick(remoteRow('extra.txt'))
+      await clickMenu('删除')
+      await check(`document.querySelector('[data-sftp-dialog="delete"]')?.innerText.includes('extra.txt')`, '删除确认弹窗')
+      await clickText('确认删除', '[data-sftp-dialog]')
+      await check(`!document.querySelector('[data-sftp-remote]')?.innerText.includes('extra.txt')`, '删除后刷新')
+      assert.deepEqual(deletes.at(-1), ['/home/ops/extra.txt'])
+      await check(`document.querySelector('[data-sftp-panel]').innerText.includes('已删除 1 项')`, '删除提示')
+
+      // 092：云端（远程）条目拖到本地文件夹行，落到对应目录
+      await js(`document.querySelector('[data-sftp-remote]').click()`)
+      await wait(80)
+      await drag(remoteRow('notes.txt'), localRow('docs'))
+      await wait(620)
+      assert.equal(downloads.at(-1).localDir, join(localRoot, 'docs'))
+      assert.deepEqual(downloads.at(-1).remotePaths, ['/home/ops/notes.txt'])
+      assert.ok(fs.existsSync(join(localRoot, 'docs', 'notes.txt')), '远程文件应下载到本地目标文件夹')
+
+      // 092：多选时单文件菜单项禁用，Esc 关闭菜单
+      await js(`${remoteRow('notes.txt')}.click()`)
+      await js(`(() => { ${remoteRow('releases')}.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true })) })()`)
+      await wait(80)
+      await rightClick(remoteRow('notes.txt'))
+      const multiOk = await js(`(() => {
+        const items = [...document.querySelectorAll('[data-sftp-menu] [role="menuitem"]')]
+        const find = label => items.find(b => b.textContent.trim().includes(label))
+        return Boolean(find('重命名')?.disabled && find('属性')?.disabled && find('权限')?.disabled && find('打开')?.disabled && !find('删除')?.disabled && !find('下载')?.disabled)
+      })()`)
+      assert.ok(multiOk, '多选时重命名/属性/权限/打开应禁用')
+      await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
+      await wait(100)
+      await check(`!document.querySelector('[data-sftp-menu]')`, 'Esc 关闭右键菜单')
+
+      await clickText('收起本地', 'main')
+      await check(`!document.querySelector('[data-sftp-local]')`, '收起本地栏后隐藏')
+      await check(`document.querySelector('[data-sftp-panel]').style.width === '620px'`, '收起本地后恢复宽度')
+      await check(`document.querySelector('[data-sftp-toggle-local]').getAttribute('aria-pressed') === 'false'`, '本地目录按钮未激活')
+      await check(`document.querySelector('[data-sftp-remote]')?.innerText.includes('releases')`, '隐藏本地后远程列表仍可见')
+
+      console.log('PASS 093: SFTP local pane collapsed by default, toggle expands with auto width, collapse restores compact width')
       app.exit(0)
     } catch (error) { fail(error) }
   })

@@ -1,3 +1,4 @@
+import { ChangePreviewFields, useChangePreview } from '../deploy/ChangePreview'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -206,11 +207,15 @@ export function DockerWorkspace({
   const [healthIntervalSec, setHealthIntervalSec] = useState('3')
   const [timeoutSec, setTimeoutSec] = useState('300')
   const [baseVersion, setBaseVersion] = useState<number | undefined>(undefined)
-  const [deployPreview, setDeployPreview] = useState<DeployPreview | null>(null)
   const [deployBusy, setDeployBusy] = useState<'prepare' | 'execute' | null>(null)
   const [deployError, setDeployError] = useState<string | null>(null)
   const [deployNotice, setDeployNotice] = useState<string | null>(null)
   const [deployProdName, setDeployProdName] = useState('')
+  const deployment = useChangePreview<DeployPreview>([
+    active, section, connectionId, connectionName, project, composeContent, envText, healthType,
+    healthUrl, healthWindowSec, healthIntervalSec, timeoutSec, baseVersion
+  ], setDeployProdName, setDeployError)
+  const deployPreview = deployment.value
   const [activeDeployId, setActiveDeployId] = useState<string | null>(null)
   const [deployStatus, setDeployStatus] = useState<DeployStatus | null>(null)
   const [deploySteps, setDeploySteps] = useState<DeployStep[]>([])
@@ -270,7 +275,7 @@ export function DockerWorkspace({
   useEffect(() => {
     if (active) return
     setActionPreview(null)
-    setDeployPreview(null)
+    deployment.clear()
   }, [active])
 
   // 切走期间可能错过部署事件；回到面板时按 deployId 补拉一次当前状态
@@ -390,7 +395,7 @@ export function DockerWorkspace({
   function useProjectForDeploy(name: string): void {
     setProject(name)
     setBaseVersion(undefined)
-    setDeployPreview(null)
+    deployment.clear()
     setDeployNotice(`已选择项目 ${name}，请粘贴该项目的 Compose 内容`)
     setSection('deploy')
   }
@@ -402,7 +407,7 @@ export function DockerWorkspace({
     try {
       const windowMs = Math.round(Number(healthWindowSec) * 1000)
       const intervalMs = Math.round(Number(healthIntervalSec) * 1000)
-      const preview = await window.api.deploy.prepare({
+      await deployment.prepare(() => window.api.deploy.prepare({
         connectionId,
         project: project.trim(),
         composeContent,
@@ -413,9 +418,7 @@ export function DockerWorkspace({
             : { type: 'compose', windowMs, intervalMs },
         timeoutMs: Math.round(Number(timeoutSec) * 1000),
         ...(baseVersion ? { baseVersion } : {})
-      })
-      setDeployPreview(preview)
-      setDeployProdName('')
+      }))
     } catch (error) {
       setDeployError(toMessage(error))
     } finally {
@@ -424,7 +427,7 @@ export function DockerWorkspace({
   }
 
   async function handleExecuteDeploy(): Promise<void> {
-    if (!deployPreview) return
+    if (!deployPreview || !deployProdReady || !deployment.consume()) return
     setDeployBusy('execute')
     setDeployError(null)
     try {
@@ -432,7 +435,6 @@ export function DockerWorkspace({
         previewId: deployPreview.previewId,
         ...(deployPreview.env === 'prod' ? { confirmedName: deployProdName } : {})
       })
-      setDeployPreview(null)
       setActiveDeployId(result.deployId)
       activeDeployRef.current = result.deployId
       setDeployStatus('running')
@@ -451,7 +453,8 @@ export function DockerWorkspace({
         .catch(() => {})
       void refreshHistory()
     } catch (error) {
-      setDeployError(toMessage(error))
+      setDeployError(toMessage(error) + '。请先核对部署记录，避免重复提交。')
+      void refreshHistory()
     } finally {
       setDeployBusy(null)
     }
@@ -496,7 +499,7 @@ export function DockerWorkspace({
       setComposeContent(content)
       setBaseVersion(item.version)
       setEnvText('')
-      setDeployPreview(null)
+      deployment.clear()
       setDeployError(null)
       setDeployNotice(
         `已载入 ${item.project} v${item.version} 的 Compose；环境变量值不落盘，请重新填写`
@@ -1404,7 +1407,7 @@ export function DockerWorkspace({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDeployPreview(null)}
+                  onClick={() => deployment.clear()}
                   aria-label="关闭"
                   className="icon-btn -mr-1 -mt-1 h-7 w-7"
                 >
@@ -1413,51 +1416,7 @@ export function DockerWorkspace({
               </div>
 
               <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
-                <dl className="grid grid-cols-[88px_1fr] gap-x-2 gap-y-1 text-[12px]">
-                  <dt className="text-muted">项目</dt>
-                  <dd className="font-mono text-ink">{deployPreview.project}</dd>
-                  <dt className="text-muted">版本</dt>
-                  <dd className="text-ink">v{deployPreview.version}</dd>
-                  <dt className="text-muted">健康检查</dt>
-                  <dd className="text-ink">
-                    {deployPreview.health.type === 'http'
-                      ? `HTTP ${deployPreview.health.url ?? ''}`
-                      : 'Compose 服务状态'}
-                    {' · '}
-                    {Math.round(deployPreview.health.windowMs / 1000)} 秒 / 每{' '}
-                    {Math.round(deployPreview.health.intervalMs / 1000)} 秒
-                  </dd>
-                  <dt className="text-muted">部署超时</dt>
-                  <dd className="text-ink">{Math.round(deployPreview.timeoutMs / 1000)} 秒</dd>
-                  <dt className="text-muted">内容哈希</dt>
-                  <dd className="font-mono text-ink">{deployPreview.contentHash.slice(0, 12)}</dd>
-                  <dt className="text-muted">镜像</dt>
-                  <dd className="break-all font-mono text-ink">
-                    {deployPreview.images.length === 0 ? '未声明' : deployPreview.images.join('  ')}
-                  </dd>
-                  <dt className="text-muted">端口</dt>
-                  <dd className="font-mono text-ink">
-                    {deployPreview.ports.length === 0 ? '未声明' : deployPreview.ports.join('  ')}
-                  </dd>
-                  <dt className="text-muted">环境变量</dt>
-                  <dd className="break-all font-mono text-ink">
-                    {deployPreview.envKeys.length === 0 ? '无' : deployPreview.envKeys.join('  ')}
-                  </dd>
-                </dl>
-
-                {deployPreview.warnings.length > 0 && (
-                  <div className="mt-2 rounded-lg border border-warn/30 bg-warn/10 px-2 py-1.5">
-                    <p className="flex items-center gap-1 text-[12px] text-warn">
-                      <AlertTriangle size={12} />
-                      风险提示
-                    </p>
-                    <ul className="mt-0.5 list-disc pl-5 text-[11px] leading-5 text-warn">
-                      {deployPreview.warnings.map((warning) => (
-                        <li key={warning}>{warning}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                <ChangePreviewFields value={deployPreview} />
 
                 <p className="mt-3 text-[12px] text-muted">Compose 全文</p>
                 <pre className="mt-1 max-h-[30vh] overflow-auto rounded-xl border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-5 text-ink">
@@ -1483,7 +1442,7 @@ export function DockerWorkspace({
               <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-4 py-3">
                 <button
                   type="button"
-                  onClick={() => setDeployPreview(null)}
+                  onClick={() => deployment.clear()}
                   className="btn btn-ghost h-8 px-2.5 text-[12px]"
                 >
                   取消

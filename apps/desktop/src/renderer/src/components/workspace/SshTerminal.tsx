@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FitAddon } from '@xterm/addon-fit'
+import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useResolvedTheme, useSettingsStore } from '../../stores/settings.store'
@@ -17,6 +18,12 @@ interface SshTerminalProps {
   onInput: (data: string) => void
   onResize: (cols: number, rows: number) => void
 }
+
+const TERMINAL_FONT_SIZE_DEFAULT = 12
+const TERMINAL_FONT_SIZE_MIN = 8
+const TERMINAL_FONT_SIZE_MAX = 28
+// 同一会话内各终端共享缩放结果，切换标签后保持字号
+let preferredTerminalFontSize = TERMINAL_FONT_SIZE_DEFAULT
 
 const TERMINAL_THEMES: Record<'black' | 'light' | 'dark', Record<string, string>> = {
   black: {
@@ -147,7 +154,7 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
 
     const term = new Terminal({
       scrollback: 5000,
-      fontSize: 12,
+      fontSize: preferredTerminalFontSize,
       fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace',
       cursorBlink: true,
       allowProposedApi: true,
@@ -159,11 +166,33 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
     term.loadAddon(fit)
     term.open(container)
 
+    // WebGL 渲染器把整屏绘制在 canvas 纹理上，字号变更 / 重排速度明显快于 DOM 渲染器
+    let webglAttempted = false
+    let webglActive = false
+    const ensureWebgl = (): void => {
+      if (webglAttempted || webglActive) return
+      if (container.clientWidth <= 0 || container.clientHeight <= 0) return
+      webglAttempted = true
+      try {
+        const addon = new WebglAddon()
+        addon.onContextLoss(() => {
+          webglActive = false
+          addon.dispose()
+        })
+        term.loadAddon(addon)
+        webglActive = true
+      } catch {
+        webglActive = false
+      }
+    }
+
     try {
       fit.fit()
     } catch {
       // 容器尚未布局时忽略，ResizeObserver 会再触发
     }
+    ensureWebgl()
+    term.refresh(0, Math.max(0, term.rows - 1))
     term.focus()
 
     const offData = window.api.ssh.onData((event) => {
@@ -203,9 +232,127 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
       } catch {
         return
       }
+      ensureWebgl()
       if (term.cols > 0 && term.rows > 0) onResizeRef.current(term.cols, term.rows)
     })
     observer.observe(container)
+
+    // Ctrl + 滚轮缩放终端字号：
+    // WebGL 渲染下按帧合并后直接提交字号，缩放与滚轮同步且文字保持清晰；
+    // 若设备不支持 WebGL（回退 DOM 渲染），则先用 CSS transform 即时缩放，停顿后再一次性重排。
+    const xtermElement = term.element
+    let appliedFontSize = preferredTerminalFontSize
+    let targetFontSize = appliedFontSize
+    let wheelRemainder = 0
+    let zoomFrame = 0
+    let commitTimer = 0
+    let resizeTimer = 0
+
+    const notifyResize = (immediate = false): void => {
+      if (resizeTimer) window.clearTimeout(resizeTimer)
+      if (immediate) {
+        resizeTimer = 0
+        if (term.cols > 0 && term.rows > 0) onResizeRef.current(term.cols, term.rows)
+        return
+      }
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0
+        if (term.cols > 0 && term.rows > 0) onResizeRef.current(term.cols, term.rows)
+      }, 120)
+    }
+
+    const applyFontSize = (next: number): void => {
+      if (next === appliedFontSize) return
+      appliedFontSize = next
+      preferredTerminalFontSize = next
+      term.options.fontSize = next
+      try {
+        fit.fit()
+      } catch {
+        // 容器尚未布局时忽略，后续 ResizeObserver 会再适配
+      }
+      notifyResize()
+    }
+
+    const resetVisualScale = (): void => {
+      if (!xtermElement) return
+      xtermElement.style.transform = ''
+      xtermElement.style.transformOrigin = ''
+      xtermElement.style.willChange = ''
+    }
+
+    const applyVisualScale = (): void => {
+      if (!xtermElement) return
+      const scale = targetFontSize / appliedFontSize
+      if (Math.abs(scale - 1) < 0.001) {
+        resetVisualScale()
+        return
+      }
+      xtermElement.style.transformOrigin = '0 0'
+      xtermElement.style.willChange = 'transform'
+      xtermElement.style.transform = `scale(${scale.toFixed(4)})`
+    }
+
+    const applyZoomFrame = (): void => {
+      zoomFrame = 0
+      if (webglActive) {
+        applyFontSize(targetFontSize)
+        return
+      }
+      applyVisualScale()
+    }
+
+    const commitFallbackZoom = (): void => {
+      commitTimer = 0
+      if (!webglActive && targetFontSize !== appliedFontSize) {
+        resetVisualScale()
+        applyFontSize(targetFontSize)
+        if (resizeTimer) {
+          window.clearTimeout(resizeTimer)
+          resizeTimer = 0
+        }
+        if (term.cols > 0 && term.rows > 0) onResizeRef.current(term.cols, term.rows)
+      } else {
+        resetVisualScale()
+      }
+    }
+
+    const onWheel = (event: WheelEvent): void => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? 320 : 1
+      const delta = event.deltaY * unit
+      if (!delta) return
+      const absDelta = Math.abs(delta)
+      let steps = 0
+      if (absDelta >= 50) {
+        // 普通鼠标一格滚轮（约 80–120px）立即缩放 1px；快速滚动按滚轮格数等比缩放
+        steps = Math.max(1, Math.round(absDelta / 100)) * Math.sign(delta)
+        wheelRemainder = 0
+      } else {
+        // 触控板 / 高精度滚轮的小增量先累积，避免缩放抖动
+        wheelRemainder += delta
+        const accumulated = Math.trunc(Math.abs(wheelRemainder) / 50)
+        if (!accumulated) return
+        steps = accumulated * Math.sign(wheelRemainder)
+        wheelRemainder -= steps * 50
+      }
+      const next = Math.min(
+        TERMINAL_FONT_SIZE_MAX,
+        Math.max(TERMINAL_FONT_SIZE_MIN, targetFontSize - steps)
+      )
+      if (next === targetFontSize) return
+      targetFontSize = next
+      preferredTerminalFontSize = next
+      if (!zoomFrame) zoomFrame = window.requestAnimationFrame(applyZoomFrame)
+      if (!webglActive) {
+        if (commitTimer) window.clearTimeout(commitTimer)
+        commitTimer = window.setTimeout(commitFallbackZoom, 140)
+      }
+      if (!container.contains(document.activeElement)) term.focus()
+    }
+    container.addEventListener('wheel', onWheel, { passive: false, capture: true })
 
     onReadyRef.current({
       write: (text) => term.write(text),
@@ -221,6 +368,14 @@ export function SshTerminal({ token, onReady, onInput, onResize }: SshTerminalPr
     })
 
     return () => {
+      container.removeEventListener('wheel', onWheel, true)
+      if (zoomFrame) window.cancelAnimationFrame(zoomFrame)
+      if (commitTimer) window.clearTimeout(commitTimer)
+      if (resizeTimer) {
+        window.clearTimeout(resizeTimer)
+        if (term.cols > 0 && term.rows > 0) onResizeRef.current(term.cols, term.rows)
+      }
+      resetVisualScale()
       observer.disconnect()
       inputDisposable.dispose()
       offData()

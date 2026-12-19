@@ -257,12 +257,17 @@ export async function writeScheduledTasks(tasks: StoredScheduledTask[]): Promise
   await writeJsonFile(tasksPath(), { version: 1, tasks })
 }
 
-export async function readScheduledRuns(): Promise<ScheduledRunRecord[]> {
+export async function readScheduledRuns(strict = false): Promise<ScheduledRunRecord[]> {
   const file = await readJsonFile<RunStoreFile>(runsPath(), { version: 1, runs: [] })
-  if (!Array.isArray(file.runs)) return []
-  return file.runs
+  if (!Array.isArray(file.runs)) {
+    if (strict) throw Error('运行历史格式异常')
+    return []
+  }
+  const rows = file.runs
     .map(sanitizeRun)
     .filter((item): item is ScheduledRunRecord => item !== null)
+  if (strict && rows.length !== file.runs.length) throw Error('运行历史格式异常')
+  return rows
 }
 
 export async function writeScheduledRuns(runs: ScheduledRunRecord[]): Promise<void> {

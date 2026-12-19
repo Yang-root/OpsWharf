@@ -1,3 +1,4 @@
+import { AlertTraceDialog } from './AlertTraceDialog'
 import {
   AlertCircle,
   Bell,
@@ -13,7 +14,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { confirmAction } from '../../lib/feedback'
 import type { AlertNotification, AlertRule, AlertSeverity } from '@shared/api'
 import {
@@ -45,6 +46,12 @@ function NotificationRow({
   onMarkRead: (id: string) => void
 }) {
   const unread = !notification.read
+  function open() {
+    const { alertPosition } = useUiStore.getState()
+    useUiStore.setState({ alertPosition:{ ...alertPosition, trace: {
+      notificationId: notification.id, runId: notification.runId, section: 'trace'
+    } } })
+  }
   return (
     <div
       className={`rounded-lg border px-3 py-2 ${
@@ -71,11 +78,11 @@ function NotificationRow({
         {notification.connectionName && (
           <span className="chip shrink-0">连接：{notification.connectionName}</span>
         )}
-        {notification.runId && (
-          <span className="truncate font-mono text-muted">
-            运行 {notification.runId.slice(0, 8)}
-          </span>
-        )}
+        <button className="btn btn-ghost h-6 px-2 text-[12px] text-brand" onClick={open}
+          data-trace-id={notification.id} title={notification.runId || '查看原始通知和可用证据'}>
+          {notification.runId ? '追溯运行 ' + notification.runId.slice(0,8) : '查看来源'}
+        </button>
+        {!notification.runId && <span>未记录运行编号</span>}
         {unread && (
           <button
             type="button"
@@ -111,7 +118,8 @@ export function AlertsView() {
   const [feishuOpen, setFeishuOpen] = useState(false)
   const [incidentsOpen, setIncidentsOpen] = useState(() => !!useUiStore.getState().incidentPosition)
   function togglePanel(name: 'incidents' | 'feishu') {
-    const showIncidents = name === 'incidents' && !incidentsOpen
+    if (traceId) update({trace:undefined})
+    const showIncidents = name === 'incidents' && !incidentsOpen && !traceId
     if (destination?.section === 'topology') useUiStore.getState().setView('alerts')
     if (!showIncidents) useUiStore.setState({ incidentPosition: undefined })
     setIncidentsOpen(showIncidents)
@@ -126,7 +134,32 @@ export function AlertsView() {
   }, [destination])
   const [analysisOpen, setAnalysisOpen] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
-  const [filter, setFilter] = useState<'all' | 'unread'>('all')
+  const position = useUiStore(s => s.alertPosition)
+  const { filter, trace } = position
+  const traceId = trace?.section === 'incident' ? trace.targetId : undefined
+  const update = (patch: Partial<typeof position>) => useUiStore.setState({ alertPosition: { ...position, ...patch } })
+  const restoreButton = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    // 弹窗卸载、原生 dialog 解除焦点限制后，才将焦点还给实际触发的通知。
+    if (trace || !restoreButton.current) return
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[data-trace-id]')]
+      .find(el => el.dataset.traceId === restoreButton.current)
+    if (button) {
+      button.focus({ preventScroll:true })
+      button.scrollIntoView({ block:'nearest' })
+    }
+    restoreButton.current = undefined
+  }, [trace])
+  function back() {
+    restoreButton.current = trace?.notificationId
+    update({ trace: undefined })
+  }
+  function openIncident(targetId: string) {
+    if (!trace) return
+    setFeishuOpen(false)
+    update({ trace:{ ...trace, section:'incident', targetId } })
+    requestAnimationFrame(() => document.querySelector('[data-trace-return]')?.scrollIntoView({block:'start'}))
+  }
 
   useEffect(() => {
     void load()
@@ -134,6 +167,7 @@ export function AlertsView() {
 
   const visible =
     filter === 'unread' ? notifications.filter((item) => !item.read) : notifications
+  const page = Math.min(position.page, Math.max(1, Math.ceil(visible.length / 10)))
   const enabledCount = rules.filter((rule) => rule.enabled).length
 
   function openCreate(): void {
@@ -172,7 +206,7 @@ export function AlertsView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <button type="button" className="btn btn-secondary h-8 px-3 text-[12px]" aria-expanded={incidentsOpen}
+          <button type="button" className="btn btn-secondary h-8 px-3 text-[12px]" aria-expanded={incidentsOpen || !!traceId}
             onClick={() => togglePanel('incidents')}><AlertCircle size={13} />事件中心</button>
           <button type="button" className="btn btn-secondary h-8 px-3 text-[12px]" aria-expanded={feishuOpen}
             onClick={() => togglePanel('feishu')}><Send size={13} />飞书通知</button>
@@ -205,7 +239,11 @@ export function AlertsView() {
         </div>
       </header>
       {feishuOpen && <FeishuPanel />}
-      {incidentsOpen && <IncidentPanel />}
+      {traceId && <button data-trace-return className="btn btn-secondary mt-3" onClick={() =>
+        update({ trace: { ...trace!, section:'trace', targetId:undefined } })}>返回告警追溯</button>}
+      {(incidentsOpen || traceId) && <IncidentPanel key={traceId || 'list'} traceId={traceId} />}
+      {trace?.section === 'trace' && <AlertTraceDialog key={trace.notificationId} id={trace.notificationId}
+        close={back} openIncident={openIncident} />}
 
       {error && (
         <div className="mt-4 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">
@@ -366,7 +404,7 @@ export function AlertsView() {
                 <button
                   key={value}
                   type="button"
-                  onClick={() => setFilter(value)}
+                  onClick={() => update({ filter:value, page:1 })}
                   className={`chip ${
                     filter === value ? 'border-brand/45 bg-brand-soft/50 text-brand' : ''
                   }`}
@@ -396,7 +434,14 @@ export function AlertsView() {
               </div>
             )}
 
-            {visible.map((notification) => (
+            {visible.length > 10 && <div className="flex items-center justify-end gap-2 text-[12px] text-muted">
+              <button aria-label="上一页通知" className="btn btn-ghost" disabled={page <= 1}
+                onClick={() => update({page:page-1})}>上一页</button>
+              {page} / {Math.ceil(visible.length/10)}
+              <button aria-label="下一页通知" className="btn btn-ghost" disabled={page * 10 >= visible.length}
+                onClick={() => update({page:page+1})}>下一页</button>
+            </div>}
+            {visible.slice((page-1)*10,page*10).map((notification) => (
               <NotificationRow
                 key={notification.id}
                 notification={notification}

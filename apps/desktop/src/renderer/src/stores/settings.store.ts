@@ -8,9 +8,9 @@ export type Accent = 'indigo' | 'violet' | 'blue' | 'teal' | 'emerald' | 'rose' 
 export type TerminalTheme = 'black' | 'follow'
 
 export const ACCENT_OPTIONS: { id: Accent; label: string; color: string }[] = [
+  { id: 'blue', label: '默认色', color: '#2f7bf6' },
   { id: 'indigo', label: '靛蓝', color: '#4f46e5' },
   { id: 'violet', label: '紫罗兰', color: '#7c3aed' },
-  { id: 'blue', label: '海蓝', color: '#2f7bf6' },
   { id: 'teal', label: '青碧', color: '#0f9d8f' },
   { id: 'emerald', label: '翠绿', color: '#0d9f6e' },
   { id: 'rose', label: '玫瑰', color: '#e63b5c' },

@@ -6,7 +6,12 @@ import type {
   SshListDirInput,
   SshLocalListDirInput,
   SshMkdirInput,
+  SshOpenRemoteFileInput,
   SshPickLocalFilesInput,
+  SshRemoteChmodInput,
+  SshRemoteDeleteInput,
+  SshRemotePathInput,
+  SshRemoteRenameInput,
   SshResizeInput,
   SshSessionInput,
   SshSftpDownloadInput,
@@ -18,7 +23,9 @@ import type {
 } from '../../shared/api'
 import {
   batchMetrics,
+  chmodRemote,
   connect,
+  deleteRemote,
   disconnect,
   download,
   listDir,
@@ -26,11 +33,14 @@ import {
   metrics,
   metricsHistory,
   mkdir,
+  openRemoteFile,
   pickLocalFiles,
   probeHostKey,
+  renameRemote,
   resize,
   sftpDownload,
   sftpUpload,
+  statRemote,
   upload,
   write
 } from '../services/ssh.service'
@@ -50,6 +60,19 @@ export function registerSshController(ipc: IpcMain): void {
   ipc.handle('ssh:sftpUpload', (event, input: SshSftpUploadInput) => sftpUpload(input, event.sender))
   ipc.handle('ssh:sftpDownload', (event, input: SshSftpDownloadInput) =>
     sftpDownload(input, event.sender)
+  )
+  ipc.handle('ssh:statRemote', (event, input: SshRemotePathInput) => statRemote(input, event.sender.id))
+  ipc.handle('ssh:renameRemote', (event, input: SshRemoteRenameInput) =>
+    renameRemote(input, event.sender.id)
+  )
+  ipc.handle('ssh:deleteRemote', (event, input: SshRemoteDeleteInput) =>
+    deleteRemote(input, event.sender.id)
+  )
+  ipc.handle('ssh:chmodRemote', (event, input: SshRemoteChmodInput) =>
+    chmodRemote(input, event.sender.id)
+  )
+  ipc.handle('ssh:openRemoteFile', (event, input: SshOpenRemoteFileInput) =>
+    openRemoteFile(input, event.sender.id)
   )
   ipc.handle('ssh:metrics', (event, input: SshSessionInput) => metrics(input, event.sender.id))
   ipc.handle('ssh:metricsHistory', (event, input: SshSessionInput) =>

@@ -398,7 +398,7 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
     connectionName: connection.name,
     env: connection.env,
     project: pending.preview.project,
-    version: await nextDeployVersion(connection.id, pending.preview.project),
+    version: pending.preview.version,
     contentHash: pending.preview.contentHash,
     status: 'running',
     healthStatus: 'skipped',
@@ -410,15 +410,10 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
     approvalId: input.approvalId ?? null
   }
   const runtime: DeployRuntime = { summary, logs: '' }
+  // 确认预览版本并持久化成功后，才允许启动部署。
+  await saveDeployRecord({ ...summary, logs: '' }, true)
   deployments.set(deployId, runtime)
   emit({ deployId, type: 'update', status: 'running' })
-
-  // 先落一条 running 记录；即使进程随后崩溃，启动恢复也能把它标成 interrupted
-  try {
-    await saveDeployRecord({ ...summary, logs: '' })
-  } catch (error) {
-    console.error('部署历史写入失败', errorMessage(error))
-  }
 
   const task = runDeploy(runtime, pending, connection).catch((error) => {
     console.error('部署后台任务异常', errorMessage(error))

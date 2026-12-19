@@ -26,6 +26,15 @@ export function project(item: StoredIncident, resources: Resource[]): Incident {
   return { ...view, resource: match?.name ?? '', connectionId: match?.id ?? '' }
 }
 
+export function notificationEvidence(n: AlertNotification) {
+  return n.createdAt + ' · ' + describeAlertCondition(n.metric, n.operator, n.threshold)
+    + ' · 实测 ' + formatAlertValue(n.metric, n.value) + ' · 通知 ' + n.id + (n.runId ? ' · 运行 ' + n.runId : '')
+}
+
+export function notificationRef(n: AlertNotification) {
+  return hash(n.id, n.ruleId, n.taskId, n.runId, n.connectionId, n.createdAt, n.metric, n.operator, n.threshold, n.value)
+}
+
 export function indexLocal(db: DatabaseSync, s: IncidentSettings, all: AlertNotification[], resources: Resource[], created?: StoredIncident[]) {
   const rows = all.filter(n => Date.parse(n.createdAt) >= s.since)
     .sort((a,b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
@@ -46,9 +55,9 @@ export function indexLocal(db: DatabaseSync, s: IncidentSettings, all: AlertNoti
     }
     item.lastAt = time
     item.severity = n.severity
-    item.evidence.push(n.createdAt + ' · ' + describeAlertCondition(n.metric, n.operator, n.threshold)
-      + ' · 实测 ' + formatAlertValue(n.metric, n.value) + ' · 通知 ' + n.id + (n.runId ? ' · 运行 ' + n.runId : ''))
+    item.evidence.push(notificationEvidence(n))
     persist(db, item)
+    db.prepare('INSERT OR IGNORE INTO notification_links VALUES(?,?,0)').run(notificationRef(n), item.id)
     seen.add(n.id)
   }
   s.seen = rows.map(n => n.id)

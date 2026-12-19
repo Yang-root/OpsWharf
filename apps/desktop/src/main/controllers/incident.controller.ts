@@ -1,3 +1,5 @@
+import { traceAlert } from '../services/alert-trace.service'
+import type { TraceRequest } from '../../shared/alert-trace'
 import { incidentCase } from '../services/incident-case.service'
 import type { IncidentCaseInput } from '../../shared/incidents'
 import { analyzeIncident } from '../services/incident-analysis.service'
@@ -19,6 +21,7 @@ async function result<T>(operation: () => T | Promise<T>): IncidentResult<T> {
   catch (error) { return { ok: false, error: error instanceof IncidentError ? error.message : '事件中心暂不可用，请检查本机存储' } }
 }
 export function registerIncidentController(ipc: IpcMain) {
+  ipc.handle('incidents:trace', (_, input: TraceRequest) => result(() => traceAlert(input)))
   ipc.handle('incidents:impact', (_, input: unknown) => result(() => incidentImpact(input,() => null,false)))
   ipc.handle('incidents:health', (_, input: unknown) => result(() => checkServiceHealth(input)))
   ipc.handle('incidents:topology', () => result(topologyState))

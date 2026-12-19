@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowDown,
+  CloudUpload,
   Download,
   History,
   KeyRound,
@@ -23,8 +24,8 @@ import {
   Square,
   X
 } from 'lucide-react'
-import type { AiApprovalRisk, Environment } from '@shared/api'
-import { useAiStore } from '../../stores/ai.store'
+import type { AiApprovalRisk, AiWorkspaceContext, Environment } from '@shared/api'
+import { useAiStore, type AiMessage } from '../../stores/ai.store'
 import { useLayoutStore, type AiMode } from '../../stores/layout.store'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { useUiStore } from '../../stores/ui.store'
@@ -43,8 +44,8 @@ const MODES: { id: AiMode; label: string }[] = [
 
 const HINT: Record<AiMode, { title: string; body: string }> = {
   copilot: {
-    title: '知识问答与 SQL',
-    body: '结合本地知识库回答服务器与容器的操作问题，并生成只读查询；不连接服务器、不执行操作，需要执行请切到 Agent。'
+    title: '知识问答与数据库只读建议',
+    body: '结合当前 SQL / MongoDB / Redis 工作区上下文与本地知识库回答服务器与容器问题，生成只读查询建议；不连接服务器、不执行操作，需要执行请切到 Agent。'
   },
   agent: {
     title: '自主排障',
@@ -53,8 +54,8 @@ const HINT: Record<AiMode, { title: string; body: string }> = {
 }
 
 const PLACEHOLDER: Record<AiMode, string> = {
-  copilot: '描述你想要的查询，Enter 发送',
-  agent: '描述排查目标，Enter 发送'
+  copilot: '描述你想要的操作，Enter 发送 · Shift + Enter 换行 · 支持拖入或粘贴附件',
+  agent: '描述你想要的操作，Enter 发送 · Shift + Enter 换行 · 支持拖入或粘贴附件'
 }
 
 const RISK_LABEL: Record<AiApprovalRisk, string> = {
@@ -143,8 +144,71 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const inWorkspace = useUiStore(s => s.view === 'workbench')
   const activeTab = inWorkspace ? tabs.find(tab => tab.id === activeId) : undefined
   const activeSqlTab = activeTab?.kind === 'sql' ? activeTab : null
+  const activeMongoTab = activeTab?.kind === 'mongo' ? activeTab : null
+  const activeRedisTab = activeTab?.kind === 'redis' ? activeTab : null
 
-  const sqlLabel = activeSqlTab ? activeSqlTab.connectionName + ' · ' + activeSqlTab.title : '未关联 SQL'
+  const copilotContext: AiWorkspaceContext | undefined = activeSqlTab
+    ? {
+        kind: 'sql',
+        connectionId: activeSqlTab.connectionId,
+        sql: activeSqlTab.sql,
+        selection: activeSqlTab.selection || undefined,
+        error: activeSqlTab.error ?? undefined
+      }
+    : activeMongoTab
+      ? {
+          kind: 'mongodb',
+          connectionId: activeMongoTab.connectionId,
+          database: activeMongoTab.database,
+          collection: activeMongoTab.collection,
+          operation: activeMongoTab.operation,
+          input: activeMongoTab.input,
+          field: activeMongoTab.field,
+          skip: activeMongoTab.skip,
+          limit: activeMongoTab.limit,
+          error: activeMongoTab.error ?? undefined
+        }
+      : activeRedisTab
+        ? {
+            kind: 'redis',
+            connectionId: activeRedisTab.connectionId,
+            db: activeRedisTab.copilot.db,
+            pattern: activeRedisTab.copilot.pattern,
+            command: activeRedisTab.copilot.command,
+            ...(activeRedisTab.copilot.selectedKey
+              ? { selectedKey: activeRedisTab.copilot.selectedKey }
+              : {}),
+            ...(activeRedisTab.copilot.selectedType
+              ? { selectedType: activeRedisTab.copilot.selectedType }
+              : {}),
+            ...(activeRedisTab.copilot.selectedTtl !== null
+              ? { selectedTtl: activeRedisTab.copilot.selectedTtl }
+              : {}),
+            error: activeRedisTab.copilot.error ?? undefined
+          }
+        : undefined
+
+  const contextLabel = activeSqlTab
+    ? activeSqlTab.connectionName + ' · ' + activeSqlTab.title
+    : activeMongoTab
+      ? `MongoDB · ${activeMongoTab.database || '未选库'}/${activeMongoTab.collection || '未选集合'}`
+      : activeRedisTab
+        ? `Redis · db${activeRedisTab.copilot.db}`
+        : '未关联工作区上下文'
+  const copilotSuggestions =
+    activeMongoTab
+      ? ['解释当前筛选或聚合的含义', '优化当前聚合管道', '检查当前查询是否只读安全']
+      : activeRedisTab
+        ? ['解释当前命令是否只读', '如何用 SCAN 替代 KEYS 查键', '说明当前选中键的类型与 TTL']
+        : ['解释当前 SQL 的执行计划', '优化当前查询并给出改写建议', '排查慢查询可能的原因']
+  const copilotNotice =
+    !copilotContext
+      ? '消息和附件可能发给所选模型。'
+      : copilotContext.kind === 'mongodb'
+        ? '当前 MongoDB 查询条件、分页与错误信息及消息和附件可能发给所选模型；不发送查询结果文档。'
+        : copilotContext.kind === 'redis'
+          ? '当前 Redis 命令输入、键名摘要与错误信息及消息和附件可能发给所选模型；不发送键值内容。'
+          : '当前 SQL、选区、错误信息及消息和附件可能发给所选模型。'
   const userMessages = messages.filter((message) => message.role === 'user')
 
   const draft = useAiStore((s) => s.drafts[aiMode])
@@ -155,7 +219,6 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const [editingEpoch, setEditingEpoch] = useState<number>()
   const picking = aiMode === 'agent' && editingEpoch === taskEpoch
   const invalidScope = aiMode === 'agent' && resolveTargets(taskScope.targets,connections).some(t => !t.valid)
-  const scopeHint = taskScope.targets.length ? '任务范围 · ' + taskScope.targets.length + ' 个连接' : '未授权连接'
   const scopeKey = attachmentKey(aiMode, taskEpoch, activeTab?.connectionId)
   const attachments = useAiStore(s => s.draftFiles[scopeKey]) ?? []
   const setAttachments = (items: AttachmentMeta[]) => {
@@ -184,6 +247,78 @@ export function AiPanel({ onClose }: AiPanelProps) {
     store.setTaskScope({targets})
     setEditingEpoch(undefined)
   }
+
+  async function runSqlFromChat(sql: string, message: AiMessage): Promise<void> {
+    const text = sql.trim()
+    if (!text) return
+    const connectionStore = useConnectionStore.getState()
+    if (!connectionStore.loaded) await connectionStore.load()
+    const items = useConnectionStore.getState().items
+    const isSqlConn = (item: (typeof items)[number]): boolean =>
+      item.type === 'mysql' || item.type === 'postgres' || item.type === 'sqlite'
+
+    // 优先使用消息绑定的连接；Agent 消息则按任务范围 / 当前 SQL 标签推断
+    let connection = message.connectionId
+      ? items.find((item) => item.id === message.connectionId && isSqlConn(item))
+      : undefined
+    if (!connection) {
+      const scoped = taskScope.targets
+        .map((target) =>
+          items.find((item) => item.id === target.id && item.updatedAt === target.updatedAt)
+        )
+        .filter((item): item is (typeof items)[number] => !!item && isSqlConn(item))
+      if (scoped.length === 1) connection = scoped[0]
+      else if (scoped.length > 1) {
+        connection = scoped.find((item) => item.id === activeSqlTab?.connectionId) ?? scoped[0]
+      }
+    }
+    if (!connection && activeSqlTab) {
+      connection = items.find((item) => item.id === activeSqlTab.connectionId && isSqlConn(item))
+    }
+    if (!connection) {
+      const allSql = items.filter(isSqlConn)
+      if (allSql.length === 1) connection = allSql[0]
+    }
+    if (!connection) {
+      useAiStore.getState().setNotice('未找到可用的 SQL 连接，请先打开 SQL 工作区或选择任务范围后再执行')
+      return
+    }
+
+    useUiStore.getState().setView('workbench')
+    const workspace = useWorkspaceStore.getState()
+    const existing = workspace.tabs.find(
+      (tab) => tab.kind === 'sql' && tab.connectionId === connection.id && tab.sql.trim() === text
+    )
+    let tabId: string
+    if (existing) {
+      tabId = existing.id
+      workspace.setActive(tabId)
+    } else {
+      // 不复用已有内容不同的查询标签，避免覆盖用户正在编辑的 SQL
+      workspace.openSqlTab(connection, true)
+      const current = useWorkspaceStore.getState()
+      const created = current.tabs.find((tab) => tab.id === current.activeId)
+      if (!created || created.kind !== 'sql') {
+        useAiStore.getState().setNotice('无法打开 SQL 工作区，请稍后重试')
+        return
+      }
+      tabId = created.id
+      current.updateSql(tabId, text)
+    }
+
+    await useWorkspaceStore.getState().run(tabId)
+    const done = useWorkspaceStore.getState().tabs.find((tab) => tab.id === tabId)
+    if (done && done.kind === 'sql') {
+      if (done.error) notify(`SQL 执行失败：${done.error}`, 'error')
+      else if (done.pendingWrite) useAiStore.getState().setNotice('该语句包含写操作，已在 SQL 工作区等待确认')
+      else if (done.result) {
+        notify(
+          `SQL 执行完成${done.result.rows.length ? ` · ${done.result.rows.length} 行` : ''} · ${done.result.durationMs}ms`
+        )
+      }
+    }
+  }
+
   const setDraft = (text: string): void => {
     updateDraft(aiMode, text)
   }
@@ -228,6 +363,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
     disabled: !ready || streaming,
     imageInput: status?.imageInput === true
   })
+  // 拖拽文件悬停在输入框上方时展示上传区；回形针按钮则直接打开本机文件选择框
+  const showUploadZone = attachmentDraft.dragging
 
   function scrollToLatest(): void {
     followingRef.current = true
@@ -315,15 +452,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
     setDraft('')
     setAttachments([])
     scrollToLatest()
-    const context =
-      aiMode === 'copilot' && activeSqlTab
-        ? {
-            connectionId: activeSqlTab.connectionId,
-            sql: activeSqlTab.sql,
-            selection: activeSqlTab.selection || undefined,
-            error: activeSqlTab.error ?? undefined
-          }
-        : undefined
+    const context = aiMode === 'copilot' ? copilotContext : undefined
 
     void send(aiMode, text, {
       context,
@@ -416,9 +545,6 @@ export function AiPanel({ onClose }: AiPanelProps) {
 
 
 
-      {aiMode === 'agent' && <TaskScopePicker key={taskEpoch} scope={taskScope} items={connections}
-        disabled={streaming || attachmentDraft.busy} open={picking}
-        changeOpen={open => setEditingEpoch(open ? taskEpoch : undefined)} apply={targets => void applyScope(targets)} />}
       {!configured ? (
         <div className="flex min-h-0 flex-1 items-center justify-center px-6">
           <div className="w-full max-w-[300px] text-center">
@@ -571,11 +697,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
                   <p className="text-[14px] font-semibold tracking-[-0.01em] text-ink">{hint.title}</p>
                   <p className="mt-1.5 text-[12px] leading-5 text-muted">{hint.body}</p>
                   {aiMode === 'copilot' && <div className="mt-3">
-                    <span className="block truncate text-[12px] text-muted" title={sqlLabel}>{sqlLabel}</span>
+                    <span className="block truncate text-[12px] text-muted" title={contextLabel}>{contextLabel}</span>
                   </div>}
                   {!draft && <div className="mt-5 flex flex-col items-stretch gap-1.5">
                     {(aiMode === 'copilot'
-                      ? ['解释当前 SQL 的执行计划', '优化当前查询并给出改写建议', '排查慢查询可能的原因']
+                      ? copilotSuggestions
                       : ['检查当前连接的健康状态', '找出最近失败的任务并分析', '盘点服务器资源水位']
                     ).map((suggestion) => (
                       <button
@@ -618,12 +744,17 @@ export function AiPanel({ onClose }: AiPanelProps) {
                         dismissSuggestion('copilot', messageId)
                       }}
                       onDismiss={(messageId) => dismissSuggestion('copilot', messageId)}
+                      onRunSql={
+                        message.contextKind === undefined || message.contextKind === 'sql'
+                          ? (sql) => runSqlFromChat(sql, message)
+                          : undefined
+                      }
                     />
                   </div>
                 )
               })
             )}
-          </div>
+            </div>
           {showScrollToLatest && (
             <button
               type="button"
@@ -727,7 +858,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
             </p>
           ) : null}
 
-          <div className="shrink-0 px-3 pb-3 pt-1">
+          <div className="shrink-0 px-3 pb-4 pt-1">
             <div
               {...attachmentDraft.zoneProps}
               className={`rounded-[22px] border bg-panel p-2.5 shadow-[var(--app-shadow-card)] transition-all duration-200 focus-within:border-brand/45 focus-within:shadow-[var(--app-shadow-hover)] focus-within:ring-4 focus-within:ring-brand/10 ${
@@ -735,10 +866,52 @@ export function AiPanel({ onClose }: AiPanelProps) {
               }`}
             >
               {attachmentDraft.hiddenInput}
-              {attachmentDraft.dragging ? (
-                <p className="mb-1 px-1 text-[12px] font-medium text-brand">松开以添加附件</p>
-              ) : null}
               {attachmentDraft.chips}
+              {showUploadZone ? (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-label="上传文件"
+                  onClick={() => {
+                    if (!attachmentDraft.busy) attachmentDraft.openPicker()
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      if (!attachmentDraft.busy) attachmentDraft.openPicker()
+                    }
+                  }}
+                  className={`relative flex min-h-[124px] cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-dashed px-3 py-4 text-center transition-colors ${
+                    attachmentDraft.dragging
+                      ? 'border-brand bg-brand-soft/40'
+                      : 'border-line bg-panel-soft/40 hover:border-brand/45 hover:bg-panel-soft/70'
+                  }`}
+                >
+                  <span
+                    className={`grid h-10 w-10 place-items-center rounded-full bg-panel-soft ${
+                      attachmentDraft.busy ? 'text-brand' : 'text-muted'
+                    }`}
+                  >
+                    {attachmentDraft.busy ? (
+                      <Loader2 size={18} className="animate-spin" />
+                    ) : (
+                      <CloudUpload size={17} strokeWidth={1.8} />
+                    )}
+                  </span>
+                  <span className="text-[13px] leading-5 text-ink/85">
+                    {attachmentDraft.busy ? (
+                      '正在上传处理…'
+                    ) : (
+                      <>
+                        拖放上传或 <span className="font-medium text-brand">选择</span>
+                      </>
+                    )}
+                  </span>
+                  <span className="text-[11px] leading-4 text-muted/80">
+                    PDF、DOCX、TXT、PNG、JPG 等（最大 5 MB，最多 5 个）
+                  </span>
+                </div>
+              ) : (
               <textarea
                 ref={inputRef}
                 aria-label={aiMode === 'agent' ? '排查目标' : '查询需求'}
@@ -756,6 +929,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 disabled={!ready}
                 className="max-h-40 min-h-11 w-full resize-none overflow-y-auto bg-transparent px-1.5 pt-1 text-body leading-5 text-ink placeholder:text-muted/60 focus:outline-none disabled:opacity-60"
               />
+              )}
               <div className="ai-composer-footer mt-1 flex flex-wrap items-end justify-between gap-2 px-1">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
                   <button
@@ -773,12 +947,26 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     )}
                   </button>
                   {aiMode === 'agent' ? (
-                    <ExpertRoleSelect value={role} onChange={setRole} />
-                  ) : null}
-                  <span className="ai-context-label min-w-0 flex-1 truncate text-[12px] text-muted"
-                    title={aiMode === 'agent' ? scopeHint : sqlLabel}>
-                    {aiMode === 'agent' ? scopeHint : sqlLabel}
-                  </span>
+                    <>
+                      <ExpertRoleSelect value={role} onChange={setRole} />
+                      <TaskScopePicker
+                        key={taskEpoch}
+                        scope={taskScope}
+                        items={connections}
+                        disabled={streaming || attachmentDraft.busy}
+                        open={picking}
+                        changeOpen={(open) => setEditingEpoch(open ? taskEpoch : undefined)}
+                        apply={(targets) => void applyScope(targets)}
+                      />
+                    </>
+                  ) : (
+                    <span
+                      className="ai-context-label min-w-0 flex-1 truncate text-[12px] text-muted"
+                      title={contextLabel}
+                    >
+                      {contextLabel}
+                    </span>
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <div className="relative flex items-center">
@@ -787,7 +975,9 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       onClick={() => setWarnOpen((open) => !open)}
                       aria-expanded={warnOpen}
                       aria-label="上下文占用与提醒阈值"
-                      className={`flex items-center gap-1 rounded px-1 py-0.5 text-[12px] transition-colors hover:bg-panel-soft ${
+                      className={`flex h-[22px] items-center gap-1.5 rounded-full bg-panel-soft pl-2 ${
+                        contextPercent === null ? 'pr-2' : 'pr-2.5'
+                      } text-[12px] leading-none transition-colors hover:bg-line ${
                         contextWarn ? 'text-amber-500' : 'text-muted'
                       }`}
                       title={
@@ -800,7 +990,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                     >
                       <ContextRing percent={contextPercent} warn={contextWarn} />
                       {contextPercent === null ? null : (
-                        <span className="whitespace-nowrap tabular-nums">上下文 {contextPercent}%</span>
+                        <span className="whitespace-nowrap font-medium tabular-nums">{contextPercent}%</span>
                       )}
                     </button>
                     {warnOpen ? (
@@ -865,7 +1055,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       aria-label="停止回复"
                       className="grid h-8 w-8 place-items-center rounded-full bg-danger-bg text-danger transition-colors hover:bg-danger-bg/80"
                     >
-                      <Square size={11} />
+                      <Square size={14} fill="currentColor" strokeWidth={0} />
                     </button>
                   ) : (
                     <button
@@ -899,14 +1089,10 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 {attachmentDraft.error}
               </p>
             ) : null}
-            <p className="mt-1 px-1 text-[12px] text-muted">
-              Enter 发送 · Shift + Enter 换行 · 支持拖入或粘贴附件
-              <span className="block" data-model-notice>
-                {aiMode === 'copilot' && activeSqlTab
-                  ? '将关联当前 SQL、选区和错误信息。'
-                  : aiMode === 'agent' ? '工具返回的内容可能用于模型分析。' : ''}
-                消息和附件可能发给所选模型。
-              </span>
+            <p className="mt-1 px-1 text-[11px] leading-4 text-muted" data-model-notice>
+              {aiMode === 'copilot'
+                ? copilotNotice
+                : aiMode === 'agent' ? '消息、附件和工具结果可能发给所选模型。' : '消息和附件可能发给所选模型。'}
             </p>
           </div>
         </>

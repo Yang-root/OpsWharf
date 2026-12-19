@@ -12,6 +12,7 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { aiEngine } from './ai/engine'
 import { registerAiController } from './controllers/ai.controller'
+import { registerActivityController } from './controllers/activity.controller'
 import { probeImageInput } from './ai/probe-image'
 import { registerIncidentController } from './controllers/incident.controller'
 import { stopIncidents } from './services/incident.service'
@@ -33,6 +34,7 @@ import { registerRedisController } from './controllers/redis.controller'
 import { registerScheduledController } from './controllers/scheduled.controller'
 import { registerScriptController } from './controllers/script.controller'
 import { registerServiceController } from './controllers/service.controller'
+import { registerTaskHistoryController } from './controllers/task-history.controller'
 import { registerWorkflowController } from './controllers/workflow.controller'
 import { registerRunbookController } from './controllers/runbook.controller'
 import { registerReleaseController } from './controllers/release.controller'
@@ -179,6 +181,7 @@ else void app.whenReady().then(async () => {
   registerScriptController(ipc)
   registerServiceController(ipc)
   registerWorkflowController(ipc)
+  registerTaskHistoryController(ipc)
   await recoverRunbooks().catch(() => console.error('手册历史恢复失败，请检查本地记录'))
   registerRunbookController(ipc)
   registerReleaseController(ipc)
@@ -187,6 +190,7 @@ else void app.whenReady().then(async () => {
   registerPostmortemController(ipc)
   registerKnowledgeController(ipc)
   registerAiController(ipc)
+  registerActivityController(ipc) // 欢迎页活跃热力图统计
   if (!headless) createWindow()
 
   void prepareAttachments()

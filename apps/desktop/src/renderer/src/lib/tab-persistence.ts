@@ -6,6 +6,7 @@ export interface PersistedSqlTab {
   readonly: boolean
   dialect: 'mysql' | 'postgres' | 'sqlite'
   sql: string
+  pinned?: boolean
 }
 
 export interface PersistedWorkspace {
@@ -30,7 +31,8 @@ function isPersistedTab(value: unknown): value is PersistedSqlTab {
     item.title.length > 0 &&
     typeof item.readonly === 'boolean' &&
     (item.dialect === 'mysql' || item.dialect === 'postgres' || item.dialect === 'sqlite') &&
-    typeof item.sql === 'string'
+    typeof item.sql === 'string' &&
+    (item.pinned === undefined || typeof item.pinned === 'boolean')
   )
 }
 

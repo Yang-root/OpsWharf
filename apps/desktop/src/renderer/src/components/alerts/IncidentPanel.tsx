@@ -35,7 +35,7 @@ async function read<T>(result: IncidentResult<T>) {
   return response.data
 }
 
-export function IncidentPanel() {
+export function IncidentPanel({ traceId }: { traceId?: string }) {
   const [state, setState] = useState<MonitorState>()
   const [panel, setPanel] = useState<'monitor' | 'auto' | 'topology'>()
   function switchPanel(next: NonNullable<typeof panel>) {
@@ -90,6 +90,10 @@ export function IncidentPanel() {
     void run(async () => {
       setState(await read(api().state()))
       const items = await list()
+      if (traceId) {
+        setDetail(await read(api().detail(traceId)))
+        return
+      }
       if (!position?.id) return
       if (!items.some(item => item.id === position.id)) {
         throw new IncidentError('原事件已不在当前列表，请重新选择。')
@@ -98,10 +102,10 @@ export function IncidentPanel() {
     }).finally(() => setRestored(true))
   }, [])
   useEffect(() => {
-    if (restored) useUiStore.setState({ incidentPosition: { query, id: detail?.id } })
+    if (restored && !traceId) useUiStore.setState({ incidentPosition: { query, id: detail?.id } })
   }, [restored, query, detail?.id])
   useEffect(() => {
-    if (restored && position?.id && destination?.section !== 'topology') {
+    if (!traceId && restored && position?.id && destination?.section !== 'topology') {
       document.querySelector('[data-incident-id][aria-pressed="true"]')?.scrollIntoView({block:'nearest'})
     }
   }, [restored])

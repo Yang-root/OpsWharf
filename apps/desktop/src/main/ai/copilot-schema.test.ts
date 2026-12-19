@@ -40,6 +40,17 @@ describe('pickHintedTables', () => {
   it('空提示返回空数组', () => {
     expect(pickHintedTables(tables, '   ')).toEqual([])
   })
+
+  it('支持去表名前缀与注释后缀的核心词匹配', () => {
+    const extra: SqlObjectTable[] = [
+      { name: 't_user', type: 'table', comment: '用户表' },
+      { name: 'tb_device', type: 'table' },
+      { name: 't1', type: 'table' }
+    ]
+    expect(pickHintedTables(extra, '帮我写个用户列表查询').map((item) => item.name)).toEqual(['t_user'])
+    expect(pickHintedTables(extra, '查看 device 状态').map((item) => item.name)).toEqual(['tb_device'])
+    expect(pickHintedTables(extra, '查 t1')).toEqual([])
+  })
 })
 
 describe('formatSchemaBlock', () => {
@@ -67,6 +78,34 @@ describe('formatSchemaBlock', () => {
     expect(text).toContain('### orders（订单）')
     expect(text).toContain('id int PK NOT NULL 订单编号')
     expect(text).toContain('amount decimal(10,2) NOT NULL 订单金额')
+    expect(text).toContain('已加载字段明细的表：orders；其他表仅有表名')
+    expect(text).toContain('禁止按表名或常见框架猜测字段')
+  })
+
+  it('没有字段明细时明确标注仅表名并禁止猜测', () => {
+    const text = formatSchemaBlock({
+      label: 'shop（MySQL）',
+      tables,
+      total: 3,
+      hinted: [],
+      columns: new Map()
+    })
+    expect(text).toContain('未加载任何表的字段明细（当前仅有表名）')
+    expect(text).toContain('写 SQL 前必须先查询表结构')
+    expect(text).not.toContain('###')
+  })
+
+  it('字段读取失败时列出失败表并提示禁止猜测', () => {
+    const text = formatSchemaBlock({
+      label: 'shop（MySQL）',
+      tables,
+      total: 3,
+      hinted: [tables[0]!, tables[2]!],
+      columns: new Map([['users', [column('id', { primaryKey: true })]]])
+    })
+    expect(text).toContain('已加载字段明细的表：users')
+    expect(text).toContain('以下表字段读取失败或为空，禁止猜测字段（需先查询表结构）：orders')
+    expect(text).not.toContain('### orders')
   })
 
   it('超过上限时截断字段与文本', () => {

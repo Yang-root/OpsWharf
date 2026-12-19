@@ -514,6 +514,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
       <div className="mx-3 mb-1 min-h-0 flex-1 overflow-hidden rounded-[20px] border border-line/70 bg-panel-inset transition-[border-color,box-shadow] focus-within:border-[var(--app-brand-focus)] focus-within:shadow-[0_0_0_3px_color-mix(in_oklab,var(--app-brand)_9%,transparent)]">
         <SqlEditor
           active={active}
+          dialect={tab.dialect}
           value={tab.sql}
           onChange={(value) => updateSql(tab.id, value)}
           onRun={handleRun}

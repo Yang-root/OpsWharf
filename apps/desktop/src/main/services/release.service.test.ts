@@ -447,6 +447,18 @@ describe('发布预览与执行', () => {
     expect(state.audits[0]).toMatchObject({ status: 'error' })
   })
 
+  it('应用内容变更或删除后旧预览不能部署', async () => {
+    const app = await saveReleaseApplication(appInput())
+    const input = { applicationId: app.id, imageTag: 'v2' }
+    const preview = await prepareRelease(input)
+    await saveReleaseApplication(appInput({ id: app.id, project: 'other' }))
+    await expect(executeRelease({ previewId: preview.previewId })).rejects.toThrow('应用配置已变化')
+    const changed = await prepareRelease(input)
+    await removeReleaseApplication(app.id)
+    await expect(executeRelease({ previewId: changed.previewId })).rejects.toThrow('发布应用不存在')
+    expect(state.executeInputs).toHaveLength(0)
+  })
+
   it('预览一次性使用', async () => {
     const app = await saveReleaseApplication(appInput())
     const preview = await prepareRelease({ applicationId: app.id, imageTag: 'v2' })

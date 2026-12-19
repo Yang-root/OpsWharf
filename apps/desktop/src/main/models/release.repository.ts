@@ -75,8 +75,9 @@ export async function writeReleaseApplications(items: ReleaseApplication[]): Pro
   await writeJsonFile(appsPath(), items)
 }
 
-export async function readReleaseRecords(): Promise<ReleaseRecord[]> {
+export async function readReleaseRecords(strict = false): Promise<ReleaseRecord[]> {
   const value = await readJsonFile<unknown>(recordsPath(), [])
+  if (strict && (!Array.isArray(value) || !value.every(isRecord))) throw Error('发布记录格式异常')
   return Array.isArray(value) ? value.filter(isRecord).map(normalizeRecord) : []
 }
 

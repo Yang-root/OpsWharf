@@ -434,7 +434,7 @@ export function ConnectionTree() {
             type="button"
             onClick={() => setBatchOpen(true)}
             title="批量多主机"
-            className="btn btn-ghost h-7 flex-1 px-1 text-[12px]"
+            className="btn btn-ghost h-7 flex-1 px-0.5 text-[12px]"
           >
             <List size={12} />
             批量操作
@@ -443,7 +443,7 @@ export function ConnectionTree() {
             type="button"
             onClick={() => void handleImportConfig()}
             title="导入连接配置（不含密码）"
-            className="btn btn-ghost h-7 flex-1 px-1 text-[12px]"
+            className="btn btn-ghost h-7 flex-1 px-0.5 text-[12px]"
           >
             <Upload size={12} />
             导入
@@ -452,7 +452,7 @@ export function ConnectionTree() {
             type="button"
             onClick={() => void handleExportConfig()}
             title="导出连接配置（不含密码）"
-            className="btn btn-ghost h-7 flex-1 px-1 text-[12px]"
+            className="btn btn-ghost h-7 flex-1 px-0.5 text-[12px]"
           >
             <Download size={12} />
             导出

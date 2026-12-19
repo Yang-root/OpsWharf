@@ -31,6 +31,8 @@ interface BaseTab {
   /** Tab 显示名，可重命名 */
   title: string
   readonly: boolean
+  /** 固定标签后禁止关闭，防止误删 */
+  pinned?: boolean
 }
 
 export interface PendingWrite {
@@ -87,6 +89,17 @@ export interface SqlTab extends BaseTab {
   optimizationCompareError: string | null
 }
 
+/** Redis 标签传给 Copilot 的只读快照：不包含键值内容和完整命令输出。 */
+export interface RedisCopilotContext {
+  db: number
+  pattern: string
+  command: string
+  selectedKey: string | null
+  selectedType: string | null
+  selectedTtl: number | null
+  error: string | null
+}
+
 export interface RedisTab extends BaseTab {
   kind: 'redis'
   db: number
@@ -94,6 +107,8 @@ export interface RedisTab extends BaseTab {
   pattern: string
   /** AI 每次请求扫描时递增，用于触发重新扫描 */
   scanNonce: number
+  /** 当前页面只读上下文快照，供 Copilot 使用 */
+  copilot: RedisCopilotContext
 }
 
 export interface SshTab extends BaseTab {
@@ -148,6 +163,7 @@ interface WorkspaceState {
     connection: ConnectionSummary,
     options?: { db?: number; pattern?: string }
   ) => void
+  updateRedisContext: (id: string, context: RedisCopilotContext) => void
   openSshTab: (connection: ConnectionSummary) => void
   openMongoTab: (connection: ConnectionSummary, options?: Partial<MongoRunSnapshot>) => void
   updateMongoTab: (
@@ -169,10 +185,14 @@ interface WorkspaceState {
   applyMongoHistory: (entry: MongoHistoryEntry) => void
   clearMongoHistory: () => void
   closeTab: (id: string) => void
-  closedSqlTabs: SqlTab[]
+  /** 最近关闭的标签（SQL / SSH / Redis / Mongo 全部记录），供「恢复标签」找回 */
+  closedTabs: WorkspaceTab[]
   restoreClosedTab: () => void
+  /** 一次性恢复全部已关闭的标签（欢迎页「恢复标签」按钮使用），按关闭先后正序回填，激活最后关闭的那个 */
+  restoreAllClosedTabs: () => void
   setActive: (id: string) => void
   renameTab: (id: string, title: string) => void
+  setTabPinned: (id: string, pinned: boolean) => void
   updateSql: (id: string, sql: string) => void
   updateSelection: (id: string, selection: string) => void
   /** 直接注入已执行结果，用于 AI 工具把数据落到结果表 */
@@ -218,6 +238,7 @@ function restoreSqlTab(item: PersistedSqlTab): SqlTab {
     connectionName: item.connectionName,
     title: item.title,
     readonly: item.readonly,
+    pinned: item.pinned === true,
     dialect: item.dialect,
     sql: item.sql,
     selection: '',
@@ -427,11 +448,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeId: restoredWorkspace.activeId,
   history: readStoredHistory(),
   mongoHistory: readStoredMongoHistory(),
-  closedSqlTabs: [],
+  closedTabs: [],
   restoreClosedTab: () => {
-    const [tab, ...remaining] = get().closedSqlTabs
+    const [tab, ...remaining] = get().closedTabs
     if (!tab) return
-    set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, closedSqlTabs: remaining }))
+    set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, closedTabs: remaining }))
+  },
+  restoreAllClosedTabs: () => {
+    const closed = get().closedTabs
+    if (closed.length === 0) return
+    set((state) => ({
+      tabs: [...state.tabs, ...closed.slice().reverse()],
+      activeId: closed[0].id,
+      closedTabs: []
+    }))
   },
 
   openSqlTab: (connection, forceNew = false) => {
@@ -499,6 +529,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ...source,
       id: `sql-${source.connectionId}-${tabSeq}`,
       title: uniqueTitle(get().tabs, `查询 ${tabSeq}`),
+      pinned: false,
       selection: '',
       result: null,
       error: null,
@@ -538,7 +569,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                   ...tab,
                   db: options.db ?? tab.db,
                   pattern: options.pattern ?? tab.pattern,
-                  scanNonce: tab.scanNonce + 1
+                  scanNonce: tab.scanNonce + 1,
+                  copilot: {
+                    ...tab.copilot,
+                    db: options.db ?? tab.db,
+                    pattern: options.pattern ?? tab.pattern
+                  }
                 }
               : tab
           ),
@@ -562,9 +598,40 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       readonly: connection.readonly,
       db,
       pattern: options?.pattern ?? '',
-      scanNonce: options ? 1 : 0
+      scanNonce: options ? 1 : 0,
+      copilot: {
+        db,
+        pattern: options?.pattern ?? '',
+        command: '',
+        selectedKey: null,
+        selectedType: null,
+        selectedTtl: null,
+        error: null
+      }
     }
     set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id }))
+  },
+
+  updateRedisContext: (id, context) => {
+    const tab = get().tabs.find((item) => item.id === id)
+    if (!tab || tab.kind !== 'redis') return
+    const current = tab.copilot
+    if (
+      current.db === context.db &&
+      current.pattern === context.pattern &&
+      current.command === context.command &&
+      current.selectedKey === context.selectedKey &&
+      current.selectedType === context.selectedType &&
+      current.selectedTtl === context.selectedTtl &&
+      current.error === context.error
+    ) {
+      return
+    }
+    set((state) => ({
+      tabs: state.tabs.map((item) =>
+        item.id === id && item.kind === 'redis' ? { ...item, copilot: context } : item
+      )
+    }))
   },
 
   openSshTab: (connection) => {
@@ -788,6 +855,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   closeTab: (id) => {
     const closing = get().tabs.find((tab) => tab.id === id)
     if (!closing) return
+    if (closing.pinned) {
+      notify('该标签已固定，请先右键取消固定后再关闭', 'info')
+      return
+    }
     if ((closing.kind === 'sql' && (closing.running || closing.paging || closing.writeBusy || closing.optimizationBusy || closing.optimizationCompareBusy)) || (closing.kind === 'mongo' && closing.running)) {
       notify('当前任务仍在运行，请完成后再关闭标签', 'info')
       return
@@ -800,9 +871,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         const next = tabs[index] ?? tabs[index - 1] ?? null
         activeId = next ? next.id : null
       }
-      return { tabs, activeId, closedSqlTabs: closing.kind === 'sql' ? [closing, ...state.closedSqlTabs.filter((tab) => tab.id !== id)].slice(0, 10) : state.closedSqlTabs }
+      return { tabs, activeId, closedTabs: [closing, ...state.closedTabs.filter((tab) => tab.id !== id)].slice(0, 10) }
     })
-    if (closing.kind === 'sql') notify('查询标签已关闭，可通过“恢复标签”或 Ctrl + Shift + T 找回', 'info')
+    notify('标签已关闭，可通过“恢复标签”或 Ctrl + Shift + T 找回', 'info')
   },
 
   setActive: (id) => set({ activeId: id }),
@@ -811,11 +882,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const text = title.trim().replace(/\s+/g, ' ').slice(0, 40)
     if (!text) return
     set((state) => ({
-      tabs: state.tabs.map((tab) =>
-        tab.id === id && tab.kind === 'sql' ? { ...tab, title: text } : tab
-      )
+      tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, title: text } : tab))
     }))
   },
+
+  setTabPinned: (id, pinned) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, pinned } : tab))
+    })),
 
   updateSql: (id, sql) => set((state) => ({ tabs: patchTab(state.tabs, id, { sql }) })),
 
@@ -1250,6 +1324,7 @@ useWorkspaceStore.subscribe((state) => {
         connectionName: tab.connectionName,
         title: tab.title,
         readonly: tab.readonly,
+        ...(tab.pinned ? { pinned: true } : {}),
         dialect: tab.dialect,
         sql: tab.sql.slice(0, 200_000)
       }))

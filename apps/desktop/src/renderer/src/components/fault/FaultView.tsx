@@ -1,3 +1,4 @@
+import { useUiStore } from '../../stores/ui.store'
 import { FaultAnalysis } from './FaultAnalysis'
 import { ProgressLine } from '../common/TaskProgress'
 import { countProgress } from '@shared/task-progress'
@@ -1054,6 +1055,8 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
 }
 
 export function FaultView() {
+  const position = useUiStore(s => s.alertPosition)
+  const ref = position.trace
   const events = useFaultStore((state) => state.events)
   const selectedId = useFaultStore((state) => state.selectedId)
   const detail = useFaultStore((state) => state.detail)
@@ -1110,6 +1113,9 @@ export function FaultView() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex items-center gap-2 border-b border-line bg-panel px-4 py-2.5">
+        {ref?.section === 'fault' && ref.targetId === selectedId && <button className="btn btn-secondary"
+          onClick={() => useUiStore.setState({view:'alerts',destination:undefined,
+            alertPosition:{ ...position, trace:{ ...ref, section:'trace', targetId:undefined } } })}>返回告警追溯</button>}
         <ShieldAlert size={16} className="text-brand" />
         <div>
           <h1 className="text-[13px] font-semibold text-ink">故障处理</h1>
