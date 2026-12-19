@@ -249,11 +249,11 @@ export function StorageGovernanceView() {
     <div className="mx-auto w-full max-w-[1180px] p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
+          <span className="brand-tile h-11 w-11 rounded-2xl">
             <HardDrive size={18} />
           </span>
           <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-ink">存储治理</h1>
+            <h1 className="text-page-title text-ink">存储治理</h1>
             <p className="mt-0.5 text-[12px] text-muted">
               只读盘点目录与增长，按有限规则列出清理候选；勾选后预览并审批执行，执行后复查。活跃文件与受保护数据不会进入候选。
             </p>
@@ -277,7 +277,7 @@ export function StorageGovernanceView() {
         </div>
       )}
 
-      <section className="mt-4 rounded-xl border border-line bg-panel p-3 shadow-[var(--app-shadow-card)]">
+      <section className="mt-4 rounded-2xl border border-line bg-panel p-3 shadow-[var(--app-shadow-card)]">
         <div className="grid gap-3 lg:grid-cols-[280px_minmax(0,1fr)]">
           <div className="space-y-2.5">
             <label className="block">
@@ -418,7 +418,7 @@ export function StorageGovernanceView() {
             </section>
           )}
 
-          <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
             <div className="border-b border-line px-4 py-3">
               <h2 className="text-[14px] font-semibold text-ink">目录采集</h2>
               <p className="mt-0.5 text-[12px] text-muted">失败与截断单独标记，不视为没有可清理内容</p>
@@ -471,7 +471,7 @@ export function StorageGovernanceView() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-line bg-panel p-3">
+          <section className="rounded-2xl border border-line bg-panel p-3">
             <p className="text-[12px] font-medium text-ink">保留规则</p>
             <div className="mt-2 grid gap-2 sm:grid-cols-3">
               {report.rules.map((rule) => (
@@ -489,7 +489,7 @@ export function StorageGovernanceView() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
               <div>
                 <h2 className="text-[14px] font-semibold text-ink">清理候选</h2>
@@ -655,7 +655,7 @@ export function StorageGovernanceView() {
           )}
 
           {result && (
-            <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+            <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
                 <div>
                   <h2 className="text-[14px] font-semibold text-ink">执行结果</h2>

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComposeDeployInput, DeployDetail } from '../../shared/api'
 import type { StoredConnection } from '../models/connection.repository'
+import { saveDeployRecord } from '../models/deploy.repository'
+import { connectSshClient } from '../connectors/ssh.connector'
 
 const state = vi.hoisted(() => ({
   connection: null as unknown as StoredConnection,
@@ -239,6 +241,21 @@ afterEach(() => {
 })
 
 describe('Compose 部署预览', () => {
+  it.each([
+    { host: 'other.invalid' }, { port: 2222 }, { username: 'another' },
+    { hostKeyFingerprint: 'SHA256:changed' }, { updatedAt: '2026-12-17T00:00:00.000Z' }
+  ])('同名同环境目标变化时作废预览 %o', async (change) => {
+    const preview = await prepareDeploy(deployInput())
+    const writes = state.writes.length
+    Object.assign(state.connection, change)
+    const request = { previewId: preview.previewId }
+    await expect(executeDeploy(request)).rejects.toThrow('重新预览')
+    await expect(executeDeploy(request)).rejects.toThrow('预览不存在')
+    expect(state.upCalls).toBe(0)
+    expect(state.writes).toHaveLength(writes)
+    expect((await prepareDeploy(deployInput())).contentHash).not.toBe(preview.contentHash)
+  })
+
   it('上传临时文件校验后清理，返回镜像、端口与哈希', async () => {
     const preview = await prepareDeploy(deployInput())
 
@@ -272,6 +289,19 @@ describe('Compose 部署预览', () => {
 })
 
 describe('Compose 部署执行', () => {
+  it('写入运行记录期间目标被替换，预检失败且不建立部署连接', async () => {
+    const preview = await prepareDeploy(deployInput())
+    vi.mocked(connectSshClient).mockClear()
+    vi.mocked(saveDeployRecord).mockImplementationOnce(async () => {
+      state.connection = baseConnection({ host: 'replaced.invalid' })
+    })
+    const { deployId } = await executeDeploy({ previewId: preview.previewId })
+    await waitForDeploy(deployId)
+    expect((await getDeployDetail(deployId)).status).toBe('failed')
+    expect(connectSshClient).not.toHaveBeenCalled()
+    expect(state.upCalls).toBe(0)
+  })
+
   it('成功部署：步骤完成、实时输出、删除 .env、写审计', async () => {
     const preview = await prepareDeploy(deployInput())
     const { deployId } = await executeDeploy({ previewId: preview.previewId })

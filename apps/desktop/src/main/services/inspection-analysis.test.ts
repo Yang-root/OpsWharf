@@ -49,6 +49,12 @@ function report(items: InspectionReportItem[]): InspectionReport {
 }
 
 describe('确定性异常识别', () => {
+  it('正常退出或缺失退出码不自动触发故障', () => {
+    const containers = ['Exited (0) 1 hour ago', 'unknown'].map(status =>
+      container({ state: 'exited', status, health: 'none' }))
+    expect(detectInspectionAnomalies(report([item({containers})]))).toEqual([])
+  })
+
   it('健康容器不报异常', () => {
     expect(detectInspectionAnomalies(report([item()]))).toEqual([])
   })
@@ -59,7 +65,7 @@ describe('确定性异常识别', () => {
         item({
           containers: [
             container({ id: 'c1', name: 'bad-health', health: 'unhealthy' }),
-            container({ id: 'c2', name: 'exited', state: 'exited' }),
+            container({ id: 'c2', name: 'exited', state: 'exited', status: 'Exited (1)' }),
             container({ id: 'c3', name: 'dead', state: 'dead' }),
             container({ id: 'c4', name: 'restarting', state: 'restarting' })
           ]

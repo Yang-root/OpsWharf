@@ -67,7 +67,7 @@ function AuditEntryCard({
   showSession: boolean
 }) {
   return (
-    <div className="rounded-lg border border-line bg-panel p-2">
+    <div className="rounded-xl bg-panel-soft/60 p-2.5">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="chip chip-brand shrink-0">{SOURCE_LABEL[record.source]}</span>
         <span className="min-w-0 truncate text-[12px] font-medium text-ink">{record.tool}</span>
@@ -198,7 +198,7 @@ export function AiAuditDialog({ mode, onClose }: AiAuditDialogProps) {
   const modeLabel = mode === 'agent' ? 'Agent' : 'Copilot'
 
   return (
-    <div className="absolute inset-x-0 bottom-0 top-12 z-30 flex flex-col border-t border-line bg-panel shadow-xl">
+    <div className="absolute inset-x-0 bottom-0 top-12 z-30 flex flex-col border-t border-line bg-panel shadow-[var(--app-shadow-pop)]">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3">
         <History size={13} className="shrink-0 text-brand" />
         <p className="shrink-0 text-[12px] font-semibold text-ink">会话审计与回溯</p>

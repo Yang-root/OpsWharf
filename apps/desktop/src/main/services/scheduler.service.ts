@@ -1,22 +1,25 @@
+import { needsCatchUp } from './worker.model'
 import { randomUUID } from 'node:crypto'
 import { Cron } from 'croner'
 import { BrowserWindow } from 'electron'
 import type {
   InspectionReport,
+  NodeEvent,
   ScheduledAnalysis,
   ScheduledChangeEvent,
   ScheduledCronPreview,
   ScheduledFaultOutcome,
   ScheduledRunAccepted,
-  ScheduledRunQueryInput,
   ScheduledRunRecord,
   ScheduledTask,
   ScheduledTaskInput,
   ScheduledTaskToggleInput,
   ScheduledRunTrigger
 } from '../../shared/api'
-import { readConnections } from '../models/connection.repository'
+import { readConnections, withConnections } from '../models/connection.repository'
 import {
+  checkpointRun,
+  reconcileRuns,
   MAX_RUN_HISTORY,
   readScheduledRuns,
   readScheduledTasks,
@@ -40,6 +43,10 @@ import {
 const jobs = new Map<string, Cron>()
 const activeRuns = new Map<string, number>()
 let started = false
+let draining = false
+const inFlight = new Set<Promise<void>>()
+type NodeLog = (event: NodeEvent) => void
+let nodeLog: NodeLog | undefined
 
 /** 触发检查与并发额度占用串行化，避免同一任务被同时启动多次。 */
 let startQueue: Promise<unknown> = Promise.resolve()
@@ -75,6 +82,7 @@ function computeNextRunAt(task: StoredScheduledTask): string | null {
 function buildTask(task: StoredScheduledTask, runs: ScheduledRunRecord[]): ScheduledTask {
   const lastRun = runs.find((item) => item.taskId === task.id) ?? null
   return {
+    workspaceOnly: !!task.localRevisions,
     id: task.id,
     name: task.name,
     templateId: task.templateId,
@@ -85,6 +93,7 @@ function buildTask(task: StoredScheduledTask, runs: ScheduledRunRecord[]): Sched
     maxRetries: task.maxRetries,
     concurrency: task.concurrency,
     aiAnalysis: task.aiAnalysis,
+    catchUp: task.catchUp === true,
     autoFault: task.autoFault,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
@@ -114,10 +123,13 @@ function scheduleJob(task: StoredScheduledTask): void {
   jobs.set(task.id, job)
 }
 
-export async function startScheduler(): Promise<void> {
+export async function startScheduler(log?: NodeLog): Promise<void> {
   if (started) return
+  nodeLog = log
+  draining = false
   started = true
   try {
+    await reconcileRuns()
     const tasks = await readScheduledTasks()
     for (const task of tasks) scheduleJob(task)
   } catch (error) {
@@ -127,8 +139,25 @@ export async function startScheduler(): Promise<void> {
 }
 
 export function stopScheduler(): void {
+  nodeLog = undefined
   for (const taskId of [...jobs.keys()]) unscheduleJob(taskId)
   started = false
+}
+
+/** 停止新增触发，等待已占用的启动锁和进行中的结果归档。超时由下次启动核对。 */
+export async function drainScheduler(ms = 8000): Promise<boolean> {
+  draining = true
+  stopScheduler()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      startQueue.then(async () => {
+        await Promise.allSettled([...inFlight])
+        return true
+      }),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), ms) })
+    ])
+  } finally { clearTimeout(timer) }
 }
 
 async function appendRun(record: ScheduledRunRecord): Promise<void> {
@@ -172,10 +201,28 @@ function toRunRecord(
   }
 }
 
-async function executeRun(task: StoredScheduledTask, trigger: ScheduledRunTrigger): Promise<void> {
-  const startedMs = Date.now()
-  const startedAt = new Date(startedMs).toISOString()
+// 仅在启动锁内调用。保存失败时直接向调用者报错，不占用并发额度。
+async function beginRun(task: StoredScheduledTask, trigger: ScheduledRunTrigger) {
+  if (draining) throw new Error('调度器正在停止')
+  const log = nodeLog
+  if (log && (trigger === 'manual' || !task.enabled || !findInspectionTemplate(task.templateId))) {
+    throw new Error('独立巡检只执行已启用的内置定时任务')
+  }
+  const checkpoint = toRunRecord(task, trigger, new Date().toISOString(), 0, {
+    status: 'failed', attempts: 0, successCount: 0, failureCount: 0, items: []
+  })
+  await checkpointRun(checkpoint)
+  activeRuns.set(task.id, (activeRuns.get(task.id) ?? 0) + 1)
+  broadcastChange({ type: 'tasks', taskId: task.id })
+  const done = executeRun(task, checkpoint, log)
+  inFlight.add(done)
+  void done.then(() => inFlight.delete(done), () => { inFlight.delete(done); log?.('storageError') })
+  return { done }
+}
 
+async function executeRun(task: StoredScheduledTask, checkpoint: ScheduledRunRecord, log?: NodeLog): Promise<void> {
+  const { trigger, startedAt } = checkpoint
+  const startedMs = Date.parse(startedAt)
   try {
     let record: ScheduledRunRecord
     let report: InspectionReport | null = null
@@ -186,20 +233,21 @@ async function executeRun(task: StoredScheduledTask, trigger: ScheduledRunTrigge
         task.connectionIds,
         task.maxRetries,
         {
-          execute: (templateId, connectionIds) => runInspection({ templateId, connectionIds })
+          execute: (templateId, connectionIds) => runInspection({ templateId, connectionIds }, task.localRevisions)
         }
       )
       report = outcome.report
+      if (outcome.attempts > 1) log?.('retry')
       const extras: {
         analysis?: ScheduledAnalysis
         faults?: ScheduledFaultOutcome
       } = {}
       // AI 分析只补充说明，失败不改变巡检状态
-      if (task.aiAnalysis) {
+      if (!log && trigger !== 'recovery' && task.aiAnalysis) {
         extras.analysis = await analyzeScheduledRun(report)
       }
       // 异常转故障事件只处理容器健康巡检，失败同样不改变巡检状态
-      if (task.autoFault && findInspectionTemplate(task.templateId)?.supportsFault) {
+      if (!log && trigger !== 'recovery' && task.autoFault && findInspectionTemplate(task.templateId)?.supportsFault) {
         try {
           extras.faults = await handleInspectionFaults({ report, taskName: task.name })
         } catch (error) {
@@ -221,26 +269,35 @@ async function executeRun(task: StoredScheduledTask, trigger: ScheduledRunTrigge
       })
     } catch (error) {
       batchFailure = true
+      const failedItems = task.localRevisions ? task.connectionIds.map(connectionId => ({
+        connectionId, name: connectionId, ok: false, durationMs: 0,
+        error: '巡检未完成，请核对连接、模板及任务配置'
+      })) : []
       record = toRunRecord(task, trigger, startedAt, Date.now() - startedMs, {
         status: 'failed',
         attempts: 0,
         successCount: 0,
-        failureCount: 0,
+        failureCount: failedItems.length,
         message: error instanceof Error ? error.message : String(error),
-        items: []
+        items: failedItems
       })
     }
 
+    record.id = checkpoint.id
     await appendRun(record)
+    log?.(record.status === 'success' ? 'success' : 'failed')
+    if (task.localRevisions) return
 
     try {
       await evaluateAlertsForRun({
+        independent: Boolean(log),
         record,
         report,
         batchFailure,
         connectionIds: task.connectionIds
       })
     } catch (error) {
+      log?.('alertError')
       console.error('告警规则评估失败', error instanceof Error ? error.message : error)
     }
   } finally {
@@ -254,7 +311,7 @@ async function executeRun(task: StoredScheduledTask, trigger: ScheduledRunTrigge
 async function triggerScheduledTask(taskId: string): Promise<void> {
   await withStartLock(async () => {
     const task = (await readScheduledTasks()).find((item) => item.id === taskId)
-    if (!task || !task.enabled) return
+    if (!started || !task || !task.enabled) return
 
     const current = activeRuns.get(taskId) ?? 0
     if (current >= task.concurrency) {
@@ -271,12 +328,34 @@ async function triggerScheduledTask(taskId: string): Promise<void> {
       return
     }
 
-    activeRuns.set(taskId, current + 1)
-    broadcastChange({ type: 'tasks', taskId })
-    void executeRun(task, 'schedule').catch((error) => {
+    const { done } = await beginRun(task, 'schedule')
+    void done.catch((error) => {
       console.error('定时任务执行失败', error instanceof Error ? error.message : error)
     })
   })
+}
+
+export async function recoverScheduledGap(from: string, until: Date): Promise<string[]> {
+  const recovered: string[] = []
+  const candidates = (await readScheduledTasks()).filter(task => needsCatchUp(task, from, until))
+  for (const candidate of candidates) {
+    // 逐项补检，等待期间不占用调度锁。重新确认任务仍启用，避免重放旧配置。
+    const accepted = await withStartLock(async () => {
+      if (!started || activeRuns.has(candidate.id)) return
+      const task = (await readScheduledTasks()).find(item => item.id === candidate.id)
+      if (!task || task.updatedAt !== candidate.updatedAt) return
+      const latest = (await readScheduledRuns())
+        .filter(run => run.taskId === task.id && run.status !== 'skipped')
+        .map(run => run.startedAt).sort().pop()
+      if (!needsCatchUp(task, from, until, latest)) return
+      return { name: task.name, ...await beginRun(task, 'recovery') }
+    })
+    if (accepted) {
+      await accepted.done
+      recovered.push(accepted.name)
+    }
+  }
+  return recovered
 }
 
 export async function listScheduledTasks(): Promise<ScheduledTask[]> {
@@ -284,7 +363,9 @@ export async function listScheduledTasks(): Promise<ScheduledTask[]> {
   return tasks.map((task) => buildTask(task, runs))
 }
 
-export async function saveScheduledTask(input: ScheduledTaskInput): Promise<ScheduledTask> {
+export async function saveScheduledTask(input: ScheduledTaskInput, guard?: {
+  revisions: Record<string,string>; check: () => Promise<void>
+}): Promise<ScheduledTask> {
   const normalized = normalizeTaskInput(input)
   const template = findInspectionTemplate(normalized.templateId)
   if (!template) throw new Error('巡检模板不存在')
@@ -305,12 +386,26 @@ export async function saveScheduledTask(input: ScheduledTaskInput): Promise<Sche
   const now = new Date().toISOString()
   const saved = await withStoreLock(async () => {
     const tasks = await readScheduledTasks()
+    const existing = tasks.find(t => t.id === input.id)
+    const local = !!guard || !!existing?.localRevisions
+    if (local && (normalized.aiAnalysis || normalized.autoFault || normalized.catchUp)) {
+      throw new Error('仅工作台计划不支持 AI 分析、自动处置或补跑')
+    }
+    if (guard && input.id) throw new Error('创建计划不能修改已有任务')
+    if (guard && tasks.some(t => t.templateId === normalized.templateId &&
+      t.cron === normalized.cron && t.connectionIds.length === normalized.connectionIds.length &&
+      t.connectionIds.every(id => normalized.connectionIds.includes(id)))) {
+      throw new Error('相同目标、模板和时间的计划已存在，请在定时任务中查看')
+    }
+    const localRevisions = local ? Object.fromEntries(normalized.connectionIds.map(id =>
+      [id, byId.get(id)!.updatedAt])) : undefined
 
     if (input.id) {
       const index = tasks.findIndex((item) => item.id === input.id)
       if (index < 0) throw new Error('任务不存在')
       const updated: StoredScheduledTask = {
         ...tasks[index],
+        localRevisions,
         ...normalized,
         updatedAt: now
       }
@@ -321,22 +416,39 @@ export async function saveScheduledTask(input: ScheduledTaskInput): Promise<Sche
 
     const created: StoredScheduledTask = {
       id: randomUUID(),
+      localRevisions,
       ...normalized,
       createdAt: now,
       updatedAt: now
     }
     tasks.push(created)
-    await writeScheduledTasks(tasks)
+    if (guard) {
+      await withConnections(async fresh => {
+        for (const id of normalized.connectionIds) {
+          const revision = fresh.find(c => c.id === id)?.updatedAt
+          if (!revision || revision !== guard.revisions[id] || revision !== localRevisions?.[id])
+            throw new Error('巡检目标已变更，请重新确认')
+        }
+        await guard.check()
+        await writeScheduledTasks(tasks)
+      })
+    } else await writeScheduledTasks(tasks)
     return created
   })
 
   scheduleJob(saved)
   broadcastChange({ type: 'tasks', taskId: saved.id })
+  if (guard) return buildTask(saved, [])
   const runs = await readScheduledRuns()
   return buildTask(saved, runs)
 }
 
 export async function removeScheduledTask(id: string): Promise<void> {
+  return withStartLock(() => removeIdleTask(id))
+}
+
+async function removeIdleTask(id: string) {
+  if (activeRuns.has(id)) throw new Error('任务运行中，请结束后再删除')
   await withStoreLock(async () => {
     const tasks = await readScheduledTasks()
     const remaining = tasks.filter((item) => item.id !== id)
@@ -391,28 +503,15 @@ export async function runScheduledTaskNow(id: string): Promise<ScheduledRunAccep
       }
     }
 
-    activeRuns.set(id, current + 1)
-    broadcastChange({ type: 'tasks', taskId: id })
-    void executeRun(task, 'manual').catch((error) => {
+    const { done } = await beginRun(task, 'manual')
+    void done.catch((error) => {
       console.error('定时任务执行失败', error instanceof Error ? error.message : error)
     })
     return { accepted: true }
   })
 }
 
-export async function listScheduledRuns(
-  input?: ScheduledRunQueryInput
-): Promise<ScheduledRunRecord[]> {
-  const runs = await readScheduledRuns()
-  const filtered = input?.taskId ? runs.filter((item) => item.taskId === input.taskId) : runs
-
-  const rawLimit = input?.limit
-  const limit =
-    typeof rawLimit === 'number' && Number.isFinite(rawLimit)
-      ? Math.min(MAX_RUN_HISTORY, Math.max(1, Math.trunc(rawLimit)))
-      : 50
-  return filtered.slice(0, limit)
-}
+export { listScheduledRuns } from '../models/scheduled-task.repository'
 
 export function previewScheduledCron(cron: string): ScheduledCronPreview {
   const preview = previewCronExpression(cron)

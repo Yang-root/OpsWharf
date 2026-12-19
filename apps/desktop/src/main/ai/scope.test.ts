@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { assertInScope, isInScope, normalizeScope } from './scope'
 
 describe('scope', () => {
-  it('不传作用域表示不限制', () => {
-    expect(normalizeScope(undefined)).toBeNull()
+  it('缺省不授权，显式内部 null 保持原语义', () => {
+    expect(isInScope(normalizeScope(undefined),'any')).toBe(false)
     expect(isInScope(null, 'any')).toBe(true)
   })
 

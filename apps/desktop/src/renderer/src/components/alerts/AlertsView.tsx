@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Layers,
   Loader2,
+  Send,
   Pause,
   Pencil,
   Play,
@@ -20,6 +21,9 @@ import {
   describeAlertCondition
 } from '@shared/alert-meta'
 import { useAlertsStore } from '../../stores/alerts.store'
+import { FeishuPanel } from './FeishuPanel'
+import { IncidentPanel } from './IncidentPanel'
+import { useUiStore } from '../../stores/ui.store'
 import { AlertRuleDialog } from './AlertRuleDialog'
 import { AlertCorrelationDialog } from './AlertCorrelationDialog'
 
@@ -104,6 +108,22 @@ export function AlertsView() {
   const clearNotice = useAlertsStore((s) => s.clearNotice)
 
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [feishuOpen, setFeishuOpen] = useState(false)
+  const [incidentsOpen, setIncidentsOpen] = useState(() => !!useUiStore.getState().incidentPosition)
+  function togglePanel(name: 'incidents' | 'feishu') {
+    const showIncidents = name === 'incidents' && !incidentsOpen
+    if (destination?.section === 'topology') useUiStore.getState().setView('alerts')
+    if (!showIncidents) useUiStore.setState({ incidentPosition: undefined })
+    setIncidentsOpen(showIncidents)
+    setFeishuOpen(name === 'feishu' && !feishuOpen)
+  }
+  const destination = useUiStore(s => s.destination)
+  useEffect(() => {
+    if (destination?.section === 'topology') {
+      setIncidentsOpen(true)
+      setFeishuOpen(false)
+    }
+  }, [destination])
   const [analysisOpen, setAnalysisOpen] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
@@ -140,18 +160,22 @@ export function AlertsView() {
     <div className="mx-auto w-full max-w-[1180px] p-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand">
+          <span className="brand-tile h-11 w-11 rounded-2xl">
             <Bell size={18} />
           </span>
           <div>
-            <h1 className="text-[18px] font-semibold tracking-tight text-ink">告警与通知</h1>
+            <h1 className="text-page-title text-ink">告警与通知</h1>
             <p className="mt-0.5 text-[12px] text-muted">
               定时巡检结束后按阈值判定并生成站内通知；只读取巡检结果，不执行任何语句。
             </p>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button type="button" className="btn btn-secondary h-8 px-3 text-[12px]" aria-expanded={incidentsOpen}
+            onClick={() => togglePanel('incidents')}><AlertCircle size={13} />事件中心</button>
+          <button type="button" className="btn btn-secondary h-8 px-3 text-[12px]" aria-expanded={feishuOpen}
+            onClick={() => togglePanel('feishu')}><Send size={13} />飞书通知</button>
           <button
             type="button"
             onClick={() => setAnalysisOpen(true)}
@@ -180,6 +204,8 @@ export function AlertsView() {
           </button>
         </div>
       </header>
+      {feishuOpen && <FeishuPanel />}
+      {incidentsOpen && <IncidentPanel />}
 
       {error && (
         <div className="mt-4 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">
@@ -203,7 +229,7 @@ export function AlertsView() {
       )}
 
       <div className="mt-5 grid gap-4 xl:grid-cols-[350px_minmax(0,1fr)]">
-        <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+        <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
           <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
             <div>
               <h2 className="text-[14px] font-semibold text-ink">阈值规则</h2>
@@ -325,7 +351,7 @@ export function AlertsView() {
           </div>
         </section>
 
-        <section className="rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
+        <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
             <div className="flex items-center gap-2">
               <Bell size={13} className="text-muted" />

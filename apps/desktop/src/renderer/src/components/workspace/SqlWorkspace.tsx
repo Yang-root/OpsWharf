@@ -347,14 +347,14 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
 
   return (
     <div ref={containerRef} className="sql-workspace relative flex h-full min-w-0 flex-col">
-      <div ref={toolbarRef} className="sql-toolbar relative flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-3 py-2">
+      <div ref={toolbarRef} className="sql-toolbar relative flex min-h-12 shrink-0 flex-wrap items-center gap-2 bg-panel px-4 pb-1 pt-2">
         <span className={`conn-icon conn-icon-${tab.dialect} h-7 w-7`}>
           <Database size={14} />
         </span>
         <div className="sql-toolbar-heading min-w-0 flex-1" title={`${tab.connectionName} · ${connection?.database || '默认数据库'}`}>
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[12px] font-medium text-ink">{tab.connectionName}</span>
-            {connection?.env === 'prod' && <span className="chip border-danger/30 bg-danger/10 text-danger">生产</span>}
+            <span className="truncate text-[13px] font-medium text-ink">{tab.connectionName}</span>
+            {connection?.env === 'prod' && <span className="chip chip-danger">生产</span>}
             <span className={`chip ${tab.readonly ? 'chip-success' : 'chip-warn'}`}>
               {tab.readonly ? '只读' : '可写'}
             </span>
@@ -369,7 +369,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
           </span>
         </div>
 
-        <div className="sql-toolbar-actions ml-auto flex shrink-0 items-center justify-end gap-1">
+        <div className="sql-toolbar-actions ml-auto flex shrink-0 items-center justify-end gap-0.5">
           <button type="button" data-sql-popover-trigger="objects" aria-expanded={objectsOpen} onClick={() => { setObjectsOpen((open) => !open); setHistoryOpen(false); setSnippetsOpen(false); closeSqlOptimization(tab.id) }} className={`btn btn-ghost ${objectsOpen ? 'is-active' : ''}`}><FolderTree size={14} />对象浏览</button>
           <button type="button" data-sql-popover-trigger="history" aria-expanded={historyOpen} className={`btn btn-ghost sql-extra-action ${historyOpen ? 'is-active' : ''}`} onClick={toggleHistory}><History size={14} />历史</button>
           <ActionMenu label="导出" icon={<Download size={14} />} disabled={!result || exportRows.length === 0}>
@@ -434,7 +434,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
           ref={historyPanelRef}
           role="region"
           aria-label="查询历史"
-          className="absolute right-3 z-30 flex w-[min(420px,calc(100%-24px))] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-pop)]"
+          className="absolute right-3 z-30 flex w-[min(420px,calc(100%-24px))] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-pop)]"
           style={{ top: popoverBounds.top, maxHeight: popoverBounds.height }}
         >
           <div className="flex shrink-0 items-center justify-between border-b border-line px-3 py-2">
@@ -511,7 +511,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
         </p>
       )}
 
-      <div className="min-h-0 flex-1 bg-panel">
+      <div className="mx-3 mb-1 min-h-0 flex-1 overflow-hidden rounded-[20px] border border-line/70 bg-panel-inset transition-[border-color,box-shadow] focus-within:border-[var(--app-brand-focus)] focus-within:shadow-[0_0_0_3px_color-mix(in_oklab,var(--app-brand)_9%,transparent)]">
         <SqlEditor
           active={active}
           value={tab.sql}
@@ -535,15 +535,15 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
           persistResultHeight(DEFAULT_RESULT_HEIGHT)
         }}
       >
-        <span className="h-px w-full bg-line transition-colors group-hover:bg-brand/40" />
-        <span className="pointer-events-none absolute h-1 w-7 rounded-full bg-line-strong transition-colors group-hover:bg-brand/60" />
+        <span className="h-px w-full bg-transparent transition-colors group-hover:bg-brand/30" />
+        <span className="pointer-events-none absolute h-1 w-8 rounded-full bg-line-strong transition-colors group-hover:bg-brand/60" />
       </div>
 
       <div
-        className="flex min-h-[150px] shrink-0 flex-col border-t border-line bg-panel"
+        className="mx-3 mb-3 flex min-h-[150px] shrink-0 flex-col overflow-hidden rounded-[22px] border border-line/80 bg-panel"
         style={{ height: `${resultHeight}%` }}
       >
-        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3">
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line/70 bg-panel px-3">
           <Table2 size={13} className="text-muted" />
           <span className="text-[12px] font-medium text-ink">结果</span>
           {tab.scriptResults && (
@@ -633,7 +633,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
         </div>
 
         {!tab.error && result && tab.resultView === 'table' && (
-          <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-3 py-1.5">
+          <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-b border-line/70 px-3 py-2">
             <Filter size={11} className="shrink-0 text-muted" />
             <select
               value={tab.filter?.column ?? ''}
@@ -705,11 +705,15 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
             </div>
           </div>
         ) : !result ? (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-center">
-            <div className="grid h-9 w-9 place-items-center rounded-xl bg-panel-soft text-muted">
-              {tab.running ? <Loader2 size={16} className="animate-spin" /> : <Table2 size={16} />}
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 text-center">
+            <div
+              className={`mb-1.5 grid h-12 w-12 place-items-center rounded-2xl ${
+                tab.running ? 'brand-tile' : 'tone-blue'
+              }`}
+            >
+              {tab.running ? <Loader2 size={18} className="animate-spin" /> : <Table2 size={18} />}
             </div>
-            <p className="text-[12px] text-muted">
+            <p className="text-body font-medium text-ink">
               {tab.running ? '正在执行查询…' : '运行查询后在此显示结果'}
             </p>
             {!tab.running && (
@@ -729,9 +733,9 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
           <>
             <div className="min-h-0 flex-1 overflow-auto">
               <table className="min-w-full border-collapse text-[12px]">
-                <thead className="sticky top-0 z-10 bg-panel-soft">
+                <thead className="sticky top-0 z-10 bg-panel-soft/90 backdrop-blur-sm">
                   <tr>
-                    <th className="w-10 whitespace-nowrap border-b border-line px-3 py-2 text-right text-[12px] font-medium text-muted">
+                    <th className="w-10 whitespace-nowrap border-b border-line/70 px-3 py-2.5 text-right text-[12px] font-medium text-muted">
                       #
                     </th>
                     {result.columns.map((column) => {
@@ -744,7 +748,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
                       return (
                         <th
                           key={column}
-                          className="whitespace-nowrap border-b border-line px-3 py-2 text-left text-[12px] font-medium text-muted"
+                          className="whitespace-nowrap border-b border-line/70 px-3 py-2.5 text-left text-[12px] font-medium text-muted"
                         >
                           <button
                             type="button"
@@ -767,7 +771,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
                   {viewRows.map((row, rowIndex) => (
                     <tr
                       key={rowIndex}
-                      className="border-b border-line/50 transition-colors hover:bg-panel-soft/60"
+                      className="border-b border-line/50 transition-colors hover:bg-panel-soft/80"
                     >
                       <td className="px-3 py-[7px] text-right font-mono text-[12px] text-muted">
                         {page ? page.offset + rowIndex + 1 : rowIndex + 1}
@@ -806,7 +810,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
               )}
             </div>
 
-            <div className="sql-result-footer flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line px-3 py-1.5 text-[12px] text-muted">
+            <div className="sql-result-footer flex min-h-9 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/70 px-3 py-2 text-[12px] text-muted">
               <span className="whitespace-nowrap">
                 {page && page.offset > 0
                   ? `第 ${page.offset + 1}–${page.offset + result.rows.length} 行`
@@ -826,7 +830,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
                       type="button"
                       onClick={() => void fetchPage(tab.id, Math.max(0, page.offset - page.limit))}
                       disabled={page.offset === 0 || tab.paging}
-                      className="flex h-6 items-center gap-0.5 rounded border border-line px-1.5 text-[12px] text-muted transition-colors hover:bg-panel-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                      className="flex h-6 items-center gap-0.5 rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] px-2 text-[12px] text-muted shadow-[var(--app-shadow-card)] transition-colors hover:bg-panel-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <ChevronLeft size={10} />
                       上一页
@@ -838,7 +842,7 @@ export function SqlWorkspace({ tab, active = true }: SqlWorkspaceProps) {
                       type="button"
                       onClick={() => void fetchPage(tab.id, page.offset + page.limit)}
                       disabled={!page.hasMore || tab.paging}
-                      className="flex h-6 items-center gap-0.5 rounded border border-line px-1.5 text-[12px] text-muted transition-colors hover:bg-panel-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+                      className="flex h-6 items-center gap-0.5 rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] px-2 text-[12px] text-muted shadow-[var(--app-shadow-card)] transition-colors hover:bg-panel-soft hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {tab.paging && <Loader2 size={10} className="animate-spin" />}
                       下一页

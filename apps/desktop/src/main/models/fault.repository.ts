@@ -4,9 +4,9 @@ import { app } from 'electron'
 import type {
   FaultEventDetail,
   FaultEventQueryInput,
-  FaultEventStatus,
   FaultPolicy
 } from '../../shared/api'
+import { withConfigLock } from './config-lock'
 import { readJsonFile, writeJsonFile } from './json-file'
 import {
   FAULT_EVENT_MAX,
@@ -14,19 +14,7 @@ import {
   isTerminalFaultStatus,
   sortFaultEvents,
   type StoredFaultPolicy
-} from '../services/fault.model'
-
-const VALID_STATUS: readonly FaultEventStatus[] = [
-  'open',
-  'diagnosing',
-  'waiting-confirm',
-  'recovering',
-  'verifying',
-  'recovered',
-  'failed',
-  'stopped',
-  'interrupted'
-]
+} from '../domain/fault-history'
 
 let writeQueue: Promise<void> = Promise.resolve()
 
@@ -45,7 +33,7 @@ async function policiesPath(): Promise<string> {
 }
 
 function enqueue(task: () => Promise<void>): Promise<void> {
-  const next = writeQueue.then(task)
+  const next = writeQueue.then(() => withConfigLock('fault-events', task))
   writeQueue = next.catch(() => {})
   return next
 }
@@ -57,7 +45,7 @@ function isFaultEvent(value: unknown): value is FaultEventDetail {
     typeof item.id === 'string' &&
     typeof item.connectionId === 'string' &&
     typeof item.status === 'string' &&
-    VALID_STATUS.includes(item.status as FaultEventStatus) &&
+    (isActiveFaultStatus(item.status) || isTerminalFaultStatus(item.status)) &&
     Array.isArray(item.evidence) &&
     Array.isArray(item.findings) &&
     Array.isArray(item.timeline)
@@ -65,26 +53,20 @@ function isFaultEvent(value: unknown): value is FaultEventDetail {
 }
 
 async function readAllEvents(): Promise<FaultEventDetail[]> {
-  try {
-    const value = await readJsonFile<unknown>(await eventsPath(), [])
-    if (!Array.isArray(value)) return []
-    return value.filter(isFaultEvent)
-  } catch {
-    // 文件损坏不应拖垮主进程；保留空历史，后续写入重建
-    return []
+  const value = await readJsonFile<unknown>(await eventsPath(), [])
+  if (!Array.isArray(value) || !value.every(isFaultEvent) ||
+      new Set(value.map(item => item.id)).size !== value.length) {
+    throw new Error('故障历史损坏，已停止写入，请恢复 fault-events.json 备份')
   }
+  return value
 }
 
-/** 进行中事件优先保留，剩余名额留给最新终态事件。 */
+/** 全部保留进行中事件，只有终态历史受数量限制。 */
 function capEvents(records: FaultEventDetail[]): FaultEventDetail[] {
   const sorted = sortFaultEvents(records)
   if (sorted.length <= FAULT_EVENT_MAX) return sorted
-  const active = sorted.filter((item) => isActiveFaultStatus(item.status)).slice(0, FAULT_EVENT_MAX)
-  const remaining = FAULT_EVENT_MAX - active.length
-  const terminal = sorted
-    .filter((item) => isTerminalFaultStatus(item.status))
-    .slice(0, Math.max(0, remaining))
-  return sortFaultEvents([...active, ...terminal])
+  let terminal = 0
+  return sorted.filter(item => isActiveFaultStatus(item.status) || ++terminal <= FAULT_EVENT_MAX)
 }
 
 /** 原子写 + 串行读改写。 */
@@ -100,10 +82,14 @@ export async function listFaultEvents(input: FaultEventQueryInput = {}): Promise
   await writeQueue
   const limit = Math.min(Math.max(Math.trunc(input.limit ?? 100) || 100, 1), FAULT_EVENT_MAX)
   const records = sortFaultEvents(await readAllEvents())
-  return records
     .filter((item) => (input.connectionId ? item.connectionId === input.connectionId : true))
+    .filter(item => !input.targetContainerId || item.targetContainerId === input.targetContainerId)
     .filter((item) => (input.status ? item.status === input.status : true))
-    .slice(0, limit)
+  if (input.includeAllActive === true) {
+    let terminal = 0
+    return records.filter(item => isActiveFaultStatus(item.status) || ++terminal <= limit)
+  }
+  return records.slice(0, limit)
 }
 
 export async function getFaultEvent(id: string): Promise<FaultEventDetail | null> {
@@ -113,8 +99,8 @@ export async function getFaultEvent(id: string): Promise<FaultEventDetail | null
 }
 
 /** 启动恢复：执行中事件改为 interrupted，不自动续跑。 */
-export async function recoverInterruptedFaults(): Promise<number> {
-  let changed = 0
+export async function recoverInterruptedFaults(onSaved?: (events: FaultEventDetail[]) => void): Promise<number> {
+  const changed: FaultEventDetail[] = []
   await enqueue(async () => {
     const records = await readAllEvents()
     const now = new Date().toISOString()
@@ -127,8 +113,7 @@ export async function recoverInterruptedFaults(): Promise<number> {
       ) {
         return record
       }
-      changed += 1
-      return {
+      const interrupted = {
         ...record,
         status: 'interrupted' as const,
         updatedAt: now,
@@ -139,12 +124,15 @@ export async function recoverInterruptedFaults(): Promise<number> {
             : step
         )
       }
+      changed.push(interrupted)
+      return interrupted
     })
-    if (changed > 0) {
+    if (changed.length > 0) {
       await writeJsonFile(await eventsPath(), capEvents(updated))
     }
   })
-  return changed
+  if (changed.length) onSaved?.(changed)
+  return changed.length
 }
 
 /* -------------------------------- 策略 -------------------------------- */
@@ -216,7 +204,7 @@ export function updateStoredFaultPolicy(policy: StoredFaultPolicy): Promise<void
   return enqueue(async () => {
     const records = await readAllPolicies()
     const index = records.findIndex((item) => item.id === policy.id)
-    if (index < 0) return
+    if (index < 0) throw new Error('策略不存在，不能更新恢复额度')
     records[index] = policy
     await writeJsonFile(await policiesPath(), records)
   })

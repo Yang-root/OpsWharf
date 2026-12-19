@@ -1,14 +1,6 @@
+import { displayPercent, hostPercent as percent, nonnegative } from '@shared/host-metrics'
 import { useEffect, useState } from 'react'
-import type { SshMetricsSample } from '@shared/api'
-
-function percent(used: number | null, total: number | null): number | null {
-  if (used === null || total === null || total <= 0) return null
-  return (used / total) * 100
-}
-
-function formatPercent(value: number | null): string {
-  return value === null ? '—' : `${value.toFixed(0)}%`
-}
+import type { SshMetricsHistory } from '@shared/api'
 
 function formatRate(value: number | null): string {
   if (value === null) return '—'
@@ -63,7 +55,7 @@ function MetricCard({
   color: string
 }) {
   return (
-    <div className="rounded-lg border border-line bg-panel-soft/50 px-2.5 py-1.5">
+    <div className="rounded-xl border border-line bg-panel-soft/50 px-2.5 py-1.5">
       <div className="flex items-baseline justify-between gap-1">
         <span className="text-[12px] text-muted">{label}</span>
         <span className="truncate font-mono text-[12px] text-ink">{value}</span>
@@ -75,11 +67,13 @@ function MetricCard({
 
 /** SSH 主机监控趋势：主进程每 5 秒采样，这里只负责拉取与绘制。 */
 export function SshMonitor({ sessionId, active }: { sessionId: string; active: boolean }) {
-  const [samples, setSamples] = useState<SshMetricsSample[]>([])
+  const [history, setHistory] = useState<(SshMetricsHistory & { sessionId: string }) | null>(null)
+  const current = active && history?.sessionId === sessionId ? history : null
+  const samples = current?.samples ?? []
 
   useEffect(() => {
     if (!active) {
-      setSamples([])
+      setHistory(null)
       return
     }
 
@@ -87,9 +81,9 @@ export function SshMonitor({ sessionId, active }: { sessionId: string; active: b
     const pull = async (): Promise<void> => {
       try {
         const history = await window.api.ssh.metricsHistory({ sessionId })
-        if (alive) setSamples(history.samples)
+        if (alive) setHistory({ ...history, sessionId })
       } catch {
-        if (alive) setSamples([])
+        if (alive) setHistory(null)
       }
     }
 
@@ -101,7 +95,7 @@ export function SshMonitor({ sessionId, active }: { sessionId: string; active: b
     }
   }, [sessionId, active])
 
-  const latest = samples.length > 0 ? samples[samples.length - 1] : null
+  const latest = current?.stale ? null : samples.at(-1)
   const memory = samples.map((sample) => percent(sample.memoryUsed, sample.memoryTotal))
   const disk = samples.map((sample) => percent(sample.diskUsed, sample.diskTotal))
   const net = samples.map((sample) =>
@@ -122,20 +116,20 @@ export function SshMonitor({ sessionId, active }: { sessionId: string; active: b
       <div className="mb-1.5 flex items-center justify-between">
         <span className="text-[12px] font-medium tracking-wide text-muted">主机监控</span>
         <span className="text-[12px] text-muted">
-          {samples.length > 0 ? `${samples.length} 个采样点 · 每 5 秒` : '暂无采样'}
+          {current?.stale ? '采样中断 · 等待更新' : samples.length > 0 ? `${samples.length} 个采样点 · 每 5 秒` : '暂无采样'}
         </span>
       </div>
       <div className="grid grid-cols-4 gap-2">
         <MetricCard
           label="负载"
           value={
-            latest?.load1 === null || latest?.load1 === undefined ? '—' : latest.load1.toFixed(2)
+            nonnegative(latest?.load1)?.toFixed(2) ?? '—'
           }
-          values={samples.map((sample) => sample.load1)}
+          values={samples.map((sample) => nonnegative(sample.load1))}
           color="spark-brand"
         />
-        <MetricCard label="内存" value={formatPercent(latestMemory)} values={memory} color="spark-warn" />
-        <MetricCard label="磁盘" value={formatPercent(latestDisk)} values={disk} color="spark-danger" />
+        <MetricCard label="内存" value={displayPercent(latestMemory, 0)} values={memory} color="spark-warn" />
+        <MetricCard label="磁盘" value={displayPercent(latestDisk, 0)} values={disk} color="spark-danger" />
         <MetricCard label="网络" value={formatRate(latestNet)} values={net} color="spark-info" />
       </div>
     </div>

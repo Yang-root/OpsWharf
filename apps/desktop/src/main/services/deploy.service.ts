@@ -73,7 +73,12 @@ import { resolveSshTarget } from './ssh.service'
 
 const LOG_TAIL_LIMIT = 32 * 1024
 
+function deployTargetRevision(c: StoredConnection): string {
+  return JSON.stringify([c.id, c.type, c.host, c.port, c.username, c.hostKeyFingerprint ?? '', c.updatedAt])
+}
+
 interface PendingDeploy {
+  targetRevision: string
   preview: DeployPreview
   origin: 'ui' | 'agent'
   connectionName: string
@@ -285,6 +290,7 @@ export async function prepareDeploy(
   )
 
   const contentHash = deployContentHash({
+    targetRevision: deployTargetRevision(connection),
     connectionId: connection.id,
     project,
     composeContent,
@@ -313,6 +319,7 @@ export async function prepareDeploy(
 
   prunePending()
   pendingDeploys.set(previewId, {
+    targetRevision: deployTargetRevision(connection),
     preview,
     origin,
     connectionName: connection.name,
@@ -334,6 +341,19 @@ function prunePending(): void {
   }
 }
 
+async function resolvePreviewTarget(pending: PendingDeploy) {
+  const resolved = await resolveSshTarget(pending.preview.connectionId)
+  const { connection } = resolved
+  if (
+    connection.name !== pending.connectionName ||
+    connection.env !== pending.env ||
+    deployTargetRevision(connection) !== pending.targetRevision
+  ) {
+    throw new Error('连接信息已变更，请重新预览')
+  }
+  return resolved
+}
+
 export async function executeDeploy(input: DeployExecuteInput): Promise<DeployExecuteResult> {
   if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
     throw new Error('执行参数无效')
@@ -352,16 +372,14 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
     throw new Error('Agent 部署缺少审批标识')
   }
 
-  const { connection, target } = await resolveSshTarget(pending.preview.connectionId)
-  if (connection.name !== pending.connectionName || connection.env !== pending.env) {
-    throw new Error('连接信息已变更，请重新预览')
-  }
+  const { connection } = await resolvePreviewTarget(pending)
   if (connection.env === 'prod' && input.confirmedName !== connection.name) {
     throw new Error('生产连接需输入连接名确认')
   }
 
   // 复核哈希：预览与执行之间不允许任何内容在内存中被替换
   const recomputedHash = deployContentHash({
+    targetRevision: deployTargetRevision(connection),
     connectionId: pending.preview.connectionId,
     project: pending.preview.project,
     composeContent: pending.composeContent,
@@ -402,7 +420,7 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
     console.error('部署历史写入失败', errorMessage(error))
   }
 
-  const task = runDeploy(runtime, pending, connection, target).catch((error) => {
+  const task = runDeploy(runtime, pending, connection).catch((error) => {
     console.error('部署后台任务异常', errorMessage(error))
   })
   deployTasks.set(deployId, task)
@@ -438,8 +456,7 @@ function failCurrentStep(runtime: DeployRuntime, message: string): void {
 async function runDeploy(
   runtime: DeployRuntime,
   pending: PendingDeploy,
-  connection: StoredConnection,
-  target: SshTarget
+  connection: StoredConnection
 ): Promise<void> {
   const startedAtMs = Date.now()
   let client: Client | null = null
@@ -458,6 +475,8 @@ async function runDeploy(
 
   try {
     setStep(runtime, 'precheck', 'running')
+    // 分配版本和写入运行记录均会让出执行权，建立远程会话前再核对一次。
+    const { target } = await resolvePreviewTarget(pending)
     const sshClient = await connectSshClient(target)
     client = sshClient
     const sessionSftp = await openSftp(sshClient)

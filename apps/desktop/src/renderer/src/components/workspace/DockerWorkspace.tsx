@@ -861,7 +861,7 @@ export function DockerWorkspace({
               )}
               <div className="grid gap-2">
                 {overview?.projects.map((item) => (
-                  <div key={item.name} className="rounded-lg border border-line bg-panel-soft/40">
+                  <div key={item.name} className="rounded-xl border border-line bg-panel-soft/40">
                     <div className="flex items-center gap-2 border-b border-line/70 px-3 py-1.5">
                       <Layers size={13} className="text-brand" />
                       <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
@@ -1460,7 +1460,7 @@ export function DockerWorkspace({
                 )}
 
                 <p className="mt-3 text-[12px] text-muted">Compose 全文</p>
-                <pre className="mt-1 max-h-[30vh] overflow-auto rounded-lg border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-5 text-ink">
+                <pre className="mt-1 max-h-[30vh] overflow-auto rounded-xl border border-line bg-panel-soft px-2 py-1.5 font-mono text-[12px] leading-5 text-ink">
                   {deployPreview.composeContent}
                 </pre>
 

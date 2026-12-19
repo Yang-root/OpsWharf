@@ -1,6 +1,9 @@
+import appIcon from '../../../../../resources/icons/opswharf.svg'
 import { PreferenceBackup } from './PreferenceBackup'
 import { AiModelsSection } from './AiModelsSection'
 import { notify } from '../../lib/feedback'
+import { cx } from '../../lib/cx'
+import { applyThemeWithTransition } from '../../lib/theme-transition'
 import {
   Check,
   ChevronLeft,
@@ -18,29 +21,27 @@ import {
   Terminal,
   Type
 } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Radio, RadioGroup } from 'react-aria-components'
 import { useAiStore } from '../../stores/ai.store'
 import {
   ACCENT_OPTIONS,
   TERMINAL_THEME_OPTIONS,
   useResolvedTheme,
   useSettingsStore,
+  type Accent,
   type ThemePreference
 } from '../../stores/settings.store'
 import { useUiStore } from '../../stores/ui.store'
 import { useLayoutStore } from '../../stores/layout.store'
+import { SegmentedControl } from '../ui/SegmentedControl'
+import { Switch } from '../ui/Switch'
 
 interface AppInfo {
   name: string
   version: string
   platform: string
 }
-
-const THEME_OPTIONS: { id: ThemePreference; label: string; icon: typeof Sun }[] = [
-  { id: 'light', label: '浅色', icon: Sun },
-  { id: 'dark', label: '深色', icon: Moon },
-  { id: 'system', label: '跟随系统', icon: Monitor }
-]
 
 function Section({
   icon,
@@ -54,29 +55,27 @@ function Section({
   children: ReactNode
 }) {
   return (
-    <section className="overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
-      <div className="flex items-start gap-3 border-b border-line px-5 py-4">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-panel-soft text-muted">
-          {icon}
-        </span>
-        <div className="min-w-0">
-          <h2 className="text-[14px] font-semibold text-ink">{title}</h2>
-          <p className="mt-0.5 text-[12px] text-muted">{description}</p>
+    <section className="rounded-[20px] border border-line bg-panel p-2.5 shadow-[var(--app-shadow-card)]">
+      <div className="flex items-start gap-3 px-4 pb-3 pt-4">
+        <span className="brand-tile h-10 w-10 rounded-xl">{icon}</span>
+        <div className="min-w-0 pt-0.5">
+          <h2 className="text-section-title text-ink">{title}</h2>
+          <p className="mt-0.5 text-[12px] leading-4 text-muted">{description}</p>
         </div>
       </div>
-      <div className="px-5 py-4">{children}</div>
+      <div className="flex flex-col gap-0.5 px-2 pb-2">{children}</div>
     </section>
   )
 }
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-6 py-2.5">
+    <div className="flex items-center justify-between gap-6 rounded-2xl px-3.5 py-3 transition-colors duration-150 hover:bg-panel-soft/70">
       <div className="min-w-0">
-        <p className="text-[12px] text-ink">{label}</p>
+        <p className="text-[13px] font-medium text-ink">{label}</p>
         {hint && <p className="mt-0.5 text-[12px] leading-4 text-muted">{hint}</p>}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="flex shrink-0 items-center gap-2">{children}</div>
     </div>
   )
 }
@@ -86,7 +85,6 @@ export function SettingsView() {
   const setView = useUiStore((s) => s.setView)
 
   const theme = useSettingsStore((s) => s.theme)
-  const setTheme = useSettingsStore((s) => s.setTheme)
   const accent = useSettingsStore((s) => s.accent)
   const setAccent = useSettingsStore((s) => s.setAccent)
   const terminalTheme = useSettingsStore((s) => s.terminalTheme)
@@ -99,8 +97,12 @@ export function SettingsView() {
 
   const initAi = useAiStore((s) => s.init)
 
-  const setAuditNotice = (message: string | null, kind: 'success' | 'error' = 'success'): void => { if (message) notify(message, kind) }
+  const setAuditNotice = (message: string | null, kind: 'success' | 'error' = 'success'): void => {
+    if (message) notify(message, kind)
+  }
   const [info, setInfo] = useState<AppInfo | null>(null)
+  const themeControlRef = useRef<HTMLDivElement>(null)
+  const themeOriginRef = useRef<{ x: number; y: number } | null>(null)
 
   useEffect(() => {
     void initAi()
@@ -131,9 +133,18 @@ export function SettingsView() {
     }
   }
 
+  function handleThemeChange(next: string): void {
+    const origin = themeOriginRef.current
+    themeOriginRef.current = null
+    void applyThemeWithTransition(next as ThemePreference, {
+      origin,
+      element: themeControlRef.current
+    })
+  }
+
   return (
     <div className="mx-auto w-full max-w-[880px] px-8 py-8">
-      <div className="mb-6 flex items-start justify-between gap-4">
+      <div className="mb-7 flex items-start justify-between gap-4">
         <div>
           <button
             type="button"
@@ -143,11 +154,14 @@ export function SettingsView() {
             <ChevronLeft size={13} />
             返回工作台
           </button>
-          <h1 className="text-[18px] font-semibold tracking-tight text-ink">设置</h1>
-          <p className="mt-1 text-[12px] text-muted">外观、编辑器、AI 与安全策略集中管理。</p>
+          <h1 className="text-page-title text-ink">设置</h1>
+          <p className="mt-1 text-body-sm text-muted">
+            外观、编辑器、AI 与安全策略集中管理。
+          </p>
         </div>
-        <span className="chip mt-8">
-          {resolved === 'dark' ? '深色' : '浅色'} · {ACCENT_OPTIONS.find((item) => item.id === accent)?.label}
+        <span className="chip chip-brand mt-8 h-6 px-2.5 text-[12px]">
+          {resolved === 'dark' ? '深色' : '浅色'} ·{' '}
+          {ACCENT_OPTIONS.find((item) => item.id === accent)?.label}
         </span>
       </div>
 
@@ -158,56 +172,74 @@ export function SettingsView() {
           description="主题与强调色会立即生效，并保存在本机。"
         >
           <Row label="主题" hint="浅色适合白天，深色适合夜间与终端场景。">
-            <div className="segmented">
-              {THEME_OPTIONS.map((option) => {
-                const Icon = option.icon
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => setTheme(option.id)}
-                    className={`segmented-item ${theme === option.id ? 'is-active' : ''}`}
-                  >
-                    <Icon size={12} />
-                    {option.label}
-                  </button>
-                )
-              })}
+            <div
+              ref={themeControlRef}
+              onPointerDownCapture={(event) => {
+                themeOriginRef.current = { x: event.clientX, y: event.clientY }
+              }}
+            >
+              <SegmentedControl
+                aria-label="主题"
+                value={theme}
+                onChange={handleThemeChange}
+                options={[
+                  { id: 'light', label: '浅色', icon: <Sun size={12} /> },
+                  { id: 'dark', label: '深色', icon: <Moon size={12} /> },
+                  { id: 'system', label: '跟随系统', icon: <Monitor size={12} /> }
+                ]}
+              />
             </div>
           </Row>
-          <div className="my-2 h-px bg-line" />
-          <Row label="工作区布局" hint="左右栏宽度和 AI 开合状态会保存在本机。"><button type="button" className="btn btn-secondary" onClick={resetLayout}>恢复默认布局</button></Row>
-
-          <div className="my-2 h-px bg-line" />
 
           <Row label="强调色" hint="用于主按钮、选中态与聚焦环。">
-            <div className="flex items-center gap-2">
+            <RadioGroup
+              aria-label="强调色"
+              value={accent}
+              onChange={(value) => setAccent(value as Accent)}
+              className="flex items-center gap-1"
+            >
               {ACCENT_OPTIONS.map((option) => (
-                <button
+                <Radio
                   key={option.id}
-                  type="button"
-                  onClick={() => setAccent(option.id)}
-                  title={option.label}
-                  aria-label={`强调色：${option.label}`}
-                  className={`grid h-6 w-6 place-items-center rounded-full transition-transform hover:scale-110 ${
-                    accent === option.id
-                      ? 'ring-2 ring-offset-2 ring-offset-panel'
-                      : 'ring-1 ring-black/5'
-                  }`}
-                  style={{
-                    backgroundColor: option.color,
-                    boxShadow:
-                      accent === option.id
-                        ? `0 0 0 2px var(--app-panel), 0 0 0 4px ${option.color}`
-                        : undefined
-                  }}
+                  value={option.id}
+                  aria-label={option.label}
+                  className={({ isFocusVisible }) =>
+                    cx(
+                      'group grid h-8 w-8 cursor-pointer place-items-center rounded-full outline-none',
+                      isFocusVisible && 'ring-2 ring-brand/60 ring-offset-2 ring-offset-panel'
+                    )
+                  }
                 >
-                  {accent === option.id && <Check size={12} className="text-white" />}
-                </button>
+                  {({ isSelected }) => (
+                    <span
+                      className="grid h-6 w-6 place-items-center rounded-full transition-transform duration-150 group-data-[hovered]:scale-105"
+                      style={{
+                        backgroundColor: option.color,
+                        boxShadow: isSelected
+                          ? `0 0 0 2px var(--app-panel), 0 0 0 4px ${option.color}`
+                          : 'inset 0 0 0 1px rgb(0 0 0 / 8%)'
+                      }}
+                    >
+                      {isSelected && (
+                        <Check size={12} className="text-white drop-shadow-[0_1px_1px_rgb(0_0_0/25%)]" />
+                      )}
+                    </span>
+                  )}
+                </Radio>
               ))}
-            </div>
+            </RadioGroup>
+          </Row>
+
+          <Row
+            label="工作区布局"
+            hint="左右栏宽度和 AI 开合状态会保存在本机。"
+          >
+            <button type="button" className="btn btn-secondary" onClick={resetLayout}>
+              恢复默认布局
+            </button>
           </Row>
         </Section>
+
         <PreferenceBackup />
 
         <Section
@@ -216,64 +248,45 @@ export function SettingsView() {
           description="SQL 编辑器字号、换行与 SSH 终端配色，修改后立即生效。"
         >
           <Row label="字号" hint="12px 紧凑，15px 更易读。">
-            <div className="segmented">
-              {[12, 13, 14, 15].map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={() => setEditorFontSize(size)}
-                  className={`segmented-item ${editorFontSize === size ? 'is-active' : ''}`}
-                >
-                  {size}px
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              aria-label="编辑器字号"
+              size="sm"
+              value={String(editorFontSize)}
+              onChange={(value) => setEditorFontSize(Number(value))}
+              options={[12, 13, 14, 15].map((size) => ({
+                id: String(size),
+                label: `${size}px`
+              }))}
+            />
           </Row>
-
-          <div className="my-2 h-px bg-line" />
 
           <Row
             label="SSH 终端配色"
             hint="经典黑保持深色终端；跟随应用随明暗主题切换。"
           >
-            <div className="segmented">
-              {TERMINAL_THEME_OPTIONS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setTerminalTheme(option.id)}
-                  className={`segmented-item ${terminalTheme === option.id ? 'is-active' : ''}`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              aria-label="SSH 终端配色"
+              value={terminalTheme}
+              onChange={(value) => setTerminalTheme(value as typeof terminalTheme)}
+              options={TERMINAL_THEME_OPTIONS.map((option) => ({
+                id: option.id,
+                label: option.label
+              }))}
+            />
           </Row>
-
-          <div className="my-2 h-px bg-line" />
 
           <Row label="自动换行" hint="长 SQL 超出宽度时折行显示。">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={editorWrap}
-              onClick={() => setEditorWrap(!editorWrap)}
-              className={`relative h-5 w-9 rounded-full transition-colors ${
-                editorWrap ? 'bg-brand' : 'bg-line-strong'
-              }`}
-            >
-              <span
-                className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${
-                  editorWrap ? 'left-[18px]' : 'left-0.5'
-                }`}
-              />
-            </button>
+            <Switch
+              checked={editorWrap}
+              onChange={setEditorWrap}
+              aria-label="自动换行"
+            />
           </Row>
 
-          <div className="mt-2">
-            <p className="mb-1.5 text-[12px] font-medium text-muted">预览</p>
+          <div className="mt-1 rounded-2xl bg-panel-soft/60 px-3.5 py-3">
+            <p className="mb-1.5 text-[11px] font-medium tracking-[0.02em] text-muted">预览</p>
             <div
-              className="overflow-hidden rounded-lg border border-line bg-panel-soft/60 px-3 py-2.5 font-mono leading-6"
+              className="overflow-hidden font-mono leading-6"
               style={{ fontSize: `${editorFontSize}px` }}
             >
               <div className={editorWrap ? 'whitespace-pre-wrap break-all' : 'overflow-x-auto whitespace-pre'}>
@@ -298,17 +311,20 @@ export function SettingsView() {
         >
           <AiModelsSection />
 
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-line bg-panel-soft/50 px-3 py-2">
+          <div className="mt-1 flex items-center justify-between gap-3 rounded-2xl bg-panel-soft/60 px-3.5 py-2.5">
             <div className="min-w-0">
-              <p className="text-[12px] text-ink">AI 审计日志</p>
+              <p className="text-[12px] font-medium text-ink">AI 审计日志</p>
               <p className="mt-0.5 text-[12px] text-muted">导出工具调用与审批记录，便于留档。</p>
             </div>
-            <button type="button" onClick={() => void handleExportAudit()} className="btn btn-secondary h-7 shrink-0 text-[12px]">
+            <button
+              type="button"
+              onClick={() => void handleExportAudit()}
+              className="btn btn-secondary h-7 shrink-0 text-[12px]"
+            >
               <Download size={12} />
               导出
             </button>
           </div>
-          
         </Section>
 
         <Section
@@ -316,7 +332,7 @@ export function SettingsView() {
           title="安全策略"
           description="以下保护默认开启，避免误操作影响生产环境。"
         >
-          <div className="grid gap-2">
+          <div className="grid gap-2 px-1 pb-1 sm:grid-cols-2">
             {[
               {
                 icon: <Lock size={13} />,
@@ -341,14 +357,14 @@ export function SettingsView() {
             ].map((item) => (
               <div
                 key={item.title}
-                className="flex items-start gap-2.5 rounded-lg border border-line bg-panel-soft/40 px-3 py-2"
+                className="flex items-start gap-2.5 rounded-2xl bg-panel-soft/60 p-3"
               >
-                <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md bg-panel text-muted">
+                <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-[9px] bg-panel text-muted shadow-[var(--app-shadow-card)]">
                   {item.icon}
                 </span>
                 <div className="min-w-0">
                   <p className="text-[12px] font-medium text-ink">{item.title}</p>
-                  <p className="mt-0.5 text-[12px] leading-4 text-muted">{item.body}</p>
+                  <p className="mt-0.5 text-[12px] leading-[18px] text-muted">{item.body}</p>
                 </div>
               </div>
             ))}
@@ -360,32 +376,30 @@ export function SettingsView() {
           title="关于"
           description="本地直连的 AI 运维工作台。"
         >
-          <div className="flex items-center gap-3">
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand text-brand-ink shadow-sm">
-              <Terminal size={20} />
-            </span>
+          <div className="flex items-center gap-3 rounded-2xl px-3 py-2.5">
+            <img src={appIcon} width={40} height={40} alt="" className="shrink-0" draggable={false} />
             <div className="min-w-0">
-              <p className="text-[12px] font-semibold text-ink">OpsWharf</p>
+              <p className="text-[13px] font-semibold text-ink">OpsWharf</p>
               <p className="mt-0.5 font-mono text-[12px] text-muted">
                 {info ? `v${info.version} · ${info.platform}` : '—'}
               </p>
             </div>
-            <span className="chip ml-auto">
-              <Laptop size={10} />
+            <span className="chip chip-success ml-auto h-6 px-2.5 text-[12px]">
+              <Laptop size={11} />
               本地运行
             </span>
           </div>
 
-          <div className="mt-4 rounded-lg border border-line bg-panel-soft/40 px-3 py-2">
-            <p className="mb-1.5 text-[12px] font-medium text-muted">快捷键</p>
-            <div className="space-y-1.5">
+          <div className="mt-1 rounded-2xl bg-panel-soft/60 px-3.5 py-3">
+            <p className="mb-2 text-[11px] font-medium tracking-[0.02em] text-muted">快捷键</p>
+            <div className="grid gap-1.5 sm:grid-cols-2">
               {[
                 { keys: 'Ctrl K', label: '打开命令面板' },
                 { keys: 'Ctrl ↵', label: '执行编辑器全部 SQL' },
                 { keys: 'Esc', label: '关闭面板或 AI 抽屉' },
                 { keys: 'Shift ↵', label: 'AI 输入换行' }
               ].map((item) => (
-                <div key={item.keys} className="flex items-center justify-between text-[12px]">
+                <div key={item.keys} className="flex items-center justify-between gap-3 text-[12px]">
                   <span className="text-muted">{item.label}</span>
                   <span className="kbd">{item.keys}</span>
                 </div>
@@ -393,7 +407,7 @@ export function SettingsView() {
             </div>
           </div>
 
-          <p className="mt-3 text-[12px] text-muted">
+          <p className="px-3 pb-1 pt-2 text-[12px] leading-5 text-muted">
             连接配置与历史保存在本机。使用 AI 时，你的问题、当前查询与必要上下文会发送至模型服务；连接密码不作为上下文发送。
           </p>
         </Section>

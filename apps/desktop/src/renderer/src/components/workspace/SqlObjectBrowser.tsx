@@ -109,7 +109,7 @@ export function SqlObjectBrowser({
   )
 
   return (
-    <aside aria-label="对象浏览" className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-pop)]">
+    <aside aria-label="对象浏览" className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-pop)]">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
         <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
           <FolderTree size={12} className="text-muted" />

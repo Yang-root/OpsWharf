@@ -1,3 +1,7 @@
+import { observeProgress } from './task-progress'
+import type { ProgressListener } from '../../shared/task-progress'
+import { hostMetricRows, missingHostIndicators } from '../../shared/host-metrics'
+import { containerFacts } from '../domain/container-facts'
 import { writeFile } from 'node:fs/promises'
 import { BrowserWindow, dialog } from 'electron'
 import type {
@@ -9,8 +13,7 @@ import type {
   InspectionRunInput,
   InspectionTemplateSummary,
   InspectionType,
-  QueryCell,
-  SshMetrics
+  QueryCell
 } from '../../shared/api'
 import { readConnections } from '../models/connection.repository'
 import { listDockerContainers } from '../connectors/docker.connector'
@@ -41,8 +44,8 @@ export function getInspectionTemplates(): InspectionTemplateSummary[] {
 type TemplateData = Pick<InspectionReportItem, 'query' | 'redis' | 'metrics' | 'containers'>
 
 /** 只读 docker ps；不执行任何容器动作。 */
-async function readContainerHealth(connectionId: string): Promise<InspectionContainerHealth[]> {
-  const { target } = await resolveSshTarget(connectionId)
+async function readContainerHealth(connectionId: string, revision: string): Promise<InspectionContainerHealth[]> {
+  const { target } = await resolveSshTarget(connectionId, revision)
   const client = await connectSshClient(target)
   try {
     const containers = await listDockerContainers(client)
@@ -63,7 +66,8 @@ async function readContainerHealth(connectionId: string): Promise<InspectionCont
 
 async function runTemplate(
   template: InspectionTemplate,
-  connectionId: string
+  connectionId: string,
+  revision: string
 ): Promise<TemplateData> {
   if (template.sql) {
     const result = await runQuery({ connectionId, sql: template.sql })
@@ -83,11 +87,11 @@ async function runTemplate(
   }
 
   if (template.docker === 'container-health') {
-    return { containers: await readContainerHealth(connectionId) }
+    return { containers: await readContainerHealth(connectionId, revision) }
   }
 
   if (template.type === 'ssh') {
-    return { metrics: await readConnectionMetrics(connectionId) }
+    return { metrics: await readConnectionMetrics(connectionId, revision) }
   }
 
   throw new Error('巡检模板缺少执行定义')
@@ -97,7 +101,9 @@ async function runTemplate(
  * 批量巡检：先校验全部连接的存在性与类型，再逐台串行执行。
  * 单台失败只标记该项，不影响其他主机；不执行任何写操作。
  */
-export async function runInspection(input: InspectionRunInput): Promise<InspectionReport> {
+export async function runInspection(
+  input: InspectionRunInput, revisions?: Record<string,string>, onProgress?: ProgressListener
+): Promise<InspectionReport> {
   const template = findInspectionTemplate(input.templateId)
   if (!template) throw new Error('巡检模板不存在')
 
@@ -121,16 +127,31 @@ export async function runInspection(input: InspectionRunInput): Promise<Inspecti
   const started = Date.now()
   const items: InspectionReportItem[] = []
 
+  const notify = observeProgress(onProgress, targets.length)
+  notify(items)
   for (const connection of targets) {
     const itemStarted = Date.now()
+    const sample = (missing?: string) => template.docker === 'container-health' ? {
+      containerSample: { source: 'docker-ps' as const, collectedAt: new Date().toISOString(),
+        targetRevision: connection.updatedAt, missing }
+    } : template.type === 'ssh' ? {
+      hostSample: { source: 'ssh-metrics' as const, collectedAt: new Date().toISOString(),
+        targetRevision: connection.updatedAt, missing }
+    } : {}
     try {
-      const data = await runTemplate(template, connection.id)
+      if (revisions && (!revisions[connection.id] || revisions[connection.id] !== connection.updatedAt))
+        throw new Error('连接已变化，请核对目标后重新保存巡检计划')
+      const data = await runTemplate(template, connection.id, connection.updatedAt)
+      const missing = data.containers?.length
+        ? [...new Set(data.containers.map(c => containerFacts(c).missing).filter(Boolean))].join('、') || undefined
+        : '未发现容器'
       items.push({
         connectionId: connection.id,
         name: connection.name,
         type: template.type,
         ok: true,
         durationMs: Date.now() - itemStarted,
+        ...sample(data.metrics ? missingHostIndicators(data.metrics) : missing),
         ...data
       })
     } catch (error) {
@@ -139,10 +160,12 @@ export async function runInspection(input: InspectionRunInput): Promise<Inspecti
         name: connection.name,
         type: template.type,
         ok: false,
+        ...sample('采集失败'),
         durationMs: Date.now() - itemStarted,
         error: error instanceof Error ? error.message : String(error)
       })
     }
+    notify(items)
   }
 
   const successCount = items.filter((item) => item.ok).length
@@ -174,33 +197,6 @@ function toMarkdownTable(columns: string[], rows: (QueryCell | string)[][]): str
   return lines
 }
 
-function formatBytes(value: number | null): string {
-  if (value === null || value < 0) return '—'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let size = value
-  let unit = 0
-  while (size >= 1024 && unit < units.length - 1) {
-    size /= 1024
-    unit += 1
-  }
-  return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`
-}
-
-function formatPercent(used: number | null, total: number | null): string {
-  if (used === null || total === null || total <= 0) return '—'
-  return `${((used / total) * 100).toFixed(1)}%`
-}
-
-function formatDuration(seconds: number | null): string {
-  if (seconds === null || seconds < 0) return '—'
-  const days = Math.floor(seconds / 86400)
-  const hours = Math.floor((seconds % 86400) / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  if (days > 0) return `${days} 天 ${hours} 小时`
-  if (hours > 0) return `${hours} 小时 ${minutes} 分钟`
-  return `${minutes} 分钟`
-}
-
 const CONTAINER_HEALTH_LABEL: Record<InspectionContainerHealth['health'], string> = {
   healthy: '健康',
   unhealthy: '不健康',
@@ -216,35 +212,6 @@ function containerRows(containers: InspectionContainerHealth[]): string[][] {
     [item.project, item.service].filter(Boolean).join(' / ') || '—',
     item.image
   ])
-}
-
-function metricsRows(metrics: SshMetrics): string[][] {
-  return [
-    [
-      '负载 (1/5/15m)',
-      `${metrics.load1 ?? '—'} / ${metrics.load5 ?? '—'} / ${metrics.load15 ?? '—'}`
-    ],
-    ['CPU 核数', metrics.cpuCount === null ? '—' : String(metrics.cpuCount)],
-    [
-      '内存',
-      `${formatBytes(metrics.memoryUsed)} / ${formatBytes(metrics.memoryTotal)}（${formatPercent(
-        metrics.memoryUsed,
-        metrics.memoryTotal
-      )}）`
-    ],
-    [
-      '磁盘',
-      `${formatBytes(metrics.diskUsed)} / ${formatBytes(metrics.diskTotal)}（${formatPercent(
-        metrics.diskUsed,
-        metrics.diskTotal
-      )}）`
-    ],
-    ['运行时长', formatDuration(metrics.uptimeSeconds)],
-    [
-      '累计流量',
-      `接收 ${formatBytes(metrics.netRxBytes)} · 发送 ${formatBytes(metrics.netTxBytes)}`
-    ]
-  ]
 }
 
 function toMarkdown(report: InspectionReport): string {
@@ -264,6 +231,12 @@ function toMarkdown(report: InspectionReport): string {
       ''
     )
 
+    const host = item.hostSample
+    if (host) lines.push([item.ok ? 'SSH 主机采样' : 'SSH 采集尝试', host.collectedAt, '连接修订 ' + host.targetRevision,
+      host.missing].filter(Boolean).join(' · '), '')
+    const sample = item.containerSample
+    if (sample) lines.push(['Docker ps', sample.collectedAt, '连接修订 ' + sample.targetRevision,
+      sample.missing].filter(Boolean).join(' · '), '')
     if (!item.ok) {
       lines.push(`> 失败：${item.error ?? '未知错误'}`, '')
       continue
@@ -279,7 +252,7 @@ function toMarkdown(report: InspectionReport): string {
       lines.push(...toMarkdownTable(item.redis.columns, item.redis.rows), '')
     }
     if (item.metrics) {
-      lines.push(...toMarkdownTable(['指标', '值'], metricsRows(item.metrics)), '')
+      lines.push(...toMarkdownTable(['指标', '值'], hostMetricRows(item.metrics)), '')
     }
     if (item.containers) {
       lines.push(

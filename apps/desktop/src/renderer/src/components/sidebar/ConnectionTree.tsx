@@ -1,3 +1,4 @@
+import { useSshStatusStore } from '../../stores/ssh-status.store'
 import { notify } from '../../lib/feedback'
 import {
   AlertTriangle,
@@ -18,7 +19,7 @@ import {
   X,
   type LucideIcon
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ConnectionSummary, Environment } from '@shared/api'
 import { useConnectionStore } from '../../stores/connection.store'
 import { useUiStore } from '../../stores/ui.store'
@@ -99,6 +100,9 @@ export function ConnectionTree() {
   const activeConnectionId = useWorkspaceStore(
     (s) => s.tabs.find((tab) => tab.id === s.activeId)?.connectionId ?? null
   )
+  const tabs = useWorkspaceStore((s) => s.tabs)
+  const sessions = useSshStatusStore(s => s.sessions)
+  const openTabs = useMemo(() => new Map(tabs.map(tab => [tab.connectionId, tab])), [tabs])
 
   const pendingNewConnection = useUiStore((s) => s.pendingNewConnection)
   const consumeNewConnection = useUiStore((s) => s.consumeNewConnection)
@@ -159,6 +163,7 @@ export function ConnectionTree() {
   }
 
   function openItem(item: ConnectionSummary): void {
+    useUiStore.getState().setView('workbench')
     if (item.type === 'mysql' || item.type === 'postgres' || item.type === 'sqlite') {
       openSqlTab(item)
     } else if (item.type === 'mongodb') openMongoTab(item)
@@ -201,19 +206,19 @@ export function ConnectionTree() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-start justify-between gap-2 px-4 pb-2.5 pt-4">
+      <div className="flex shrink-0 items-start justify-between gap-2 px-4 pb-3 pt-4">
         <div className="min-w-0">
-          <h2 className="flex items-center gap-1.5 text-[14px] font-semibold tracking-tight text-ink">
+          <h2 className="text-section-title flex items-center gap-2 text-ink">
             连接
             {items.length > 0 && (
-              <span className="rounded-full bg-panel-soft px-1.5 text-[12px] font-medium leading-4 text-muted">
+              <span className="rounded-md bg-panel-soft px-1.5 text-[11px] font-semibold leading-5 text-muted">
                 {items.length}
               </span>
             )}
           </h2>
-          <p className="mt-0.5 truncate text-[12px] text-muted">单击连接打开工作区</p>
+          <p className="mt-0.5 truncate text-[12px] text-muted">本地直连</p>
         </div>
-        <button type="button" onClick={openCreate} className="btn btn-primary h-7 shrink-0 px-2.5">
+        <button type="button" onClick={openCreate} className="btn btn-primary h-8 shrink-0 px-3">
           <Plus size={13} />
           新建
         </button>
@@ -237,7 +242,7 @@ export function ConnectionTree() {
             }}
             placeholder="搜索名称、类型、数据库…"
             spellCheck={false}
-            className="field h-8 pl-8 pr-7 text-[12px]"
+            className="field field-soft h-9 rounded-xl pl-9 pr-8 text-[12px]"
           />
           {query && (
             <button
@@ -269,8 +274,8 @@ export function ConnectionTree() {
         {!loaded && <p className="px-4 py-4 text-[12px] text-muted">加载中…</p>}
 
         {loaded && items.length === 0 && (
-          <div className="mx-3 mt-4 rounded-xl border border-dashed border-line px-4 py-8 text-center">
-            <div className="mx-auto mb-3 grid h-10 w-10 place-items-center rounded-xl bg-panel-soft text-muted">
+          <div className="mx-3 mt-4 rounded-2xl border border-dashed border-line bg-panel-soft/40 px-4 py-8 text-center">
+            <div className="mx-auto mb-3 grid h-10 w-10 place-items-center rounded-xl bg-panel text-muted shadow-[var(--app-shadow-card)]">
               <Database size={18} />
             </div>
             <p className="text-[12px] text-ink">还没有连接</p>
@@ -307,7 +312,7 @@ export function ConnectionTree() {
                 aria-expanded={!isCollapsed}
                 disabled={Boolean(keyword)}
                 onClick={() => toggleGroup(group.key)}
-                className="flex w-full items-center gap-1.5 px-3.5 pb-1 pt-2 text-[12px] font-medium text-muted transition-colors hover:text-ink"
+                className="flex w-full items-center gap-1.5 px-4 pb-1.5 pt-3 text-[11px] font-semibold tracking-[0.04em] text-muted/80 transition-colors hover:text-ink"
               >
                 <ChevronDown
                   size={12}
@@ -319,7 +324,7 @@ export function ConnectionTree() {
                   <Folder size={11} className="shrink-0 text-muted" />
                 )}
                 <span className="truncate">{group.label}</span>
-                <span className="ml-auto shrink-0 text-[12px] font-normal text-muted">
+                <span className="ml-auto shrink-0 rounded-md bg-panel-soft px-1.5 text-[11px] font-semibold leading-[18px] text-muted">
                   {group.items.length}
                 </span>
               </button>
@@ -328,6 +333,17 @@ export function ConnectionTree() {
                 group.items.map((item) => {
                   const Icon = KIND_ICON[item.type]
                   const isActive = item.id === activeConnectionId
+                  const tab = openTabs.get(item.id)
+                  const state = tab?.kind === 'ssh' ? sessions[tab.id] : tab ? '已打开' : undefined
+                  const envLabel = ENV_GROUPS.find(group => group.env === item.env)?.label ?? '本地'
+                  const dotClass =
+                    state === '已连接' || state === '已打开'
+                      ? 'bg-success shadow-[0_0_0_2px_color-mix(in_oklab,var(--app-success)_22%,transparent)]'
+                      : state === '连接中'
+                        ? 'bg-warn shadow-[0_0_0_2px_color-mix(in_oklab,var(--app-warn)_22%,transparent)]'
+                        : state === '连接失败' || state === '已断开'
+                          ? 'bg-danger shadow-[0_0_0_2px_color-mix(in_oklab,var(--app-danger)_22%,transparent)]'
+                          : ENV_COLOR[item.env]
                   const missingSecret =
                     ((item.type === 'mysql' || item.type === 'postgres') && !item.hasSecret) ||
                     (item.type === 'ssh' && !item.hasSecret && !item.hasPrivateKey)
@@ -335,8 +351,11 @@ export function ConnectionTree() {
                   return (
                     <div
                       key={item.id}
-                      className={`group mx-2 flex items-center gap-2 rounded-lg py-1.5 pl-2 pr-1.5 transition-colors ${
-                        isActive ? 'bg-brand-soft' : 'hover:bg-panel-soft'
+                      data-resource={item.id}
+                      className={`group mx-2.5 my-0.5 flex items-center gap-2.5 rounded-2xl border py-2 pl-2 pr-1.5 transition-all duration-200 ${
+                        isActive
+                          ? 'border-transparent bg-brand-soft shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--app-brand)_18%,transparent),var(--app-shadow-card)]'
+                          : 'border-transparent hover:border-line hover:bg-panel-soft hover:shadow-[var(--app-shadow-card)]'
                       }`}
                     >
                       <span className={`conn-icon conn-icon-${item.type}`}>
@@ -352,13 +371,18 @@ export function ConnectionTree() {
                       >
                         <span className="flex items-center gap-1.5">
                           <span
-                            className={`truncate text-[12px] ${
-                              isActive ? 'font-medium text-brand' : 'text-ink'
+                            className={`truncate text-[13px] ${
+                              isActive ? 'font-semibold text-ink' : 'font-medium text-ink'
                             }`}
                           >
                             {item.name}
                           </span>
-                          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ENV_COLOR[item.env]}`} />
+                          <span
+                            data-session-state={state}
+                            title={state ?? `${envLabel}环境`}
+                            aria-label={state ?? `${envLabel}环境`}
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+                          />
                           {missingSecret && (
                             <AlertTriangle
                               size={11}
@@ -367,7 +391,7 @@ export function ConnectionTree() {
                             />
                           )}
                         </span>
-                        <span className="mt-0.5 block truncate font-mono text-[12px] text-muted">
+                        <span className="mt-0.5 block truncate font-mono text-[11.5px] leading-4 text-muted">
                           {item.type === 'sqlite'
                             ? item.filePath
                             : `${item.host}:${item.port}${item.database ? ` · ${item.database}` : ''}`}
@@ -381,7 +405,7 @@ export function ConnectionTree() {
                             onClick={() => openEdit(item)}
                             title="编辑"
                             aria-label="编辑连接"
-                            className="icon-btn h-6 w-6 hover:bg-panel"
+                            className={`icon-btn h-6 w-6 ${isActive ? 'hover:bg-panel' : ''}`}
                           >
                             <Pencil size={11} />
                           </button>
@@ -390,7 +414,7 @@ export function ConnectionTree() {
                             onClick={() => void handleRemove(item)}
                             title="删除"
                             aria-label="删除连接"
-                            className="icon-btn h-6 w-6 hover:bg-panel hover:text-danger"
+                            className={`icon-btn h-6 w-6 hover:text-danger ${isActive ? 'hover:bg-panel' : ''}`}
                           >
                             <Trash2 size={11} />
                           </button>
@@ -404,8 +428,8 @@ export function ConnectionTree() {
         })}
       </div>
 
-      <div className="shrink-0 border-t border-line p-2">
-        <div className="flex items-center gap-0.5">
+      <div className="shrink-0 p-2 pt-1">
+        <div className="flex items-center gap-0.5 rounded-2xl bg-panel-soft p-1">
           <button
             type="button"
             onClick={() => setBatchOpen(true)}

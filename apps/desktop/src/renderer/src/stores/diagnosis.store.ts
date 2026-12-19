@@ -1,24 +1,19 @@
+import { reportSession, type ReportSession } from './report-session'
 import { create } from 'zustand'
 import type { DiagnosisPlaybookSummary, DiagnosisReport, DiagnosisRunInput } from '@shared/api'
 
-interface DiagnosisState {
+interface DiagnosisState extends ReportSession<DiagnosisReport> {
   playbooks: DiagnosisPlaybookSummary[]
-  report: DiagnosisReport | null
   loaded: boolean
-  running: boolean
-  error: string | null
   load: () => Promise<void>
   run: (input: DiagnosisRunInput) => Promise<void>
-  applyReport: (report: DiagnosisReport) => void
   reset: () => void
 }
 
-export const useDiagnosisStore = create<DiagnosisState>((set) => ({
+export const useDiagnosisStore = create<DiagnosisState>((set, get) => ({
   playbooks: [],
-  report: null,
+  ...reportSession<DiagnosisReport>(set, get, '诊断执行失败'),
   loaded: false,
-  running: false,
-  error: null,
 
   load: async () => {
     try {
@@ -32,20 +27,8 @@ export const useDiagnosisStore = create<DiagnosisState>((set) => ({
     }
   },
 
-  run: async (input) => {
-    set({ running: true, error: null })
-    try {
-      const report = await window.api.diagnosis.run(input)
-      set({ report, running: false })
-    } catch (error) {
-      set({
-        running: false,
-        error: error instanceof Error ? error.message : '诊断执行失败'
-      })
-    }
-  },
-
-  applyReport: (report) => set({ report, error: null }),
-
-  reset: () => set({ report: null, error: null })
+  run: input => get().execute(notify => window.api.diagnosis.run(input, notify)),
+  reset: () => {
+    if (!get().running) set({ report: null, error: null })
+  }
 }))

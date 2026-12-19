@@ -1,6 +1,9 @@
 /** SSH 参数校验：路径与终端尺寸。终端本身是交互 shell，这里只约束非终端参数。 */
 
+import { isAbsolute } from 'node:path'
+
 const MAX_PATH_LENGTH = 1024
+const MAX_LOCAL_PATH_LENGTH = 4096
 
 export function assertRemotePath(path: string): string {
   if (!path.trim()) throw new Error('路径不能为空')
@@ -48,6 +51,35 @@ export function assertWithinHome(home: string, target: string): string {
   const resolved = normalizePath(target)
   if (resolved === root || resolved.startsWith(`${root}/`)) return target
   throw new Error('路径超出允许范围（仅限 home 目录）')
+}
+
+/** 本地路径仅约束语法，目录真实性与类型由服务层解析后校验。 */
+export function assertLocalPath(path: unknown): string {
+  if (typeof path !== 'string') throw new Error('本地路径必须是字符串')
+  if (!path.trim()) throw new Error('本地路径不能为空')
+  if (path.length > MAX_LOCAL_PATH_LENGTH) throw new Error('本地路径过长')
+  if (/[\u0000-\u001f]/.test(path)) throw new Error('本地路径不能包含换行或控制字符')
+  if (!isAbsolute(path)) throw new Error('本地路径必须是绝对路径')
+  return path
+}
+
+/** 传输标识用于关联进度事件，不允许注入特殊字符。 */
+export function assertTransferId(id: unknown): string {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{8,64}$/.test(id)) {
+    throw new Error('传输标识不合法')
+  }
+  return id
+}
+
+/** 传输条目名称：禁止路径分隔符、控制字符与 . / ..，避免拼接出越界路径。 */
+export function assertSafeEntryName(name: unknown): string {
+  if (typeof name !== 'string') throw new Error('文件名必须是字符串')
+  if (!name) throw new Error('文件名不能为空')
+  if (name.length > 255) throw new Error('文件名最多 255 个字符')
+  if (name === '.' || name === '..') throw new Error('文件名不合法')
+  if (/[\\/]/.test(name)) throw new Error('文件名不能包含路径分隔符')
+  if (/[\u0000-\u001f]/.test(name)) throw new Error('文件名不能包含控制字符')
+  return name
 }
 
 /** 新建目录名只允许普通文件名，禁止路径分隔符与 . / ..。 */

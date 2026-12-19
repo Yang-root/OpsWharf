@@ -34,7 +34,7 @@ export function RunbookEditor({ source, onClose, onSaved }: Props) {
       setBusy(false)
     }
   }
-  return <section className="space-y-3 rounded-lg border border-line bg-panel p-4 text-[12px]">
+  return <section className="space-y-3 rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4 text-[12px]">
     <h2 className="font-semibold">{source && !source.builtin ? '修订手册 · v' + source.version : '创建自定义手册'}</h2>
     <input autoFocus className="field w-full" aria-label="手册名称" placeholder="手册名称" maxLength={80} value={name} onChange={e => setName(e.target.value)} />
     <input className="field w-full" aria-label="适用条件" placeholder="适用条件与预期结果" maxLength={500} value={description} onChange={e => setDescription(e.target.value)} />

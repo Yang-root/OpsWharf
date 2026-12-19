@@ -18,7 +18,7 @@ export function ActionMenu({ label, icon, children, disabled = false }: { label:
   return (
     <div ref={root} className="relative shrink-0">
       <button ref={trigger} type="button" disabled={disabled} aria-label={label} aria-expanded={open} className={`btn btn-ghost ${open ? 'bg-panel-soft text-ink' : ''}`} onClick={() => setOpen(!open)}>{icon}<span>{label}</span></button>
-      {open && <div className="action-menu absolute right-0 top-full z-40 mt-1 w-64 max-w-[85vw] rounded-xl border border-line bg-panel p-1.5 shadow-[var(--app-shadow-pop)]" onClick={(event) => { if ((event.target as HTMLElement).closest('button')) setOpen(false) }}>{children}</div>}
+      {open && <div className="action-menu absolute right-0 top-full z-40 mt-1 w-64 max-w-[85vw] rounded-2xl border border-line bg-panel p-1.5 shadow-[var(--app-shadow-pop)]" onClick={(event) => { if ((event.target as HTMLElement).closest('button')) setOpen(false) }}>{children}</div>}
     </div>
   )
 }

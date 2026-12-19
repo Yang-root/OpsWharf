@@ -1,14 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InspectionReport } from '../../shared/api'
 
-vi.mock('../ai/engine', () => ({
-  aiEngine: { analyze: vi.fn() }
-}))
+import { analyzeScheduledRun, configureScheduledAnalysis } from './scheduled-analysis'
 
-import { aiEngine } from '../ai/engine'
-import { analyzeScheduledRun } from './scheduled-analysis'
-
-const analyze = vi.mocked(aiEngine.analyze)
+const analyze = vi.fn()
 
 function report(): InspectionReport {
   return {
@@ -46,6 +41,7 @@ function report(): InspectionReport {
 describe('定时任务 AI 分析', () => {
   beforeEach(() => {
     analyze.mockReset()
+    configureScheduledAnalysis(analyze)
   })
 
   it('模型返回结构化 JSON 时记录摘要与发现', async () => {
@@ -79,5 +75,12 @@ describe('定时任务 AI 分析', () => {
     const result = await analyzeScheduledRun(report())
     expect(result.status).toBe('failed')
     expect(result.error).toBe('请求超时')
+  })
+  it('未注入分析器时仍保留确定性异常', async () => {
+    configureScheduledAnalysis()
+    const result = await analyzeScheduledRun(report())
+    expect(result.status).toBe('unavailable')
+    expect(result.anomalies.length).toBeGreaterThan(0)
+    expect(analyze).not.toHaveBeenCalled()
   })
 })

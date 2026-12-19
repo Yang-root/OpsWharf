@@ -75,7 +75,7 @@ export function SqlSnippetPanel({
   }
 
   return (
-    <div className="absolute right-3 top-[46px] z-30 flex w-[440px] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-pop)]">
+    <div className="absolute right-3 top-[46px] z-30 flex w-[440px] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-pop)]">
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-line px-3">
         <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
           <Star size={12} className="text-muted" />

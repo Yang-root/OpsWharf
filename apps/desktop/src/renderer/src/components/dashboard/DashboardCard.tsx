@@ -92,8 +92,8 @@ export function DashboardCard({
   }
 
   return (
-    <section className="flex h-[330px] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
-      <header className="shrink-0 border-b border-line px-3 pb-1.5 pt-2">
+    <section className="surface-hover flex h-[330px] flex-col overflow-hidden rounded-[20px] border border-line bg-panel shadow-[var(--app-shadow-card)] hover:shadow-[var(--app-shadow-hover)]">
+      <header className="shrink-0 border-b border-line px-3.5 pb-2 pt-2.5">
         <div className="flex items-center gap-1">
           {editing ? (
             <input

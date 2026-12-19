@@ -1,3 +1,4 @@
+import { containerFacts } from '../domain/container-facts'
 import type {
   InspectionAnomaly,
   InspectionAnomalySeverity,
@@ -23,6 +24,7 @@ function containerAnomaly(
   item: InspectionReportItem,
   container: NonNullable<InspectionReportItem['containers']>[number]
 ): InspectionAnomaly | null {
+  if (!containerFacts(container).abnormal) return null
   if (container.health === 'unhealthy') {
     return {
       id: `${item.connectionId}:${container.id}:unhealthy`,
@@ -123,10 +125,12 @@ function metricsBlock(item: InspectionReportItem): string[] {
 function containersBlock(item: InspectionReportItem): string[] {
   if (!item.containers) return []
   if (item.containers.length === 0) return ['- 未发现容器']
-  return item.containers.slice(0, 50).map(
-    (container) =>
-      `  - ${container.name}（${container.image}）状态=${container.state} 健康=${container.health} 项目=${container.project || '—'}/${container.service || '—'}`
-  )
+  return item.containers.slice(0, 50).map(container => {
+    const facts = containerFacts(container)
+    const note = facts.completed ? '正常退出，不能证明服务可用' :
+      facts.missing ?? (facts.abnormal ? '异常' : '健康')
+    return `  - ${container.name}（${container.image}）状态=${container.state} 健康=${container.health} 项目=${container.project || '—'}/${container.service || '—'} · ${note}`
+  })
 }
 
 function reportSection(report: InspectionReport): string[] {

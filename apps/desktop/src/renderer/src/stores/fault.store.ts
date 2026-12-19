@@ -20,6 +20,8 @@ export interface FaultCreateRequest {
 interface FaultState {
   events: FaultEventSummary[]
   policies: FaultPolicy[]
+  selection: number
+  detailRequest: number
   selectedId: string | null
   detail: FaultEventDetail | null
   preview: FaultRecoveryPreview | null
@@ -33,7 +35,7 @@ interface FaultState {
   loadPolicies: () => Promise<void>
   select: (id: string | null) => Promise<void>
   loadDetail: (id: string) => Promise<void>
-  create: (input: FaultCreateInput) => Promise<FaultEventDetail | null>
+  create: (input: FaultCreateInput, runPlaybook?: boolean) => Promise<FaultEventDetail | null>
   diagnose: (runPlaybook: boolean) => Promise<void>
   prepare: () => Promise<void>
   execute: (confirmedName?: string) => Promise<void>
@@ -51,6 +53,8 @@ interface FaultState {
 export const useFaultStore = create<FaultState>((set, get) => ({
   events: [],
   policies: [],
+  selection: 0,
+  detailRequest: 0,
   selectedId: null,
   detail: null,
   preview: null,
@@ -65,10 +69,10 @@ export const useFaultStore = create<FaultState>((set, get) => ({
     set({ loading: true })
     try {
       const [events, policies] = await Promise.all([
-        window.api.fault.listEvents({ limit: 200 }),
+        window.api.fault.listEvents({ limit: 200, includeAllActive: true }),
         window.api.fault.listPolicies()
       ])
-      set({ events, policies, loading: false, error: null })
+      set({ events, policies, loading: false })
     } catch (error) {
       set({ loading: false, error: toMessage(error, '加载故障事件失败') })
     }
@@ -82,77 +86,93 @@ export const useFaultStore = create<FaultState>((set, get) => ({
     }
   },
 
-  select: async (id) => {
-    if (!id) {
-      set({ selectedId: null, detail: null, preview: null })
-      return
-    }
-    set({ selectedId: id, detail: null, preview: null })
-    await get().loadDetail(id)
+  select: async id => {
+    set(state => ({ selection: state.selection + 1, selectedId: id, detail: null,
+      preview: null, notice: null, error: null, detailLoading: false }))
+    if (id) await get().loadDetail(id)
   },
 
-  loadDetail: async (id) => {
-    set({ detailLoading: true })
+  loadDetail: async id => {
+    if (get().selectedId !== id) return
+    const request = get().detailRequest + 1
+    set({ detailLoading: true, detailRequest: request })
     try {
       const detail = await window.api.fault.detail(id)
-      if (get().selectedId !== id) return
+      if (get().selectedId !== id || request !== get().detailRequest) return
       set({ detail, detailLoading: false, error: null })
     } catch (error) {
-      if (get().selectedId !== id) return
+      if (get().selectedId !== id || request !== get().detailRequest) return
       set({ detailLoading: false, error: toMessage(error, '加载事件详情失败') })
     }
   },
 
-  create: async (input) => {
+  create: async (input, runPlaybook = false) => {
+    if (get().busy) return null
+    const selection = get().selection
     set({ busy: true, error: null, notice: null })
     try {
       const event = await window.api.fault.create(input)
-      set({ busy: false, selectedId: event.id, detail: event })
-      await get().load()
-      // 建立后立即诊断，避免用户多点一步
-      await get().loadDetail(event.id)
-      void get().diagnose(false)
+      if (get().selection !== selection) {
+        set({ busy: false })
+        void get().load()
+        return event
+      }
+      set(state => ({ busy: false, selection: selection + 1, detailRequest: state.detailRequest + 1,
+        detailLoading: false, selectedId: event.id, detail: event, preview: null }))
+      if (event.status === 'open') void get().diagnose(runPlaybook)
+      else {
+        set({ notice: '已打开已有事件，保留原诊断和处理进度' })
+        void get().load()
+      }
       return event
     } catch (error) {
-      set({ busy: false, error: toMessage(error, '建立故障事件失败') })
+      set({ busy: false, error: get().selection === selection ? toMessage(error, '建立故障事件失败') : null })
       return null
     }
   },
 
-  diagnose: async (runPlaybook) => {
-    const eventId = get().detail?.id
-    if (!eventId) return
-    set({ busy: true, error: null, notice: null })
+  diagnose: async runPlaybook => {
+    const { detail: target, selection, busy, selectedId } = get()
+    if (busy || !target || target.id !== selectedId || target.status !== 'open') return
+    set({ busy: true, error: null, notice: null, preview: null })
     try {
       const detail = await window.api.fault.diagnose({
-        eventId,
-        runDiagnosisPlaybook: runPlaybook
+        eventId: target.id, runDiagnosisPlaybook: runPlaybook
       })
-      if (get().selectedId === eventId) set({ detail })
-      await get().load()
-      set({ busy: false, notice: '诊断完成，请确认恢复方案' })
+      if (get().selection === selection && detail.id === target.id) {
+        set(state => ({ detail, detailRequest: state.detailRequest + 1, detailLoading: false,
+          notice: detail.status === 'waiting-confirm' ? '诊断完成，请核对证据和恢复方案' : null,
+          error: detail.status === 'failed' ? detail.conclusion || '诊断失败' : null }))
+      }
+      void get().load()
     } catch (error) {
-      set({ busy: false, error: toMessage(error, '诊断失败') })
+      if (get().selection === selection) set({ error: toMessage(error, '诊断失败') })
+    } finally {
+      set({ busy: false })
     }
   },
 
   prepare: async () => {
     const eventId = get().detail?.id
-    if (!eventId) return
+    const selection = get().selection
+    if (!eventId || get().busy) return
     set({ busy: true, error: null, notice: null })
     try {
       const preview = await window.api.fault.prepareRecover({ eventId })
+      if (get().selection !== selection || preview.eventId !== eventId) { set({ busy: false }); return }
       set({ preview, busy: false })
       await get().loadDetail(eventId)
     } catch (error) {
-      set({ busy: false, error: toMessage(error, '生成恢复预览失败') })
+      set({ busy: false, error: get().selection === selection ? toMessage(error, '生成恢复预览失败') : null })
     }
   },
 
   execute: async (confirmedName) => {
     const detail = get().detail
     const preview = get().preview
-    if (!detail || !preview) return
+    const selection = get().selection
+    if (get().busy || !detail || !preview || preview.eventId !== detail.id ||
+      get().selectedId !== detail.id || detail.status !== 'waiting-confirm') return
     set({ busy: true, error: null, notice: null })
     try {
       const result = await window.api.fault.executeRecover({
@@ -161,30 +181,46 @@ export const useFaultStore = create<FaultState>((set, get) => ({
         requireConfirm: true,
         ...(confirmedName ? { confirmedName } : {})
       })
-      set({ preview: null, busy: false })
-      await get().loadDetail(detail.id)
+      if (get().selection === selection) {
+        set({ preview: null })
+        await get().loadDetail(detail.id)
+      }
       await get().load()
+      if (get().selection !== selection) return
       if (result.ok) {
         set({ notice: result.message })
       } else {
         set({ error: result.message })
       }
     } catch (error) {
-      set({ busy: false, error: toMessage(error, '执行恢复失败') })
+      if (get().selection === selection) {
+        set({ preview: null })
+        await get().loadDetail(detail.id)
+      }
+      if (get().selection === selection) set({ error: toMessage(error, '执行恢复失败') })
+    } finally {
+      set({ busy: false })
     }
   },
 
   stop: async (reason) => {
     const eventId = get().detail?.id
+    const selection = get().selection
     if (!eventId) return
     set({ busy: true, error: null, notice: null })
     try {
       await window.api.fault.stop({ eventId, reason })
+      if (get().selection !== selection) {
+        set({ busy: false })
+        void get().load()
+        return
+      }
       await get().loadDetail(eventId)
       await get().load()
+      if (get().selection !== selection) return
       set({ busy: false, preview: null, notice: '已停止，转人工处理' })
     } catch (error) {
-      set({ busy: false, error: toMessage(error, '停止事件失败') })
+      set({ busy: false, error: get().selection === selection ? toMessage(error, '停止事件失败') : null })
     }
   },
 

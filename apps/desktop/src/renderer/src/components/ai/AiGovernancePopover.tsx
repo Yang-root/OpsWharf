@@ -7,7 +7,8 @@ const WRITE_TOOLS = [
   { name: 'ops_mysql_write', label: 'MySQL 写操作', hint: 'INSERT / UPDATE / DELETE' },
   { name: 'ops_postgres_write', label: 'PostgreSQL 写操作', hint: 'INSERT / UPDATE / DELETE' },
   { name: 'ops_redis_write', label: 'Redis 写命令', hint: 'SET / DEL / HSET 等白名单' },
-  { name: 'ops_sftp_write', label: 'SSH 文件写入', hint: '写入用户主目录内的文本文件' }
+  { name: 'ops_sftp_write', label: 'SSH 文件写入', hint: '写入用户主目录内的文本文件' },
+  { name: 'ops_create_inspection_plan', label: '创建巡检计划', hint: '审批后启用仅在工作台留存结果的定时巡检' }
 ] as const
 
 function formatTokens(value: number): string {
@@ -74,7 +75,7 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
   return (
     <div
       ref={rootRef}
-      className="absolute right-2 top-11 z-30 w-[300px] rounded-xl border border-line bg-panel p-3 shadow-xl"
+      className="absolute right-2 top-11 z-30 w-[300px] rounded-2xl border border-line bg-panel p-3 shadow-[var(--app-shadow-pop)]"
     >
       <div className="flex items-center justify-between">
         <p className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
@@ -92,7 +93,7 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
         </button>
       </div>
 
-      <section className="mt-2 rounded-lg border border-line bg-panel-soft/40 p-2">
+      <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">
         <p className="text-[12px] font-medium text-muted">本次启动用量</p>
         <div className="mt-1 grid grid-cols-2 gap-1 text-[12px] text-ink">
           <p>请求：{requests}</p>
@@ -110,7 +111,7 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
         </p>
       </section>
 
-      <section className="mt-2 rounded-lg border border-line bg-panel-soft/40 p-2">
+      <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">
         <p className="text-[12px] font-medium text-muted">审批策略</p>
         <div className="mt-1.5 flex items-center justify-between gap-2">
           <span className="text-[12px] text-ink">生产连接写操作需二次确认</span>
@@ -168,7 +169,7 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
         </div>
       </section>
 
-      <section className="mt-2 rounded-lg border border-line bg-panel-soft/40 p-2">
+      <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">
         <div className="flex items-center justify-between gap-2">
           <span
             className={`text-[12px] font-medium ${subagentEnabled ? 'text-danger' : 'text-muted'}`}
@@ -208,7 +209,7 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
         </ul>
       </section>
 
-      <section className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-line bg-panel-soft/40 p-2">
+      <section className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-panel-soft/60 p-2.5">
         <div className="min-w-0">
           <p className="text-[12px] font-medium text-muted">连接记忆</p>
           <p className="truncate text-[12px] text-ink">已记录 {memory?.total ?? 0} 个连接</p>

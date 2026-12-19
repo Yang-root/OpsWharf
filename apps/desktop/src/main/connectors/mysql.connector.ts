@@ -208,7 +208,7 @@ export async function listMysqlTables(
   const connection = await createClient(target)
   try {
     const [rows] = await connection.execute(
-      `SELECT TABLE_NAME AS name, TABLE_TYPE AS tableType
+      `SELECT TABLE_NAME AS name, TABLE_TYPE AS tableType, TABLE_COMMENT AS tableComment
        FROM information_schema.TABLES
        WHERE TABLE_SCHEMA = ?
        ORDER BY TABLE_NAME
@@ -217,7 +217,8 @@ export async function listMysqlTables(
     )
     return (rows as unknown as Array<Record<string, unknown>>).map((row) => ({
       name: String(row.name ?? ''),
-      type: /view/i.test(String(row.tableType ?? '')) ? 'view' : 'table'
+      type: /view/i.test(String(row.tableType ?? '')) ? 'view' : 'table',
+      comment: String(row.tableComment ?? '').trim() || undefined
     }))
   } finally {
     await connection.end()
@@ -232,7 +233,8 @@ export async function listMysqlColumns(
   const connection = await createClient(target)
   try {
     const [rows] = await connection.execute(
-      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS columnType, IS_NULLABLE AS nullable, COLUMN_KEY AS columnKey
+      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS columnType, IS_NULLABLE AS nullable,
+              COLUMN_KEY AS columnKey, COLUMN_COMMENT AS columnComment
        FROM information_schema.COLUMNS
        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
        ORDER BY ORDINAL_POSITION
@@ -243,7 +245,8 @@ export async function listMysqlColumns(
       name: String(row.name ?? ''),
       type: String(row.columnType ?? ''),
       nullable: String(row.nullable ?? '').toUpperCase() === 'YES',
-      primaryKey: String(row.columnKey ?? '').toUpperCase() === 'PRI'
+      primaryKey: String(row.columnKey ?? '').toUpperCase() === 'PRI',
+      comment: String(row.columnComment ?? '').trim() || undefined
     }))
   } finally {
     await connection.end()

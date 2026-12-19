@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { app, safeStorage } from 'electron'
 import { readJsonFile, writeJsonFile } from './json-file'
+import { withConfigLock } from './config-lock'
 
 function secretsPath(): string {
   return join(app.getPath('userData'), 'secrets.json')
@@ -15,12 +16,26 @@ async function writeSecrets(map: Record<string, string>): Promise<void> {
 }
 
 export async function setSecret(id: string, plain: string): Promise<void> {
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error('系统加密不可用，无法安全保存密码')
-  }
-  const map = await readSecrets()
-  map[id] = safeStorage.encryptString(plain).toString('base64')
-  await writeSecrets(map)
+  await updateSecrets([[id, plain]])
+}
+
+export async function updateSecrets(changes: [string, string | null][]): Promise<Set<string>> {
+  return withConfigLock('secrets', async () => {
+    const map = await readSecrets()
+    let changed = false
+    for (const [id, plain] of changes) {
+      if (plain === null) {
+        if (!Object.hasOwn(map, id)) continue
+        delete map[id]
+      } else {
+        if (!safeStorage.isEncryptionAvailable()) throw new Error('系统加密不可用，无法安全保存密码')
+        map[id] = safeStorage.encryptString(plain).toString('base64')
+      }
+      changed = true
+    }
+    if (changed) await writeSecrets(map)
+    return new Set(Object.keys(map))
+  })
 }
 
 export async function getSecret(id: string): Promise<string | null> {
@@ -35,8 +50,5 @@ export async function listSecretIds(): Promise<Set<string>> {
 }
 
 export async function removeSecret(id: string): Promise<void> {
-  const map = await readSecrets()
-  if (!(id in map)) return
-  delete map[id]
-  await writeSecrets(map)
+  await updateSecrets([[id, null]])
 }

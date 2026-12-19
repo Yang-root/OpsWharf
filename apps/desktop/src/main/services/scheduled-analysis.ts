@@ -1,10 +1,15 @@
 import type { InspectionReport, ScheduledAnalysis } from '../../shared/api'
-import { aiEngine } from '../ai/engine'
 import {
   buildAnalysisPrompt,
   detectInspectionAnomalies,
   parseAnalysisResponse
 } from './inspection-analysis'
+
+type Analyzer = (prompt: string, timeout: number) => Promise<{ text: string; model: string | null }>
+let analyze: Analyzer | undefined
+export function configureScheduledAnalysis(analyzer?: Analyzer) {
+  analyze = analyzer
+}
 
 export const ANALYSIS_TIMEOUT_MS = 90_000
 
@@ -26,10 +31,11 @@ export async function analyzeScheduledRun(
   timeoutMs = ANALYSIS_TIMEOUT_MS
 ): Promise<ScheduledAnalysis> {
   const started = Date.now()
-  const anomalies = detectInspectionAnomalies(report)
-
+  let anomalies: ScheduledAnalysis['anomalies'] = []
   try {
-    const result = await aiEngine.analyze(buildAnalysisPrompt(report, anomalies), timeoutMs)
+    anomalies = detectInspectionAnomalies(report)
+    if (!analyze) throw new Error('AI 分析未配置')
+    const result = await analyze(buildAnalysisPrompt(report, anomalies), timeoutMs)
     const parsed = parseAnalysisResponse(result.text)
     return {
       status: 'ok',

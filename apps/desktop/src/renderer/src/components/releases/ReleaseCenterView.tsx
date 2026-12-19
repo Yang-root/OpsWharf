@@ -1046,22 +1046,26 @@ export function ReleaseCenterView() {
   }
 
   return (
-    <div className="mx-auto flex h-full max-w-[1180px] gap-3 p-4">
-      <aside className="flex w-[280px] shrink-0 flex-col rounded-lg border border-line bg-panel">
-        <div className="flex h-10 items-center gap-2 border-b border-line px-3">
-          <Rocket size={14} className="text-brand" />
-          <span className="text-[12px] font-medium text-ink">发布中心</span>
-          <span className="text-[12px] text-muted">{apps.length}</span>
+    <div className="mx-auto flex h-full max-w-[1180px] gap-4 p-6">
+      <aside className="flex w-[280px] shrink-0 flex-col overflow-hidden rounded-[20px] border border-line bg-panel shadow-[var(--app-shadow-card)]">
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
+          <span className="brand-tile h-7 w-7 rounded-lg">
+            <Rocket size={14} />
+          </span>
+          <span className="text-[14px] font-semibold tracking-[-0.01em] text-ink">发布中心</span>
+          <span className="rounded-md bg-panel-soft px-1.5 text-[11px] font-semibold leading-5 text-muted">
+            {apps.length}
+          </span>
           <button
             type="button"
             onClick={() => openEditor(null)}
-            className="btn btn-secondary ml-auto h-6 px-2 text-[11px]"
+            className="btn btn-secondary ml-auto h-7 px-2.5 text-[12px]"
           >
-            <Plus size={11} />
+            <Plus size={12} />
             新建
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-auto p-1.5">
+        <div className="min-h-0 flex-1 overflow-auto p-2">
           {apps.map((item) => (
             <button
               key={item.id}
@@ -1070,13 +1074,15 @@ export function ReleaseCenterView() {
                 setDraft(null)
                 setSelectedId(item.id)
               }}
-              className={`mb-1 w-full rounded px-2 py-2 text-left transition-colors ${
-                item.id === selectedId && !draft ? 'bg-brand-soft text-brand' : 'hover:bg-canvas'
+              className={`mb-0.5 w-full rounded-xl border px-3 py-2.5 text-left transition-all duration-200 ${
+                item.id === selectedId && !draft
+                  ? 'border-transparent bg-brand-soft text-ink shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--app-brand)_16%,transparent)]'
+                  : 'border-transparent hover:bg-panel-soft'
               }`}
             >
-              <span className="flex items-center gap-1.5 text-[12px] font-medium">
+              <span className="flex items-center gap-1.5 text-[13px] font-medium">
                 {item.name}
-                <span className="rounded bg-canvas px-1 text-[11px] font-normal text-muted">
+                <span className="rounded-md bg-panel-soft px-1 text-[11px] font-normal text-muted">
                   {ENV_LABEL[item.env]}
                 </span>
               </span>
@@ -1085,7 +1091,7 @@ export function ReleaseCenterView() {
           ))}
           {apps.length === 0 && <p className="p-3 text-[12px] text-muted">暂无发布应用</p>}
         </div>
-        <div className="flex flex-col gap-1 border-t border-line p-1.5">
+        <div className="flex shrink-0 flex-col gap-1 border-t border-line p-2">
           <div className="flex gap-1">
             <button
               type="button"
@@ -1142,7 +1148,7 @@ export function ReleaseCenterView() {
         )}
 
         {draft && (
-          <section className="rounded-lg border border-line bg-panel p-4">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4">
             <div className="flex items-center gap-2">
               <Rocket size={14} className="text-brand" />
               <h2 className="text-[13px] font-semibold text-ink">
@@ -1564,7 +1570,7 @@ export function ReleaseCenterView() {
 
         {!draft && selected && (
           <>
-            <section className="rounded-lg border border-line bg-panel p-4">
+            <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4">
               <div className="flex items-start gap-2">
                 <div className="min-w-0">
                   <h2 className="flex items-center gap-2 text-[14px] font-semibold text-ink">
@@ -1905,7 +1911,7 @@ export function ReleaseCenterView() {
               )}
             </section>
 
-            <section className="rounded-lg border border-line bg-panel p-4">
+            <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4">
               <div className="mb-2 flex items-center gap-2">
                 <History size={13} className="text-brand" />
                 <span className="text-[12px] font-medium text-ink">发布历史</span>
@@ -2041,15 +2047,21 @@ export function ReleaseCenterView() {
         )}
 
         {!draft && !selected && (
-          <section className="rounded-lg border border-dashed border-line bg-panel p-6 text-center text-[12px] text-muted">
-            还没有发布应用。点击右上角「新建」注册名称、环境、Compose 项目与健康检查。
+          <section className="flex flex-1 flex-col items-center justify-center rounded-[20px] border border-dashed border-line bg-panel-soft/40 px-6 py-16 text-center">
+            <div className="grid h-12 w-12 place-items-center rounded-2xl tone-blue">
+              <Rocket size={20} />
+            </div>
+            <p className="mt-3.5 text-body font-medium text-ink">还没有发布应用</p>
+            <p className="mt-1 max-w-sm text-[12px] leading-5 text-muted">
+              点击右上角「新建」注册名称、环境、Compose 项目与健康检查。
+            </p>
           </section>
         )}
       </main>
 
       {showFreeze && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
-          <div className="max-h-[85vh] w-[700px] overflow-auto rounded-lg border border-line bg-panel p-4 shadow-xl">
+          <div className="max-h-[85vh] w-[700px] overflow-auto rounded-[28px] border border-line bg-panel p-4 shadow-[var(--app-shadow-pop)]">
             <div className="flex items-center gap-2">
               <Snowflake size={14} className="text-brand" />
               <h2 className="text-[13px] font-semibold text-ink">发布冻结窗口</h2>
@@ -2235,7 +2247,7 @@ export function ReleaseCenterView() {
 
       {showWebhook && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
-          <div className="max-h-[85vh] w-[700px] overflow-auto rounded-lg border border-line bg-panel p-4 shadow-xl">
+          <div className="max-h-[85vh] w-[700px] overflow-auto rounded-[28px] border border-line bg-panel p-4 shadow-[var(--app-shadow-pop)]">
             <div className="flex items-center gap-2">
               <Webhook size={14} className="text-brand" />
               <h2 className="text-[13px] font-semibold text-ink">CI/CD Webhook</h2>
@@ -2412,7 +2424,7 @@ export function ReleaseCenterView() {
 
       {showTickets && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
-          <div className="max-h-[85vh] w-[780px] overflow-auto rounded-lg border border-line bg-panel p-4 shadow-xl">
+          <div className="max-h-[85vh] w-[780px] overflow-auto rounded-[28px] border border-line bg-panel p-4 shadow-[var(--app-shadow-pop)]">
             <div className="flex items-center gap-2">
               <Ticket size={14} className="text-brand" />
               <h2 className="text-[13px] font-semibold text-ink">发布审批工单</h2>
@@ -2581,7 +2593,7 @@ export function ReleaseCenterView() {
 
       {showBatch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6">
-          <div className="max-h-[85vh] w-[860px] overflow-auto rounded-lg border border-line bg-panel p-4 shadow-xl">
+          <div className="max-h-[85vh] w-[860px] overflow-auto rounded-[28px] border border-line bg-panel p-4 shadow-[var(--app-shadow-pop)]">
             <div className="flex items-center gap-2">
               <Layers size={14} className="text-brand" />
               <h2 className="text-[13px] font-semibold text-ink">批量/灰度发布</h2>

@@ -1,3 +1,5 @@
+import { observeProgress } from './task-progress'
+import type { ProgressListener } from '../../shared/task-progress'
 import { randomUUID } from 'node:crypto'
 import type {
   RunbookDefinition,
@@ -16,6 +18,7 @@ import {
   getRunbookRunDetail,
   listRunbookRunSummaries,
   readCustomRunbooks,
+  recoverRunbooks,
   removeRunbookVersions
 } from '../models/runbook.repository'
 import { getDockerOverview } from './docker.service'
@@ -34,6 +37,10 @@ export interface RunbookRunOptions {
   origin?: 'ui' | 'agent'
   approvedWrite?: boolean
   confirmedName?: string
+  runId?: string
+  revision?: string
+  signal?: AbortSignal
+  onSubmit?: () => void
 }
 
 function latestById(items: RunbookDefinition[]): RunbookDefinition[] {
@@ -146,12 +153,19 @@ async function stepSummary(
         },
         { origin: options.origin === 'agent' ? 'agent' : 'ui' }
       )
+      options.signal?.throwIfAborted()
       const result = await executeServiceAction({
         previewId: preview.previewId,
-        ...(options.origin === 'agent' ? { approvalId: randomUUID() } : {}),
+        ...(options.origin === 'agent' ? { approvalId: options.runId } : {}),
         ...(options.confirmedName ? { confirmedName: options.confirmedName } : {})
+      }, {
+        expectedRevision: options.revision,
+        beforeSubmit: () => {
+          options.signal?.throwIfAborted()
+          options.onSubmit?.()
+        }
       })
-      if (!result.ok) throw new Error(result.message)
+      if (!result.ok) throw new VerificationFailure('操作已返回，服务状态未通过验证')
       return `${result.message}（${result.status?.state ?? 'unknown'}）`
     }
     case 'ssh.metrics': {
@@ -167,6 +181,8 @@ async function stepSummary(
       throw new Error(`未注册的工具：${String(step.tool)}`)
   }
 }
+
+class VerificationFailure extends Error {}
 
 function timeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -191,13 +207,17 @@ async function executeStep(
   options: RunbookRunOptions
 ): Promise<RunbookStepResult> {
   const started = Date.now()
+  const abort = new AbortController()
+  let submitted = false
   try {
     if (RUNBOOK_TOOL_SPECS[step.tool].kind === 'write' && !options.approvedWrite) {
       throw new Error('手册包含写步骤，需要先审批')
     }
     const params = validateResolvedStepParams(step.tool, resolveStepParams(step, values))
     const summary = await timeout(
-      stepSummary(step, params, connectionId, options),
+      stepSummary(step, params, connectionId, {
+        ...options, signal: abort.signal, onSubmit: () => { submitted = true }
+      }),
       step.timeoutMs ?? 60_000,
       step.title
     )
@@ -210,12 +230,16 @@ async function executeStep(
       durationMs: Date.now() - started
     }
   } catch (error) {
+    abort.abort()
     return {
       stepId: step.id,
       title: step.title,
       tool: step.tool,
       status: 'failed',
-      error: error instanceof Error ? error.message : String(error),
+      ...(submitted && !(error instanceof VerificationFailure) ? { uncertain: true } : {}),
+      error: error instanceof VerificationFailure ? error.message
+        : submitted ? '未取得可靠回执，请人工核对服务状态，勿重复执行'
+        : '步骤未完成，请检查目标、权限及超时设置',
       durationMs: Date.now() - started
     }
   }
@@ -223,7 +247,8 @@ async function executeStep(
 
 export async function runRunbook(
   input: RunbookRunInput,
-  options: RunbookRunOptions = {}
+  options: RunbookRunOptions = {},
+  onProgress?: ProgressListener
 ): Promise<RunbookRunSummary> {
   if (!input || typeof input !== 'object') throw new Error('执行参数无效')
   const definition = await getRunbook(String(input.runbookId ?? ''))
@@ -251,50 +276,68 @@ export async function runRunbook(
   for (const step of [...definition.steps, ...(definition.verification ?? [])]) {
     validateResolvedStepParams(step.tool, resolveStepParams(step, values))
   }
-  const startedAt = new Date().toISOString()
-  const steps: RunbookStepResult[] = []
-  let failed = false
-  for (const step of definition.steps) {
-    if (failed) {
-      steps.push({
-        stepId: step.id,
-        title: step.title,
-        tool: step.tool,
-        status: 'skipped',
-        error: '前序步骤失败'
-      })
-      continue
-    }
-    const result = await executeStep(step, values, connectionId, effectiveOptions)
-    steps.push(result)
-    if (result.status !== 'succeeded') failed = true
+  if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== connection.updatedAt) {
+    throw new Error('目标已变更，请重新选择并确认')
   }
-
-  if (!failed) {
-    for (const step of definition.verification ?? []) {
-      const result = await executeStep(step, values, connectionId, effectiveOptions)
-      steps.push(result)
-      if (result.status !== 'succeeded') {
-        failed = true
-        break
-      }
-    }
-  }
-
+  const plan = [
+    ...definition.steps.map(step => ({ step, phase: 'execute' as const })),
+    ...(definition.verification ?? []).map(step => ({ step, phase: 'verify' as const }))
+  ]
   const run: RunbookRunDetail = {
-    id: randomUUID(),
-    runbookId: definition.id,
-    runbookName: definition.name,
-    runbookVersion: definition.version,
-    connectionId,
-    connectionName: connection.name,
-    status: failed ? 'failed' : 'succeeded',
-    steps,
-    values,
-    startedAt,
-    finishedAt: new Date().toISOString()
+    plannedSteps: plan.length,
+    id: randomUUID(), runbookId: definition.id, runbookName: definition.name,
+    runbookVersion: definition.version, connectionId, connectionName: connection.name,
+    targetRevision: connection.updatedAt,
+    approvalSource: hasWrite ? effectiveOptions.origin ?? 'ui' : 'none',
+    status: 'running', steps: [], values: {}, startedAt: new Date().toISOString()
   }
   await appendRunbookRun(run)
+  const notify = observeProgress(onProgress, plan.length)
+  notify(run.steps)
+  let failed = false
+  try {
+    for (const { step, phase } of plan) {
+      const entry: RunbookStepResult = {
+        stepId: step.id, title: step.title, tool: step.tool, phase, status: 'running'
+      }
+      run.steps.push(entry)
+      if (failed) {
+        entry.status = 'skipped'
+        entry.error = '前序步骤未完成'
+        continue
+      }
+      if (step.tool === 'service.action') {
+        const params = resolveStepParams(step, values)
+        entry.action = String(params.action) + ' ' + String(params.unit)
+      }
+      await appendRunbookRun(run)
+      const current = (await readConnections()).find(item => item.id === connectionId)
+      if (!current || current.updatedAt !== connection.updatedAt) {
+        entry.status = 'failed'
+        entry.error = '连接已变更，未执行'
+      } else {
+        const result = await executeStep(step, values, connectionId, {
+          ...effectiveOptions, runId: run.id, revision: connection.updatedAt
+        })
+        Object.assign(entry, result)
+      }
+      failed = entry.status !== 'succeeded'
+      await appendRunbookRun(run)
+      notify(run.steps)
+    }
+    run.status = run.steps.some(s => s.uncertain) ? 'needs-review' : failed ? 'failed' : 'succeeded'
+    run.finishedAt = new Date().toISOString()
+    await appendRunbookRun(run)
+    if (run.steps.some(step => step.status === 'skipped')) notify(run.steps)
+  } catch (err) {
+    // 只根据最后一次成功落盘的步骤恢复，绝不重提动作。
+    try {
+      await recoverRunbooks(run.id)
+    } catch {
+      throw new Error('手册记录保存失败，请检查存储并重启工作台核对，切勿重复执行')
+    }
+    throw err
+  }
   await appendAiAudit({
     at: run.finishedAt ?? new Date().toISOString(),
     source: effectiveOptions.origin === 'agent' ? 'agent' : 'user',
@@ -306,9 +349,10 @@ export async function runRunbook(
     args: JSON.stringify({
       connectionName: connection.name,
       env: connection.env,
+      runId: run.id,
       runbookId: definition.id,
       runbookVersion: definition.version,
-      stepCount: steps.length,
+      stepCount: run.steps.length,
       valueKeys: Object.keys(values)
     }),
     ...(failed ? { error: '手册执行失败' } : {}),

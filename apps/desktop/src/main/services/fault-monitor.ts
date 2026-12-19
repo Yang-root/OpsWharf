@@ -52,7 +52,7 @@ async function checkTarget(
   if (failures < policy.health.failureThreshold) return
 
   // 同目标未结束事件只更新原事件，不重复建立
-  const active = (await listFaultEvents({ connectionId: policy.connectionId, limit: 200 })).some(
+  const active = (await listFaultEvents({ connectionId: policy.connectionId, targetContainerId: containerId, limit: 200 })).some(
     (item) => item.targetContainerId === containerId && !isTerminalFaultStatus(item.status)
   )
   if (active) return

@@ -2,6 +2,7 @@ import type { AiGovernancePolicy } from '../../shared/api'
 
 /** 允许被本地策略禁用的写工具；新增写工具时需同步此白名单。 */
 export const DENIABLE_WRITE_TOOLS = [
+  'ops_create_inspection_plan',
   'ops_mysql_write',
   'ops_postgres_write',
   'ops_redis_write',

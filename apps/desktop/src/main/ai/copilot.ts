@@ -1,11 +1,13 @@
 import type { AiCopilotInput } from '../../shared/api'
 import { readConnections } from '../models/connection.repository'
-import { composeCopilotPrompt, type CopilotConnectionInfo } from './copilot-prompt'
+import { CONNECTION_TYPE_LABEL, composeCopilotPrompt, type CopilotConnectionInfo } from './copilot-prompt'
+import { buildCopilotSchema } from './copilot-schema'
 
 /** 读取连接元数据并组装 Prompt；不读取任何凭据。 */
 export async function buildCopilotPrompt(
   input: AiCopilotInput,
-  memoryBlock?: string
+  memoryBlock?: string,
+  knowledgeBlock?: string
 ): Promise<string> {
   let connection: CopilotConnectionInfo | null = null
   const connectionId = input.context?.connectionId
@@ -26,5 +28,12 @@ export async function buildCopilotPrompt(
     }
   }
 
-  return composeCopilotPrompt(input, connection, memoryBlock)
+  let schemaBlock: string | null = null
+  if (connection && connectionId) {
+    const label = `${connection.database || connection.filePath || '默认库'}（${CONNECTION_TYPE_LABEL[connection.type]}）`
+    const hint = [input.text, input.context?.sql ?? ''].join('\n')
+    schemaBlock = await buildCopilotSchema(connectionId, label, hint)
+  }
+
+  return composeCopilotPrompt(input, connection, memoryBlock, schemaBlock, knowledgeBlock)
 }

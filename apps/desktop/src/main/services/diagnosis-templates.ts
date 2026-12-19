@@ -128,6 +128,14 @@ const SQL_LOCKS_STEP: DiagnosisStepDefinition = {
  */
 const PLAYBOOKS: DiagnosisPlaybook[] = [
   {
+    id: 'adaptive-triage',
+    name: '按证据排查主机与数据库',
+    description: '先看资源、连接和锁等待。发现异常或采集不完整时，再查系统日志或活动会话。',
+    requires: ['ssh', 'sql'],
+    steps: [SSH_METRICS_STEP, SQL_STATUS_STEP, SQL_CAPACITY_STEP, SQL_LOCKS_STEP,
+      SSH_SYSTEM_LOG_STEP, SQL_ACTIVITY_STEP]
+  },
+  {
     id: 'host-db-slow',
     name: '主机与数据库联合排查',
     description: '主机指标、系统 / 认证日志、数据库连接与锁等待一次采集',
@@ -155,6 +163,13 @@ const PLAYBOOKS: DiagnosisPlaybook[] = [
     description: '连接容量、活动会话、长查询与锁等待',
     requires: ['sql'],
     steps: [SQL_STATUS_STEP, SQL_CAPACITY_STEP, SQL_ACTIVITY_STEP, SQL_LOCKS_STEP]
+  },
+  {
+    id: 'host-group',
+    name: '多主机资源对比',
+    description: '选择 2 至 8 台 SSH 主机，比较每核负载、内存和磁盘，找出共同异常。',
+    requires: ['ssh'],
+    steps: [SSH_METRICS_STEP]
   }
 ]
 
@@ -190,4 +205,24 @@ export function playbookRequires(
   requirement: DiagnosisRequirement
 ): boolean {
   return playbook.requires.includes(requirement)
+}
+
+/** IPC 与 Agent 共用，禁止静默丢弃或修剪用户给出的目标。 */
+export function groupTargets(playbookId: string, input: {
+  sshConnectionIds?: unknown; sshConnectionId?: unknown; sqlConnectionId?: unknown
+}): string[] | undefined {
+  const ids = input.sshConnectionIds
+  if (playbookId !== 'host-group') {
+    if (ids !== undefined) throw new Error('仅多主机资源对比支持连接列表')
+    return
+  }
+  if (input.sshConnectionId !== undefined || input.sqlConnectionId !== undefined) {
+    throw new Error('多主机诊断不能混用单连接参数')
+  }
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 8 ||
+      Array.from(ids).some(id => typeof id !== 'string' || !id || id.trim() !== id) ||
+      new Set(ids).size !== ids.length) {
+    throw new Error('请选择 2 至 8 个不同的 SSH 连接')
+  }
+  return [...ids]
 }

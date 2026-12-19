@@ -1,3 +1,4 @@
+import { hostIndicators, coreCount } from '../../../shared/host-metrics'
 import type {
   ConnectionType,
   DiagnosisReport,
@@ -43,16 +44,13 @@ function evidenceLines(step: DiagnosisStep): string[] {
   if (!evidence) return []
 
   if (evidence.kind === 'metrics') {
-    const metrics = evidence.metrics
+    const { memoryPercent, diskPercent, load1 } = hostIndicators(evidence.metrics)
+    const cpuCount = coreCount(evidence.metrics.cpuCount)
     const parts = [
-      metrics.memoryUsed !== null && metrics.memoryTotal
-        ? `内存 ${Math.round((metrics.memoryUsed / metrics.memoryTotal) * 1000) / 10}%`
-        : null,
-      metrics.diskUsed !== null && metrics.diskTotal
-        ? `磁盘 ${Math.round((metrics.diskUsed / metrics.diskTotal) * 1000) / 10}%`
-        : null,
-      metrics.load1 !== null ? `负载(1m) ${metrics.load1}` : null,
-      metrics.cpuCount !== null ? `CPU 核数 ${metrics.cpuCount}` : null
+      memoryPercent !== null ? '内存 ' + Number(memoryPercent.toFixed(1)) + '%' : null,
+      diskPercent !== null ? '磁盘 ' + Number(diskPercent.toFixed(1)) + '%' : null,
+      load1 !== null ? '负载(1m) ' + load1 : null,
+      cpuCount !== null ? 'CPU 核数 ' + cpuCount : null
     ].filter((item): item is string => Boolean(item))
     return parts.length > 0 ? [`指标：${parts.join('，')}`] : []
   }

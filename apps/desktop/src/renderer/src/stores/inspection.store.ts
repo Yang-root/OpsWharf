@@ -1,3 +1,4 @@
+import { reportSession, type ReportSession } from './report-session'
 import { create } from 'zustand'
 import type {
   InspectionExportFormat,
@@ -11,15 +12,12 @@ function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : '巡检失败'
 }
 
-interface InspectionState {
+interface InspectionState extends ReportSession<InspectionReport> {
   templates: InspectionTemplateSummary[]
   templatesLoaded: boolean
   templateId: string | null
   selectedIds: string[]
-  running: boolean
-  error: string | null
   notice: string | null
-  report: InspectionReport | null
   loadTemplates: () => Promise<void>
   selectTemplate: (id: string) => void
   toggleConnection: (id: string) => void
@@ -34,10 +32,8 @@ export const useInspectionStore = create<InspectionState>((set, get) => ({
   templatesLoaded: false,
   templateId: null,
   selectedIds: [],
-  running: false,
-  error: null,
+  ...reportSession<InspectionReport>(patch => set({ ...patch, notice: null }), get, '巡检失败'),
   notice: null,
-  report: null,
 
   loadTemplates: async () => {
     if (get().templatesLoaded) return
@@ -100,13 +96,7 @@ export const useInspectionStore = create<InspectionState>((set, get) => ({
       return
     }
 
-    set({ running: true, error: null, notice: null })
-    try {
-      const report = await window.api.inspection.run({ templateId, connectionIds: selectedIds })
-      set({ running: false, report })
-    } catch (error) {
-      set({ running: false, error: toMessage(error) })
-    }
+    await get().execute(notify => window.api.inspection.run({ templateId, connectionIds: selectedIds }, notify))
   },
 
   exportReport: async (format) => {
@@ -120,9 +110,10 @@ export const useInspectionStore = create<InspectionState>((set, get) => ({
         format,
         report
       })
+      if (get().report !== report) return
       set({ notice: result.saved ? `已导出：${result.path}` : null })
     } catch (error) {
-      set({ error: toMessage(error) })
+      if (get().report === report) set({ error: toMessage(error) })
     }
   },
 

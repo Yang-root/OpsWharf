@@ -127,8 +127,9 @@ describe('发布应用与发布记录仓储', () => {
   })
 
   it('发布记录按倒序保存，超限裁剪最旧', async () => {
-    await writeReleaseRecords([])
-    for (let index = 0; index < 202; index += 1) {
+    // 一次写满容量，随后逐次验证越界插入，避免重复写盘拖慢整个套件。
+    await writeReleaseRecords(Array.from({ length: 200 }, (_, i) => record(`r-${199 - i}`)))
+    for (let index = 200; index < 202; index += 1) {
       await upsertReleaseRecord(record(`r-${index}`))
     }
     const items = await readReleaseRecords()

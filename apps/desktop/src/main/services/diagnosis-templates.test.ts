@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  groupTargets,
   findDiagnosisPlaybook,
   listDiagnosisPlaybooks,
   playbookRequires,
@@ -8,11 +9,11 @@ import {
 import { assertReadOnlySql } from './sql-guard'
 
 describe('诊断剧本定义', () => {
-  it('剧本 ID 唯一且覆盖三种排查场景', () => {
+  it('剧本 ID 唯一且覆盖五种排查场景', () => {
     const playbooks = listDiagnosisPlaybooks()
     const ids = playbooks.map((item) => item.id)
     expect(new Set(ids).size).toBe(ids.length)
-    expect(ids).toEqual(['host-db-slow', 'host-resource', 'db-lock'])
+    expect(ids).toEqual(['adaptive-triage', 'host-db-slow', 'host-resource', 'db-lock', 'host-group'])
   })
 
   it('未知剧本返回 null', () => {
@@ -80,4 +81,16 @@ describe('诊断剧本定义', () => {
     expect(resolveDiagnosisSteps(playbook, null)).toHaveLength(3)
     expect(resolveDiagnosisSteps(playbook, 'mysql').every((step) => step.kind === 'ssh-log' || step.kind === 'ssh-metrics')).toBe(true)
   })
+})
+
+it('多主机入口拒绝无效目标和含糊的连接参数', () => {
+  for (const ids of [undefined, [], ['a'], 'ab', ['a', 'a'], ['a', ''], ['a', ' b'],
+    ['a', null], ['a', 1], Array.from({ length: 9 }, (_, i) => String(i))]) {
+    expect(() => groupTargets('host-group', { sshConnectionIds: ids })).toThrow()
+  }
+  const list = { sshConnectionIds: ['a', 'b'] }
+  expect(() => groupTargets('host-resource', list)).toThrow()
+  expect(() => groupTargets('host-group', { ...list, sshConnectionId: '' })).toThrow()
+  expect(() => groupTargets('host-group', { ...list, sqlConnectionId: 'x' })).toThrow()
+  expect(groupTargets('host-group', list)).toEqual(['a', 'b'])
 })

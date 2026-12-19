@@ -24,7 +24,7 @@ import {
   writeAiModelSettings,
   writeProviderApiKey
 } from './ai-model-settings.store'
-import { defaultModelSettings } from '../ai/model-settings'
+import { defaultModelSettings, withBuiltInModelDefaults } from '../ai/model-settings'
 
 describe('ai-models.json 仓储', () => {
   beforeAll(async () => {
@@ -48,11 +48,16 @@ describe('ai-models.json 仓储', () => {
     expect(raw.version).toBe(1)
   })
 
-  it('写入后可原样读回', async () => {
+  it('读取旧配置时为内置 DeepSeek 补齐 256K / 16K 默认容量', async () => {
     const settings = defaultModelSettings()
     settings.providers[0].models.push({ id: 'deepseek-v4-pro', input: ['text'] })
     await writeAiModelSettings(settings)
-    expect(await readAiModelSettings()).toEqual(settings)
+    const read = await readAiModelSettings()
+    expect(read).toEqual(withBuiltInModelDefaults(settings))
+    expect(read.providers[0].models.find((item) => item.id === 'deepseek-v4-pro')).toMatchObject({
+      contextWindow: 262_144,
+      maxTokens: 16_384
+    })
   })
 
   it('JSON 损坏时备份并回退默认配置', async () => {

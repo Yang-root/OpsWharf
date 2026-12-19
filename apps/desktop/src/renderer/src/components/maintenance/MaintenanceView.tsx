@@ -115,7 +115,7 @@ export function MaintenanceView() {
         </button>
       </div>
       <div className="flex items-start gap-3">
-        <nav aria-label="专项类型" className="w-[138px] shrink-0 space-y-4 rounded-lg border border-line bg-panel p-2">
+        <nav aria-label="专项类型" className="w-[138px] shrink-0 space-y-4 rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-2">
           {GROUPS.map(group => (
             <div key={group.name} className="space-y-0.5">
               <h2 className="px-2 pb-1 pt-1 text-muted">{group.name}</h2>
@@ -139,7 +139,7 @@ export function MaintenanceView() {
           ))}
         </nav>
         <div className="min-w-0 flex-1 space-y-3">
-          <section className="space-y-3 rounded-lg border border-line bg-panel p-4">
+          <section className="space-y-3 rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] p-4">
             <h2 className="flex items-center gap-2 text-[13px] font-semibold">
               <entry.icon size={15} className="text-brand" />{entry.title}
             </h2>
@@ -185,7 +185,7 @@ export function MaintenanceView() {
           {notice && <p role="status" className="text-success">{notice}</p>}
           {error && <p role="alert" className="rounded-md bg-danger/10 p-2 text-danger">{error}</p>}
           {task === 'provision' && records.leases.length > 0 && (
-            <section className="divide-y divide-line rounded-lg border border-line bg-panel px-3">
+            <section className="divide-y divide-line rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)] px-3">
               {records.leases.map(item => {
                 const expired = Date.parse(item.expiresAt) <= Date.now()
                 return (
@@ -210,7 +210,7 @@ export function MaintenanceView() {
               })}
             </section>
           )}
-          <section className="rounded-lg border border-line bg-panel">
+          <section className="rounded-2xl border border-line bg-panel shadow-[var(--app-shadow-card)]">
             <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
               <h2 className="font-semibold">执行记录 · {history.length}</h2>
               {active && (

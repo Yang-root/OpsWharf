@@ -16,6 +16,7 @@ import {
   deriveComposeProjects,
   healthFromStatus,
   inspectDockerContainer,
+  listTopologyContainers,
   parseComposeProjects,
   parseComposeServices,
   parseDockerContainers,
@@ -69,6 +70,25 @@ describe('Docker 固定命令构造', () => {
     expect(buildDockerVersionCommand()).toBe("docker version --format '{{json .Server.Version}}'")
     expect(buildDockerPsCommand()).toBe("docker ps -a --no-trunc --format '{{json .}}'")
     expect(buildComposeLsCommand()).toBe('docker compose ls --all --format json')
+  })
+
+  it('服务拓扑只读取独立 Compose 标签，缺失不回退到含逗号的 Labels 字符串', async () => {
+    const command = buildDockerPsCommand('compose-labels')
+    expect(command).toContain('{{json (.Label "com.docker.compose.project")}}')
+    expect(command).toContain('{{json (.Label "com.docker.compose.service")}}')
+    expect(command).not.toContain('.Labels')
+    const Labels = 'description=example,com.docker.compose.project=shop,com.docker.compose.service=api'
+    const stdout = [
+      { ID: 'a', Labels, Project: 'other', Service: 'worker', State: 'running', Status: 'Up (unhealthy)' },
+      { ID: 'b', Labels },
+      { ID: 'c', Project: 'shop ', Service: ' api' }
+    ].map(row => JSON.stringify(row)).join('\n')
+    const rows = await listTopologyContainers(createFakeClient({ stdout }))
+    expect(rows).toMatchObject([
+      { project: 'other', service: 'worker', state: 'running', health: 'unhealthy' },
+      { project: '', service: '' },
+      { project: 'shop ', service: ' api' }
+    ])
   })
 
   it('日志命令逐项转义并合并 stderr，默认 500 行', () => {

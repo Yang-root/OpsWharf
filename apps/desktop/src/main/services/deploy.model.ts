@@ -1,3 +1,4 @@
+import { containerFacts } from '../domain/container-facts'
 import { createHash } from 'node:crypto'
 import type {
   DeployEnvVar,
@@ -145,6 +146,7 @@ export function assertDeployHealth(value: unknown): DeployHealthInput {
 
 /** 哈希覆盖 Compose、环境变量键值、健康检查、超时与连接；环境变量按 key 排序保证稳定。 */
 export function deployContentHash(input: {
+  targetRevision: string
   connectionId: string
   project: string
   composeContent: string
@@ -157,6 +159,7 @@ export function deployContentHash(input: {
     .update(
       JSON.stringify({
         connectionId: input.connectionId,
+        targetRevision: input.targetRevision,
         project: input.project,
         composeContent: input.composeContent,
         env,
@@ -416,8 +419,8 @@ export function evaluateComposeHealth(services: ComposeHealthService[]): HealthE
       starting.push(`${service.service} 健康检查启动中`)
       continue
     }
-    if (service.state === 'running') continue
-    if (service.state === 'exited' && service.exitCode === 0) continue
+    const facts = containerFacts(service)
+    if (facts.running || facts.completed) continue
 
     const exit = service.exitCode === null ? '' : `（退出码 ${service.exitCode}）`
     return {

@@ -93,10 +93,16 @@ describe('ops profile', () => {
     expect(Object.keys(launch.env).filter((key) => key.startsWith('OPS_LLM_KEY_'))).toEqual([])
   })
 
-  it('默认配置只写 acp 行，不生成 llm-pi-ai 段', async () => {
+  it('默认配置写入 DeepSeek 容量覆盖与 acp 行，不生成 llm-pi-ai 段', async () => {
     const dir = await ensureOpsProfile(false, defaultModelSettings())
     const patch = await readFile(join(dir, 'cordis.patch.yml'), 'utf8')
     expect(patch).not.toContain('llm-pi-ai')
+    expect(patch).toContain('- id: llm-deepseek')
+    expect(patch).toContain('contextWindow: 262144')
+    expect(patch).toContain('maxTokens: 16384')
+    expect(patch).toContain('- id: compaction-basic')
+    expect(patch).toContain('thresholdRatio: 0.8')
+    expect(patch).toContain('headroomTokens: 32768')
     expect(patch).toContain('- id: acp')
     expect(patch).toContain('provider: "deepseek-official"')
     expect(patch).toContain('model: "deepseek-flash"')

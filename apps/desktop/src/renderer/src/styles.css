@@ -6,6 +6,7 @@
   --color-canvas: var(--app-canvas);
   --color-panel: var(--app-panel);
   --color-panel-soft: var(--app-panel-soft);
+  --color-panel-inset: var(--app-panel-inset);
   --color-line: var(--app-line);
   --color-line-strong: var(--app-line-strong);
   --color-ink: var(--app-ink);
@@ -14,38 +15,101 @@
   --color-brand-soft: var(--app-brand-soft);
   --color-brand-ink: var(--app-brand-ink);
   --color-success: var(--app-success);
+  --color-success-bg: var(--app-success-bg);
   --color-warn: var(--app-warn);
+  --color-warn-bg: var(--app-warn-bg);
   --color-danger: var(--app-danger);
+  --color-danger-bg: var(--app-danger-bg);
   --color-info: var(--app-info);
+  --color-info-bg: var(--app-info-bg);
 
   --font-sans: var(--app-font-sans);
   --font-mono: var(--app-font-mono);
 }
 
+@theme {
+  /* BoardUI 排版层级：页面标题 / 分区标题 / 正文 / 辅助文字 —— v2 更大更清晰 */
+  --text-page-title: 26px;
+  --text-page-title--line-height: 34px;
+  --text-page-title--font-weight: 660;
+  --text-page-title--letter-spacing: -0.025em;
+
+  --text-section-title: 15px;
+  --text-section-title--line-height: 22px;
+  --text-section-title--font-weight: 620;
+  --text-section-title--letter-spacing: -0.015em;
+
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+
+  --text-body-sm: 12px;
+  --text-body-sm--line-height: 18px;
+
+  --text-caption: 11px;
+  --text-caption--line-height: 15px;
+  --text-caption--letter-spacing: 0.01em;
+
+  --radius-2lg: 11px;
+  --radius-2-5xl: 22px;
+}
+
 :root {
   color-scheme: light;
 
-  --app-font-sans: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --app-font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --app-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
 
-  --app-canvas: #f5f6f8;
+  /* 语义色：暖白画布 + 白色浮层卡片，主文字为暖深灰而非纯黑（BoardUI v2） */
+  --app-canvas: #f2f0ec;
   --app-panel: #ffffff;
-  --app-panel-soft: #f3f4f7;
-  --app-line: #e7e9ee;
-  --app-line-strong: #d9dce4;
-  --app-ink: #171a20;
-  --app-muted: #6d7484;
+  --app-panel-soft: #f4f2ee;
+  --app-panel-inset: #faf9f7;
+  --app-line: #e9e6e0;
+  --app-line-strong: #d6d2ca;
+  --app-ink: #1e1d1a;
+  --app-muted: #75716b;
+
   --app-brand: #4f46e5;
-  --app-brand-soft: color-mix(in srgb, var(--app-brand) 9%, white);
+  --app-brand-soft: color-mix(in oklab, var(--app-brand) 10%, white);
+  --app-brand-soft-strong: color-mix(in oklab, var(--app-brand) 17%, white);
   --app-brand-ink: #ffffff;
   --app-input: #ffffff;
-  --app-success: #15803d;
-  --app-warn: #b45309;
-  --app-danger: #dc2626;
-  --app-info: #2563eb;
+  --app-segmented-track: #efede9;
+  --app-segmented-thumb: #ffffff;
+  --app-kbd-bg: #eae7e2;
+  --app-kbd-ink: #6b6761;
 
-  --app-shadow-card: 0 1px 2px rgb(16 24 40 / 4%);
-  --app-shadow-pop: 0 18px 48px -12px rgb(16 24 40 / 22%), 0 2px 8px rgb(16 24 40 / 6%);
+  --app-success: #157f45;
+  --app-success-bg: #dcf6e6;
+  --app-warn: #986100;
+  --app-warn-bg: #fcf0cb;
+  --app-danger: #ce2c2c;
+  --app-danger-bg: #ffe4e2;
+  --app-info: #245fd6;
+  --app-info-bg: #e2edff;
+
+  /* 多层暖调柔和阴影：BoardUI 的“轻浮起”质感 */
+  --app-shadow-card: 0 1px 2px 0 rgb(32 28 22 / 4%), 0 2px 6px -1px rgb(32 28 22 / 5%);
+  --app-shadow-hover: 0 2px 4px 0 rgb(32 28 22 / 5%), 0 10px 24px -8px rgb(32 28 22 / 10%), 0 20px 40px -20px rgb(32 28 22 / 12%);
+  --app-shadow-sidebar:
+    0 1px 0 0 rgb(32 28 22 / 2%),
+    0 2px 20px 0 rgb(32 28 22 / 6%),
+    0 0 0 1px rgb(32 28 22 / 4%);
+  --app-shadow-pop: 0 2px 4px rgb(32 28 22 / 6%), 0 12px 28px -8px rgb(32 28 22 / 16%), 0 32px 56px -20px rgb(32 28 22 / 20%);
+  --app-shadow-dropdown: 0 1px 2px 0 rgb(32 28 22 / 6%), 0 6px 16px -4px rgb(32 28 22 / 10%);
+  --app-shadow-nav-selected:
+    0 0 0 1px color-mix(in oklab, var(--app-brand) 78%, black),
+    inset 0 1px 0 0 rgb(255 255 255 / 0.28),
+    0 4px 12px -2px color-mix(in oklab, var(--app-brand) 40%, transparent);
+  --app-shadow-switch-on:
+    inset 0 1.5px 0 0 rgb(255 255 255 / 0.25),
+    inset 0 0 0 0.75px var(--app-brand);
+
+  --app-brand-gradient: linear-gradient(180deg, color-mix(in oklab, var(--app-brand) 78%, white) 0%, var(--app-brand) 100%);
+  --app-brand-gradient-hover: linear-gradient(180deg, color-mix(in oklab, var(--app-brand) 88%, white) 0%, color-mix(in oklab, var(--app-brand) 94%, black) 100%);
+  --app-brand-gradient-active: linear-gradient(180deg, var(--app-brand) 0%, color-mix(in oklab, var(--app-brand) 82%, black) 100%);
+  --app-brand-gradient-disabled: linear-gradient(180deg, #eeebe6 0%, #e3e0da 100%);
+  --app-brand-focus: color-mix(in oklab, var(--app-brand) 60%, var(--app-line));
 
   --cm-keyword: #7c3aed;
   --cm-string: #15803d;
@@ -58,24 +122,51 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --app-canvas: #171717;
-  --app-panel: #171717;
-  --app-panel-soft: #1f1f1f;
-  --app-line: #272c36;
-  --app-line-strong: #333947;
-  --app-ink: #e9ebf1;
-  --app-muted: #8b93a5;
-  --app-brand: #6366f1;
-  --app-brand-soft: color-mix(in srgb, var(--app-brand) 20%, transparent);
-  --app-brand-ink: #ffffff;
-  --app-input: #10131a;
-  --app-success: #34d399;
-  --app-warn: #fbbf24;
-  --app-danger: #f87171;
-  --app-info: #60a5fa;
+  --app-canvas: #111110;
+  --app-panel: #1a1917;
+  --app-panel-soft: #24221f;
+  --app-panel-inset: #201f1c;
+  --app-line: #2d2b27;
+  --app-line-strong: #454139;
+  --app-ink: #f3f1ec;
+  --app-muted: #a6a19a;
 
-  --app-shadow-card: 0 1px 2px rgb(0 0 0 / 32%);
-  --app-shadow-pop: 0 24px 60px -12px rgb(0 0 0 / 65%), 0 2px 8px rgb(0 0 0 / 40%);
+  --app-brand: #6366f1;
+  --app-brand-soft: color-mix(in oklab, var(--app-brand) 22%, transparent);
+  --app-brand-soft-strong: color-mix(in oklab, var(--app-brand) 30%, transparent);
+  --app-brand-ink: #ffffff;
+  --app-input: #22201d;
+  --app-segmented-track: #131210;
+  --app-segmented-thumb: #2d2b27;
+  --app-kbd-bg: #322f2a;
+  --app-kbd-ink: #a6a19a;
+
+  --app-success: #4ade80;
+  --app-success-bg: color-mix(in oklab, #22c55e 16%, transparent);
+  --app-warn: #fbbf24;
+  --app-warn-bg: color-mix(in oklab, #f59e0b 16%, transparent);
+  --app-danger: #f87171;
+  --app-danger-bg: color-mix(in oklab, #ef4444 16%, transparent);
+  --app-info: #60a5fa;
+  --app-info-bg: color-mix(in oklab, #3b82f6 16%, transparent);
+
+  --app-shadow-card: 0 1px 2px 0 rgb(0 0 0 / 24%), 0 2px 8px -1px rgb(0 0 0 / 22%);
+  --app-shadow-hover: 0 2px 4px 0 rgb(0 0 0 / 26%), 0 12px 26px -8px rgb(0 0 0 / 36%), 0 24px 44px -20px rgb(0 0 0 / 44%);
+  --app-shadow-sidebar:
+    0 1px 0 0 rgb(0 0 0 / 16%),
+    0 2px 22px 0 rgb(0 0 0 / 30%),
+    0 0 0 1px rgb(255 255 255 / 5%);
+  --app-shadow-pop: 0 2px 4px rgb(0 0 0 / 34%), 0 14px 30px -6px rgb(0 0 0 / 42%), 0 36px 64px -16px rgb(0 0 0 / 56%);
+  --app-shadow-dropdown: 0 1px 2px 0 rgb(0 0 0 / 28%), 0 6px 16px 0 rgb(0 0 0 / 26%);
+  --app-shadow-nav-selected:
+    0 0 0 1px color-mix(in oklab, var(--app-brand) 80%, black),
+    inset 0 1px 0 0 rgb(255 255 255 / 0.22),
+    0 4px 14px -2px color-mix(in oklab, var(--app-brand) 46%, transparent);
+  --app-shadow-switch-on:
+    inset 0 1.5px 0 0 rgb(255 255 255 / 0.22),
+    inset 0 0 0 0.75px var(--app-brand);
+
+  --app-brand-gradient-disabled: linear-gradient(180deg, #2b2926 0%, #232120 100%);
 
   --cm-keyword: #a5b4fc;
   --cm-string: #86efac;
@@ -94,19 +185,26 @@
 }
 
 [data-accent="blue"] {
-  --app-brand: #2563eb;
+  --app-brand: #2f7bf6;
 }
 
 [data-accent="teal"] {
-  --app-brand: #0d9488;
+  --app-brand: #0f9d8f;
 }
 
 [data-accent="emerald"] {
-  --app-brand: #059669;
+  --app-brand: #0d9f6e;
 }
 
 [data-accent="rose"] {
-  --app-brand: #e11d48;
+  --app-brand: #e63b5c;
+}
+
+[data-accent="orange"] {
+  --app-brand: #f4761b;
+  --app-brand-gradient: linear-gradient(180deg, #fb923c 0%, #f4761b 100%);
+  --app-brand-gradient-hover: linear-gradient(180deg, #fdba74 0%, #ea6a10 100%);
+  --app-brand-gradient-active: linear-gradient(180deg, #f4761b 0%, #d95c08 100%);
 }
 
 [data-theme="dark"][data-accent="indigo"] {
@@ -118,23 +216,51 @@
 }
 
 [data-theme="dark"][data-accent="blue"] {
-  --app-brand: #60a5fa;
-  --app-brand-ink: #0b0f14;
+  --app-brand: #5aa2ff;
+  --app-brand-ink: #08121f;
 }
 
 [data-theme="dark"][data-accent="teal"] {
   --app-brand: #2dd4bf;
-  --app-brand-ink: #0b0f14;
+  --app-brand-ink: #06130f;
 }
 
 [data-theme="dark"][data-accent="emerald"] {
   --app-brand: #34d399;
-  --app-brand-ink: #0b0f14;
+  --app-brand-ink: #06130f;
 }
 
 [data-theme="dark"][data-accent="rose"] {
   --app-brand: #fb7185;
-  --app-brand-ink: #0b0f14;
+  --app-brand-ink: #1c080d;
+}
+
+[data-theme="dark"][data-accent="orange"] {
+  --app-brand: #fb923c;
+  --app-brand-ink: #1f0d02;
+  --app-brand-gradient: linear-gradient(180deg, #fdaa64 0%, #fb923c 100%);
+  --app-brand-gradient-hover: linear-gradient(180deg, #fec08a 0%, #f98a2c 100%);
+  --app-brand-gradient-active: linear-gradient(180deg, #fb923c 0%, #ea7514 100%);
+}
+
+/* 主题切换：点击原点扩散（View Transition + 圆形遮罩，由 JS 注入遮罩动画） */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+.theme-transitioning,
+.theme-transitioning * {
+  transition: none !important;
 }
 
 html,
@@ -149,19 +275,36 @@ body {
   background: var(--app-canvas);
   color: var(--app-ink);
   font-family: var(--app-font-sans);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 画布：以强调色为源的极淡径向氛围光，给暖白底一点层次（BoardUI 风格氛围底） */
+#root {
+  background:
+    radial-gradient(1100px 460px at 12% -10%, color-mix(in oklab, var(--app-brand) 7%, transparent), transparent 62%),
+    radial-gradient(900px 420px at 100% 0%, color-mix(in oklab, #f59e0b 5%, transparent), transparent 60%),
+    var(--app-canvas);
 }
 
 * {
   box-sizing: border-box;
 }
 
+input[type="checkbox"]:not(.checkbox) {
+  accent-color: var(--app-brand);
+}
+
 @layer base {
   :where(button, a, input, textarea, select, [tabindex]):focus-visible {
     outline: 2px solid var(--app-brand);
     outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--app-brand) 22%, transparent);
   }
 }
 
@@ -170,14 +313,38 @@ button:not(:disabled),
   cursor: pointer;
 }
 
-.resize-handle:focus-visible {
-  outline-offset: -1px;
+.resize-handle {
+  position: relative;
+  display: flex;
+  width: 3px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  outline: none;
 }
 
-.resize-handle.is-dragging > div,
-.resize-handle:focus-visible > div {
+/* 3px 布局间隙下，用伪元素把拖拽热区左右各外扩 3px（不占布局宽度） */
+.resize-handle::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: -3px;
+  right: -3px;
+}
+
+.resize-handle::after {
+  content: "";
   width: 3px;
-  background: var(--app-brand);
+  height: 100%;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.resize-handle:hover::after,
+.resize-handle.is-dragging::after,
+.resize-handle:focus-visible::after {
+  background: color-mix(in oklab, var(--app-brand) 55%, transparent);
 }
 
 body:has(.resize-handle.is-dragging),
@@ -197,10 +364,6 @@ body:has(.resize-handle.is-dragging) * {
   }
 }
 
-::selection {
-  background: color-mix(in srgb, var(--app-brand) 24%, transparent);
-}
-
 .sql-workspace { container: sql-workspace / inline-size; }
 .ai-panel { container: ai-panel / inline-size; }
 
@@ -217,6 +380,9 @@ body:has(.resize-handle.is-dragging) * {
 @container ai-panel (max-width: 420px) {
   .ai-header-actions { width: 100%; justify-content: flex-end; }
   .ai-composer-footer > div { flex-wrap: wrap; }
+  .ai-composer-footer > div:first-child { flex-basis: 100%; }
+  .ai-composer-footer > div:last-child { margin-left: auto; }
+  .ai-panel .ai-context-label { text-align: right; }
 }
 
 .action-menu > button {
@@ -232,45 +398,22 @@ body:has(.resize-handle.is-dragging) * {
 .action-menu > button:hover:not(:disabled) { background: var(--app-panel-soft); }
 .action-menu > button:disabled { opacity: .45; cursor: not-allowed; }
 
-nav [data-tooltip] { position: relative; }
-nav [data-tooltip]::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  z-index: 80;
-  left: calc(100% + 10px);
-  top: 50%;
-  transform: translateY(-50%);
-  border: 1px solid var(--app-line);
-  border-radius: 8px;
-  background: var(--app-panel);
-  color: var(--app-ink);
-  padding: 6px 10px;
-  box-shadow: var(--app-shadow-pop);
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity .12s ease;
-}
-nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opacity: 1; }
-
 [data-field-error="true"] .field { border-color: var(--app-danger); }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
 }
 
 ::-webkit-scrollbar-thumb {
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--app-muted) 30%, transparent);
+  background: color-mix(in oklab, var(--app-muted) 26%, transparent);
   background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--app-muted) 48%, transparent);
+  background: color-mix(in oklab, var(--app-muted) 44%, transparent);
   background-clip: padding-box;
 }
 
@@ -279,42 +422,63 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
 }
 
 @layer components {
+  /* ---------- Buttons (BoardUI: primary 背景渐变 + 缓慢按压回弹) ---------- */
   .btn {
+    position: relative;
     display: inline-flex;
-    height: 32px;
+    height: 34px;
     align-items: center;
     justify-content: center;
     gap: 6px;
     border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 0 11px;
-    font-size: 12px;
-    font-weight: 500;
+    border-radius: 11px;
+    padding: 0 14px;
+    font-size: 13px;
+    font-weight: 550;
     line-height: 1;
+    letter-spacing: 0.003em;
     white-space: nowrap;
     cursor: pointer;
     user-select: none;
     transition:
-      background-color 0.15s ease,
-      border-color 0.15s ease,
-      color 0.15s ease,
-      box-shadow 0.15s ease,
-      opacity 0.15s ease;
+      background-color 0.16s ease,
+      border-color 0.16s ease,
+      color 0.16s ease,
+      box-shadow 0.18s ease,
+      opacity 0.16s ease,
+      transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
+    transition-duration: 0.16s, 0.16s, 0.16s, 0.16s, 0.16s, 0.16s;
   }
 
   .btn:disabled {
     cursor: not-allowed;
-    opacity: 0.45;
+    opacity: 0.5;
   }
 
   .btn-primary {
     background: var(--app-brand);
     color: var(--app-brand-ink);
-    box-shadow: 0 1px 2px rgb(16 24 40 / 12%);
+    box-shadow:
+      0 1px 2px color-mix(in oklab, var(--app-brand) 26%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 10%);
   }
 
   .btn-primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--app-brand) 88%, black);
+    background: color-mix(in oklab, var(--app-brand) 90%, black);
+  }
+
+  .btn-primary:active:not(:disabled) {
+    background: color-mix(in oklab, var(--app-brand) 82%, black);
+  }
+
+  .btn-primary:disabled {
+    background: var(--app-panel-soft);
+    color: var(--app-muted);
+    box-shadow: inset 0 0 0 1px var(--app-line);
   }
 
   .btn-secondary {
@@ -327,6 +491,7 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
   .btn-secondary:hover:not(:disabled) {
     border-color: var(--app-line-strong);
     background: var(--app-panel-soft);
+    box-shadow: 0 2px 6px rgb(32 28 22 / 8%);
   }
 
   .btn-ghost {
@@ -338,32 +503,40 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
     color: var(--app-ink);
   }
 
+  .btn-ghost.is-active,
+  .btn.is-active {
+    background: var(--app-brand-soft);
+    color: var(--app-brand);
+  }
+
   .btn-danger {
     color: var(--app-danger);
   }
 
   .btn-danger:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--app-danger) 10%, transparent);
+    background: var(--app-danger-bg);
   }
 
   .btn:focus-visible,
   .icon-btn:focus-visible,
-  .type-tile:focus-visible {
-    outline: 2px solid color-mix(in srgb, var(--app-brand) 55%, transparent);
-    outline-offset: 1px;
+  .type-tile:focus-visible,
+  .nav-item:focus-visible {
+    outline: 2px solid var(--app-brand);
+    outline-offset: 2px;
   }
 
   .icon-btn {
     display: inline-grid;
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     flex-shrink: 0;
     place-items: center;
-    border-radius: 8px;
+    border-radius: 10px;
     color: var(--app-muted);
     transition:
-      background-color 0.15s ease,
-      color 0.15s ease;
+      background-color 0.16s ease,
+      color 0.16s ease,
+      transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
 
   .icon-btn:hover:not(:disabled) {
@@ -371,38 +544,59 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
     color: var(--app-ink);
   }
 
+  .icon-btn:active:not(:disabled) {
+    transform: scale(0.92);
+  }
+
   .icon-btn:disabled {
     cursor: not-allowed;
     opacity: 0.4;
   }
 
-  .icon-btn.is-active {
+  .icon-btn.is-active,
+  .icon-btn.is-active:hover:not(:disabled) {
     background: var(--app-brand-soft);
     color: var(--app-brand);
   }
 
+  .icon-btn.nav-tile-active,
+  .icon-btn.nav-tile-active:hover:not(:disabled) {
+    background: var(--app-brand-soft);
+    color: var(--app-brand);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--app-brand) 20%, transparent);
+  }
+
+  /* ---------- Inputs ---------- */
   .field {
     width: 100%;
-    height: 32px;
+    height: 34px;
     border: 1px solid var(--app-line);
-    border-radius: 8px;
+    border-radius: 11px;
     background: var(--app-input);
-    padding: 0 10px;
+    padding: 0 12px;
     color: var(--app-ink);
-    font-size: 12px;
+    font-size: 13px;
     outline: none;
+    box-shadow: 0 1px 1px rgb(32 28 22 / 3%);
     transition:
-      border-color 0.15s ease,
-      box-shadow 0.15s ease;
+      border-color 0.16s ease,
+      box-shadow 0.18s ease,
+      background-color 0.16s ease;
   }
 
   .field::placeholder {
-    color: color-mix(in srgb, var(--app-muted) 62%, transparent);
+    color: color-mix(in oklab, var(--app-muted) 62%, transparent);
+  }
+
+  .field:hover:not(:disabled):not(:focus) {
+    border-color: var(--app-line-strong);
+    background: var(--app-panel-soft);
   }
 
   .field:focus {
-    border-color: color-mix(in srgb, var(--app-brand) 55%, var(--app-line));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-brand) 13%, transparent);
+    border-color: color-mix(in oklab, var(--app-brand) 55%, var(--app-line));
+    background: var(--app-input);
+    box-shadow: 0 0 0 3.5px color-mix(in oklab, var(--app-brand) 14%, transparent);
   }
 
   .field:disabled {
@@ -410,64 +604,262 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
     opacity: 0.55;
   }
 
-  select.field {
-    padding-right: 26px;
-    cursor: pointer;
+  .field-soft {
+    border-color: transparent;
+    background: var(--app-panel-soft);
+    box-shadow: none;
   }
 
+  .field-soft:hover:not(:disabled):not(:focus) {
+    border-color: var(--app-line);
+  }
+
+  .field-soft:focus {
+    background: var(--app-input);
+  }
+
+  select.field {
+    appearance: none;
+    padding-right: 28px !important;
+    cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+  }
+
+  /* ---------- Surfaces ---------- */
   .card {
     border: 1px solid var(--app-line);
-    border-radius: 12px;
+    border-radius: 20px;
     background: var(--app-panel);
     box-shadow: var(--app-shadow-card);
   }
 
+  .card-soft {
+    border: 1px solid transparent;
+    border-radius: 20px;
+    background: var(--app-panel-soft);
+  }
+
+  .surface-hover {
+    transition:
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.22s ease,
+      border-color 0.22s ease,
+      background-color 0.22s ease;
+  }
+
+  .surface-hover:hover {
+    transform: translateY(-2px);
+    border-color: var(--app-line-strong);
+    box-shadow: var(--app-shadow-hover);
+  }
+
+  /* ---------- Sidebar navigation rows ---------- */
+  .nav-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 8px;
+    border-radius: 12px;
+    padding: 8px;
+    text-align: left;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--app-muted);
+    transition:
+      background-color 0.18s ease,
+      color 0.18s ease,
+      box-shadow 0.18s ease,
+      transform 0.18s ease;
+  }
+
+  .nav-item:hover {
+    background: var(--app-panel-soft);
+    color: var(--app-ink);
+  }
+
+  .nav-item:active {
+    transform: scale(0.985);
+  }
+
+  .nav-item:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--app-brand) 55%, transparent);
+  }
+
+  .nav-item.is-active:focus-visible {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--app-brand) 20%, transparent),
+      0 0 0 2px color-mix(in oklab, var(--app-brand) 55%, transparent);
+  }
+
+  .nav-item.is-active,
+  .nav-item.is-active:hover {
+    background: var(--app-brand-soft);
+    color: var(--app-brand);
+    font-weight: 550;
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--app-brand) 20%, transparent);
+  }
+
+  .brand-tile {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    border-radius: 12px;
+    background: linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--app-brand) 15%, var(--app-panel)) 0%,
+      color-mix(in oklab, var(--app-brand) 8%, var(--app-panel)) 100%
+    );
+    color: var(--app-brand);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--app-brand) 15%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 55%);
+  }
+
+  [data-theme="dark"] .brand-tile {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--app-brand) 26%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 6%);
+  }
+
+  /* 彩色图标底块：欢迎页/空状态等场景的 BoardUI 风格多色调点缀 */
+  .tone-blue {
+    background: color-mix(in oklab, #3b82f6 13%, var(--app-panel));
+    color: #2563eb;
+  }
+  .tone-violet {
+    background: color-mix(in oklab, #8b5cf6 13%, var(--app-panel));
+    color: #7c3aed;
+  }
+  .tone-amber {
+    background: color-mix(in oklab, #f59e0b 15%, var(--app-panel));
+    color: #b45309;
+  }
+  .tone-teal {
+    background: color-mix(in oklab, #14b8a6 14%, var(--app-panel));
+    color: #0f766e;
+  }
+  .tone-rose {
+    background: color-mix(in oklab, #f43f5e 12%, var(--app-panel));
+    color: #be123c;
+  }
+  [data-theme="dark"] .tone-blue { color: #7fb4ff; }
+  [data-theme="dark"] .tone-violet { color: #c4a5ff; }
+  [data-theme="dark"] .tone-amber { color: #fcd34d; }
+  [data-theme="dark"] .tone-teal { color: #5eead4; }
+  [data-theme="dark"] .tone-rose { color: #fda4af; }
+
+  .nav-tile-active {
+    background: var(--app-brand-soft);
+    color: var(--app-brand);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--app-brand) 22%, transparent),
+      var(--app-shadow-card);
+  }
+
+  .nav-tile-active:hover {
+    color: var(--app-brand);
+  }
+
+  .status-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    flex-shrink: 0;
+    border-radius: 999px;
+    background: currentColor;
+    box-shadow: 0 0 0 3px color-mix(in oklab, currentColor 16%, transparent);
+  }
+
+  /* ---------- Status chips：低饱和柔和色块 ---------- */
   .chip {
     display: inline-flex;
     min-height: 22px;
     align-items: center;
     gap: 4px;
-    border: 1px solid var(--app-line);
-    border-radius: 5px;
+    border: 0;
+    border-radius: 7px;
     background: var(--app-panel-soft);
-    padding: 0 6px;
+    padding: 0 8px;
     color: var(--app-muted);
-    font-size: 12px;
-    font-weight: 500;
+    font-size: 11.5px;
+    font-weight: 550;
     line-height: 1;
+    letter-spacing: 0.005em;
     white-space: nowrap;
   }
 
   .chip-brand {
-    border-color: color-mix(in srgb, var(--app-brand) 22%, transparent);
     background: var(--app-brand-soft);
     color: var(--app-brand);
   }
 
   .chip-success {
-    border-color: color-mix(in srgb, var(--app-success) 24%, transparent);
-    background: color-mix(in srgb, var(--app-success) 10%, transparent);
+    background: var(--app-success-bg);
     color: var(--app-success);
   }
 
   .chip-warn {
-    border-color: color-mix(in srgb, var(--app-warn) 24%, transparent);
-    background: color-mix(in srgb, var(--app-warn) 10%, transparent);
+    background: var(--app-warn-bg);
     color: var(--app-warn);
   }
 
   .chip-danger {
-    border-color: color-mix(in srgb, var(--app-danger) 24%, transparent);
-    background: color-mix(in srgb, var(--app-danger) 10%, transparent);
+    background: var(--app-danger-bg);
     color: var(--app-danger);
   }
 
   .chip-info {
-    border-color: color-mix(in srgb, var(--app-info) 24%, transparent);
-    background: color-mix(in srgb, var(--app-info) 10%, transparent);
+    background: var(--app-info-bg);
     color: var(--app-info);
   }
 
+  /* ---------- Checkbox（BoardUI 风格圆角勾选块） ---------- */
+  .checkbox {
+    appearance: none;
+    display: inline-grid;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    place-items: center;
+    border: 1px solid var(--app-line-strong);
+    border-radius: 5px;
+    background-color: var(--app-panel);
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease,
+      box-shadow 0.15s ease;
+  }
+
+  .checkbox:hover {
+    border-color: color-mix(in oklab, var(--app-brand) 55%, var(--app-line-strong));
+  }
+
+  .checkbox:focus-visible {
+    outline: 2px solid var(--app-brand);
+    outline-offset: 2px;
+  }
+
+  .checkbox:checked {
+    border-color: transparent;
+    background-color: var(--app-brand);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.6 9.5 3.6'/%3E%3C/svg%3E"),
+      var(--app-brand-gradient);
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 11px 11px, 100% 100%;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%), 0 1px 2px rgb(0 0 0 / 10%);
+  }
+
+  .checkbox:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  /* ---------- Dialogs ---------- */
   .dialog-backdrop {
     position: fixed;
     inset: 0;
@@ -476,18 +868,18 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
     place-items: center;
     overflow-y: auto;
     padding: 24px;
-    background: rgb(15 20 32 / 32%);
-    backdrop-filter: blur(3px);
-    animation: fade-in 0.15s ease-out;
+    background: rgb(24 21 16 / 40%);
+    backdrop-filter: blur(8px);
+    animation: fade-in 0.18s ease-out;
   }
 
   .dialog-panel {
     width: 100%;
     border: 1px solid var(--app-line);
-    border-radius: 16px;
+    border-radius: 28px;
     background: var(--app-panel);
     box-shadow: var(--app-shadow-pop);
-    animation: pop-in 0.18s ease-out;
+    animation: pop-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .type-tile {
@@ -496,49 +888,52 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
     align-items: center;
     gap: 8px;
     border: 1px solid var(--app-line);
-    border-radius: 12px;
+    border-radius: 16px;
     background: var(--app-panel);
     padding: 14px 8px 12px;
     transition:
-      border-color 0.15s ease,
-      background-color 0.15s ease,
-      box-shadow 0.15s ease;
+      border-color 0.16s ease,
+      background-color 0.16s ease,
+      box-shadow 0.18s ease,
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .type-tile:hover {
     border-color: var(--app-line-strong);
     background: var(--app-panel-soft);
+    transform: translateY(-1px);
   }
 
   .type-tile.is-active {
-    border-color: color-mix(in srgb, var(--app-brand) 60%, var(--app-line));
+    border-color: color-mix(in oklab, var(--app-brand) 55%, var(--app-line));
     background: var(--app-brand-soft);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-brand) 10%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--app-brand) 10%, transparent);
   }
 
+  /* ---------- Segmented control ---------- */
   .segmented {
     display: inline-flex;
     gap: 2px;
-    border: 1px solid var(--app-line);
-    border-radius: 9px;
-    background: var(--app-panel-soft);
-    padding: 2px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--app-segmented-track);
+    padding: 3px;
   }
 
   .segmented-item {
     display: inline-flex;
-    height: 24px;
+    height: 26px;
     align-items: center;
     gap: 5px;
-    border-radius: 6px;
-    padding: 0 10px;
+    border-radius: 9px;
+    padding: 0 11px;
     color: var(--app-muted);
     font-size: 12px;
     font-weight: 500;
     transition:
-      background-color 0.15s ease,
-      color 0.15s ease,
-      box-shadow 0.15s ease;
+      background-color 0.18s ease,
+      color 0.18s ease,
+      box-shadow 0.18s ease;
   }
 
   .segmented-item:hover {
@@ -546,32 +941,35 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
   }
 
   .segmented-item.is-active {
-    background: var(--app-panel);
+    background: var(--app-segmented-thumb);
     color: var(--app-ink);
-    box-shadow: 0 1px 2px rgb(16 24 40 / 8%);
+    box-shadow: 0 1px 2px rgb(32 28 22 / 10%), 0 2px 6px -2px rgb(32 28 22 / 10%);
   }
 
   .kbd {
     display: inline-flex;
-    height: 16px;
+    min-width: 19px;
+    height: 19px;
     align-items: center;
-    border: 1px solid var(--app-line);
-    border-radius: 4px;
-    background: var(--app-panel);
-    padding: 0 4px;
-    color: var(--app-muted);
+    justify-content: center;
+    border: 0;
+    border-radius: 6px;
+    background: var(--app-kbd-bg);
+    padding: 0 6px;
+    color: var(--app-kbd-ink);
     font-family: var(--app-font-mono);
-    font-size: 12px;
+    font-size: 10.5px;
     line-height: 1;
   }
 
+  /* ---------- Connection type tiles ---------- */
   .conn-icon {
     display: grid;
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     flex-shrink: 0;
     place-items: center;
-    border-radius: 8px;
+    border-radius: 10px;
   }
 
   .conn-icon-mysql {
@@ -651,6 +1049,117 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
   .scrollbar-none::-webkit-scrollbar {
     display: none;
   }
+
+  /* ---------- 自绘窗口抬头拖拽区 ---------- */
+.app-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* ---------- BoardUI v2: 视图进场 / 欢迎页氛围光 / 建议胶囊 ---------- */
+  .view-enter {
+    animation: view-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .hero-glow {
+    background: radial-gradient(
+      closest-side,
+      color-mix(in oklab, var(--app-brand) 20%, transparent),
+      transparent 72%
+    );
+    filter: blur(32px);
+  }
+
+  .suggest-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--app-line);
+    border-radius: 999px;
+    background: var(--app-panel);
+    padding: 5px 11px;
+    font-size: 12px;
+    color: var(--app-muted);
+    box-shadow: var(--app-shadow-card);
+    transition:
+      border-color 0.16s ease,
+      background-color 0.16s ease,
+      color 0.16s ease,
+      box-shadow 0.18s ease,
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .suggest-chip:hover:not(:disabled) {
+    border-color: color-mix(in oklab, var(--app-brand) 30%, var(--app-line));
+    background: var(--app-brand-soft);
+    color: var(--app-brand);
+    box-shadow: var(--app-shadow-dropdown);
+    transform: translateY(-1px);
+  }
+
+  .suggest-chip:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .suggest-chip:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  /* ---------- BoardUI 动效：文本微光 / 平缓脉冲 / 骨架 ---------- */
+  .agent-shimmer {
+    color: transparent;
+    background-image: linear-gradient(
+      100deg,
+      var(--app-muted) 28%,
+      var(--app-ink) 50%,
+      var(--app-muted) 72%
+    );
+    background-position: 200% center;
+    background-size: 300% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    animation: ai-chat-text-shimmer 2.8s linear infinite;
+    will-change: background-position;
+  }
+
+  .soft-pulse {
+    animation: soft-pulse 1.8s ease-in-out infinite;
+  }
+
+  .skeleton-block {
+    position: relative;
+    overflow: hidden;
+    border-radius: 10px;
+    background: var(--app-panel-soft);
+  }
+
+  .skeleton-block::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in oklab, var(--app-panel) 70%, transparent) 50%,
+      transparent 100%
+    );
+    transform: translateX(-100%);
+    animation: skeleton-sweep 1.9s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .agent-shimmer {
+      color: var(--app-muted);
+      background-image: none;
+      animation: none;
+    }
+  }
 }
 
 @keyframes fade-in {
@@ -665,7 +1174,7 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
 @keyframes pop-in {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.985);
+    transform: translateY(8px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -675,8 +1184,8 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
 
 @keyframes drawer-in {
   from {
-    opacity: 0.5;
-    transform: translateX(18px);
+    opacity: 0.4;
+    transform: translateX(16px);
   }
   to {
     opacity: 1;
@@ -695,12 +1204,52 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
   }
 }
 
-/* ---------- CodeMirror ---------- */
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ai-chat-text-shimmer {
+  from {
+    background-position: 200% center;
+  }
+  to {
+    background-position: -100% center;
+  }
+}
+
+@keyframes soft-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@keyframes skeleton-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* ---------- CodeMirror（弱化边框，保留语法高亮，柔和焦点） ---------- */
 
 .cm-editor {
   height: 100%;
   color: var(--app-ink);
   font-family: var(--app-font-mono);
+  background: transparent;
 }
 
 .cm-editor.cm-focused {
@@ -713,18 +1262,18 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
 }
 
 .cm-editor .cm-content {
-  padding: 14px 0 24px;
+  padding: 16px 0 28px;
 }
 
 .cm-editor .cm-line {
-  padding: 0 16px;
+  padding: 0 18px;
 }
 
 .cm-editor .cm-gutters {
   border: none;
   background: transparent;
-  padding-left: 6px;
-  color: color-mix(in srgb, var(--app-muted) 58%, transparent);
+  padding-left: 8px;
+  color: color-mix(in oklab, var(--app-muted) 55%, transparent);
 }
 
 .cm-editor .cm-activeLineGutter {
@@ -733,12 +1282,12 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
 }
 
 .cm-editor .cm-activeLine {
-  background: color-mix(in srgb, var(--app-brand) 4%, transparent);
+  background: color-mix(in oklab, var(--app-brand) 4%, transparent);
 }
 
 .cm-editor .cm-selectionBackground,
 .cm-editor.cm-focused .cm-selectionBackground {
-  background: color-mix(in srgb, var(--app-brand) 18%, transparent) !important;
+  background: color-mix(in oklab, var(--app-brand) 18%, transparent) !important;
 }
 
 .cm-editor .cm-cursor {
@@ -746,17 +1295,17 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
 }
 
 .cm-editor .cm-matchingBracket {
-  background: color-mix(in srgb, var(--app-brand) 16%, transparent);
-  outline: 1px solid color-mix(in srgb, var(--app-brand) 30%, transparent);
+  background: color-mix(in oklab, var(--app-brand) 16%, transparent);
+  outline: 1px solid color-mix(in oklab, var(--app-brand) 30%, transparent);
 }
 
 .cm-editor .cm-placeholder {
-  color: color-mix(in srgb, var(--app-muted) 55%, transparent);
+  color: color-mix(in oklab, var(--app-muted) 55%, transparent);
 }
 
 .cm-tooltip {
   border: 1px solid var(--app-line) !important;
-  border-radius: 8px !important;
+  border-radius: 12px !important;
   background: var(--app-panel) !important;
   box-shadow: var(--app-shadow-pop);
   color: var(--app-ink);
@@ -780,6 +1329,6 @@ nav [data-tooltip]:hover::after, nav [data-tooltip]:focus-visible::after { opaci
 }
 
 .cm-searchMatch {
-  background: color-mix(in srgb, var(--app-warn) 22%, transparent);
-  outline: 1px solid color-mix(in srgb, var(--app-warn) 35%, transparent);
+  background: color-mix(in oklab, var(--app-warn) 22%, transparent);
+  outline: 1px solid color-mix(in oklab, var(--app-warn) 35%, transparent);
 }

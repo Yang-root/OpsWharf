@@ -1,3 +1,4 @@
+import { hostIndicators } from '../../shared/host-metrics'
 import type {
   AlertMetric,
   AlertNotification,
@@ -161,20 +162,10 @@ export function resolveAlertMetricValue(
 
   switch (metric) {
     case 'memoryPercent':
-      if (metrics.memoryUsed === null || metrics.memoryTotal === null || metrics.memoryTotal <= 0) {
-        return null
-      }
-      return (metrics.memoryUsed / metrics.memoryTotal) * 100
     case 'diskPercent':
-      if (metrics.diskUsed === null || metrics.diskTotal === null || metrics.diskTotal <= 0) {
-        return null
-      }
-      return (metrics.diskUsed / metrics.diskTotal) * 100
     case 'load1':
-      return metrics.load1
     case 'loadPerCpu':
-      if (metrics.load1 === null || metrics.cpuCount === null || metrics.cpuCount <= 0) return null
-      return metrics.load1 / metrics.cpuCount
+      return hostIndicators(metrics)[metric]
     default:
       return null
   }

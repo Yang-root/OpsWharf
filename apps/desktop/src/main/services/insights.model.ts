@@ -1,3 +1,5 @@
+import { hostIndicators } from '../../shared/host-metrics'
+import { containerFacts } from '../domain/container-facts'
 import { randomUUID } from 'node:crypto'
 import type { ConnectionSummary, InspectionReportItem } from '../../shared/api'
 import { METRICS } from '../../shared/insights'
@@ -7,7 +9,7 @@ import type {
 } from '../../shared/insights'
 import { safeText } from './insights-logs'
 
-export type Target = Pick<ConnectionSummary, 'id' | 'name' | 'env' | 'type'>
+export type Target = Pick<ConnectionSummary, 'id' | 'name' | 'env' | 'type'> & { updatedAt?: string }
 
 export function requiredText(value: unknown, max = 120): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\u0000-\u001f]/.test(value)) {
@@ -110,6 +112,8 @@ export function addDependency(data: InsightState, input: DependencyInput, target
     && resourceKey(from.resource) === resourceKey(link.source)
     && resourceKey(to.resource) === resourceKey(link.target))) throw new Error('已存在该依赖')
   const item: Dependency = {
+    ...(from.target.updatedAt && to.target.updatedAt
+      ? { revisions: [from.target.updatedAt, to.target.updatedAt] as [string,string] } : {}),
     id: randomUUID(), source: from.resource, target: to.resource, env: from.target.env,
     basis: safeText(requiredText(input.basis, 180)), previousId: input.previousId,
     at: new Date().toISOString()
@@ -132,20 +136,20 @@ function fraction(value: unknown, total: unknown, scale = 100): number | null {
 }
 
 function measure(metric: Metric, item: InspectionReportItem): number | null {
-  const metrics = item.metrics
+  const metrics = item.metrics && hostIndicators(item.metrics)
   const field = (name: string) =>
     numeric((item.redis ?? item.query)?.rows.find(([key]) => key === name)?.[1])
   if (item.query?.truncated) return null
   switch (metric) {
-    case 'disk': return fraction(metrics?.diskUsed, metrics?.diskTotal)
-    case 'memory': return fraction(metrics?.memoryUsed, metrics?.memoryTotal)
-    case 'load': return fraction(metrics?.load1, metrics?.cpuCount, 1)
+    case 'disk': return metrics?.diskPercent ?? null
+    case 'memory': return metrics?.memoryPercent ?? null
+    case 'load': return metrics?.loadPerCpu ?? null
     case 'containers': {
       const all = item.containers
       if (!all?.length) return null
-      const bad = all.filter((row) => row.health === 'unhealthy' ||
-        ['restarting', 'exited', 'dead'].includes(row.state)).length
-      if (!bad && all.some((row) => row.health !== 'healthy' || row.state !== 'running')) return null
+      const samples = all.map(containerFacts)
+      const bad = samples.filter(row => row.abnormal).length
+      if (!bad && samples.some(row => !row.healthy && !row.completed)) return null
       return bad
     }
     case 'connections': return field('Threads_connected')
@@ -193,7 +197,7 @@ export function evaluateRule(
     return result
   }
   const value = measure(rule.metric, item)
-  if (value === null) return { ...result, status: 'unknown', detail: '缺少完整实测数据' }
+  if (value === null) return { ...result, status: 'unknown', detail: item.hostSample?.missing || item.containerSample?.missing || '缺少完整实测数据' }
   const abnormal = rule.operator === 'gte' ? value >= rule.threshold : value < rule.threshold
   return { ...result, value, status: abnormal ? 'abnormal' : 'normal', detail: METRICS[rule.metric].template }
 }

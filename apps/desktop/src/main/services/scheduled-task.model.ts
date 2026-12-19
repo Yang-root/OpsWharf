@@ -28,6 +28,7 @@ export interface NormalizedTaskInput {
   maxRetries: number
   concurrency: number
   aiAnalysis: boolean
+  catchUp?: boolean
   autoFault: boolean
 }
 
@@ -111,6 +112,7 @@ export function normalizeTaskInput(input: ScheduledTaskInput): NormalizedTaskInp
     maxRetries: ensureInteger(input.maxRetries, 0, MAX_TASK_RETRIES, '失败重试次数'),
     concurrency: ensureInteger(input.concurrency, 1, MAX_TASK_CONCURRENCY, '并发上限'),
     aiAnalysis: input.aiAnalysis === true,
+    catchUp: input.catchUp === true,
     autoFault: input.autoFault === true
   }
 }
@@ -123,6 +125,8 @@ export function deriveRunStatus(report: InspectionReport): ScheduledRunStatus {
 
 export function toRunConnectionResults(report: InspectionReport): ScheduledRunConnectionResult[] {
   return report.items.map((item) => ({
+    ...(item.hostSample ? { hostSample: item.hostSample } : {}),
+    ...(item.containerSample ? { containerSample: item.containerSample } : {}),
     connectionId: item.connectionId,
     name: item.name,
     ok: item.ok,

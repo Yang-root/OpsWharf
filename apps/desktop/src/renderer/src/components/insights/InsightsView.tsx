@@ -4,6 +4,7 @@ import type { InsightState } from '@shared/insights'
 import { useConnectionStore } from '../../stores/connection.store'
 import { ChecklistPanel } from './ChecklistPanel'
 import { DependencyPanel } from './DependencyPanel'
+import { useUiStore } from '../../stores/ui.store'
 import { LogsPanel } from './LogsPanel'
 
 const sections = [
@@ -13,8 +14,19 @@ const sections = [
 ] as const
 
 export function InsightsView() {
+  const destination = useUiStore(s => s.destination)
   const connections = useConnectionStore((state) => state.items)
-  const [section, setSection] = useState<typeof sections[number]['key']>('logs')
+  const [localSection, setSection] = useState<'logs' | 'checks'>('logs')
+  const section = destination?.section === 'links' ? 'links' : localSection
+  function switchSection(key: typeof sections[number]['key']) {
+    setError('')
+    if (key === 'links') {
+      useUiStore.getState().navigate({ view:'insights', section:key })
+    } else {
+      setSection(key)
+      useUiStore.getState().setView('insights')
+    }
+  }
   const [data, setData] = useState<InsightState>({ checklists: [], links: [], reports: [] })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -48,7 +60,7 @@ export function InsightsView() {
       <nav className="flex flex-wrap gap-1 border-b border-line pb-2" aria-label="诊断功能">
         {sections.map(({ key, name, icon: Icon }) => (
           <button key={key} className={section === key ? 'btn bg-brand-soft text-brand' : 'btn btn-ghost'}
-            disabled={busy} aria-pressed={section === key} onClick={() => { setSection(key); setError('') }}>
+            disabled={busy} aria-pressed={section === key} onClick={() => switchSection(key)}>
             <Icon size={14} />{name}
           </button>
         ))}

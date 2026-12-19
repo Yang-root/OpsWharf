@@ -1,3 +1,6 @@
+import { publishFeishu } from './feishu.service'
+import { runSignals } from './feishu.model'
+import type { AlertHit } from './alert.model'
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow } from 'electron'
 import type {
@@ -29,6 +32,11 @@ import {
   pruneAlertCooldowns
 } from './alert.model'
 import { findInspectionTemplate } from './inspection-templates'
+
+let onNewAlerts: (() => void) | undefined
+export function setAlertIndexer(callback?: () => void) {
+  onNewAlerts = callback
+}
 
 function broadcastChange(event: AlertsChangeEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -211,6 +219,7 @@ export async function clearNotifications(): Promise<NotificationList> {
 }
 
 export interface AlertRunEvaluationInput {
+  independent?: boolean
   record: ScheduledRunRecord
   /** 批次级失败时为 null */
   report: InspectionReport | null
@@ -237,9 +246,12 @@ export async function evaluateAlertsForRun(input: AlertRunEvaluationInput): Prom
     batchFailure
   }
 
+  let rules: StoredAlertRule[] = []
+  let accepted: AlertHit[] = []
   const created = await withAlertLock(async () => {
     const store = await readAlertStore()
-    if (store.rules.length === 0) return 0
+    rules = store.rules
+    if (rules.length === 0) return 0
 
     const hits = evaluateAlertRules(store.rules, context)
     if (hits.length === 0) return 0
@@ -261,8 +273,11 @@ export async function evaluateAlertsForRun(input: AlertRunEvaluationInput): Prom
       now
     )
     await writeAlertStore({ rules: store.rules, cooldowns })
+    accepted = result.hits
     return notifications.length
   })
 
+  void publishFeishu(() => runSignals(context, record, rules, accepted), input.independent)
+  if (created > 0 && !input.independent) onNewAlerts?.()
   if (created > 0) broadcastChange({ type: 'notifications' })
 }

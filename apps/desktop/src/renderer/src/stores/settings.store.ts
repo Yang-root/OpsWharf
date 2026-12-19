@@ -4,16 +4,17 @@ import { persist } from 'zustand/middleware'
 
 export type ThemePreference = 'light' | 'dark' | 'system'
 export type ResolvedTheme = 'light' | 'dark'
-export type Accent = 'indigo' | 'violet' | 'blue' | 'teal' | 'emerald' | 'rose'
+export type Accent = 'indigo' | 'violet' | 'blue' | 'teal' | 'emerald' | 'rose' | 'orange'
 export type TerminalTheme = 'black' | 'follow'
 
 export const ACCENT_OPTIONS: { id: Accent; label: string; color: string }[] = [
   { id: 'indigo', label: '靛蓝', color: '#4f46e5' },
   { id: 'violet', label: '紫罗兰', color: '#7c3aed' },
-  { id: 'blue', label: '海蓝', color: '#2563eb' },
-  { id: 'teal', label: '青碧', color: '#0d9488' },
-  { id: 'emerald', label: '翠绿', color: '#059669' },
-  { id: 'rose', label: '玫瑰', color: '#e11d48' }
+  { id: 'blue', label: '海蓝', color: '#2f7bf6' },
+  { id: 'teal', label: '青碧', color: '#0f9d8f' },
+  { id: 'emerald', label: '翠绿', color: '#0d9f6e' },
+  { id: 'rose', label: '玫瑰', color: '#e63b5c' },
+  { id: 'orange', label: '暖橙', color: '#f4761b' }
 ]
 
 export const TERMINAL_THEME_OPTIONS: { id: TerminalTheme; label: string }[] = [
@@ -64,11 +65,28 @@ export function resolveTheme(theme: ThemePreference): ResolvedTheme {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
+function pushTitleBarTheme(resolved: ResolvedTheme): void {
+  // 同步窗口抬头（Windows 原生窗口按钮浮层）配色；非 Electron 环境（测试/预览）安全跳过
+  try {
+    window.api?.app?.setTitleBarTheme?.({ theme: resolved })
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 显式同步原生窗口按钮浮层配色：主题扩散动画中由 `applyThemeWithTransition` 在波抵达右上角时调用。 */
+export function syncTitleBarTheme(resolved: ResolvedTheme): void {
+  pushTitleBarTheme(resolved)
+}
+
 export function applyAppearance(theme: ThemePreference, accent: Accent): ResolvedTheme {
   const resolved = resolveTheme(theme)
   const root = document.documentElement
   root.dataset.theme = resolved
   root.dataset.accent = accent
+  // 扩散切换动画进行中时先不推给主进程：原生按钮浮层不参与 View Transition，立即切换会让右上角先于扩散波变色
+  const transitioning = root.classList.contains('theme-transitioning')
+  if (!transitioning) pushTitleBarTheme(resolved)
   return resolved
 }
 
