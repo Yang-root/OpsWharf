@@ -1,3 +1,5 @@
+import { AgentApprovalHost } from './components/ai/ApprovalDialog'
+import { subscribeModuleEvents } from './lib/module-events'
 import { workbenchLayout } from './lib/workbench-layout'
 import { MaintenanceView } from './components/maintenance/MaintenanceView'
 import { InsightsView } from './components/insights/InsightsView'
@@ -24,14 +26,17 @@ import { KnowledgeBaseView } from './components/knowledge/KnowledgeBaseView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
+import { useAiStore } from './stores/ai.store'
 import { AI_MIN, useLayoutStore } from './stores/layout.store'
 import { applyAppearance, useResolvedTheme, useSettingsStore } from './stores/settings.store'
+import { GraphEvidenceBar } from './components/dashboard/GraphControls'
 import { useUiStore } from './stores/ui.store'
 import { Feedback } from './components/layout/Feedback'
 import { useModalFocus } from './lib/use-modal-focus'
 import { useStoreFeedback } from './lib/use-store-feedback'
 
 export default function App() {
+  useEffect(subscribeModuleEvents,[])
   useModalFocus()
   useStoreFeedback()
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth)
@@ -41,12 +46,14 @@ export default function App() {
   const aiWidth = useLayoutStore((s) => s.aiWidth)
   const setAiWidth = useLayoutStore((s) => s.setAiWidth)
 
+  const moduleKey = useUiStore(s => s.destination?.section === 'module' ? s.destination.key : undefined)
   const view = useUiStore((s) => s.view)
   const paletteOpen = useUiStore((s) => s.paletteOpen)
   const togglePalette = useUiStore((s) => s.togglePalette)
 
   const loadAlerts = useAlertsStore((s) => s.load)
   const subscribeAlerts = useAlertsStore((s) => s.subscribe)
+  const initAi = useAiStore((s) => s.init)
 
   const theme = useSettingsStore((s) => s.theme)
   const accent = useSettingsStore((s) => s.accent)
@@ -76,6 +83,11 @@ export default function App() {
     void loadAlerts()
     return subscribeAlerts()
   }, [loadAlerts, subscribeAlerts])
+
+  // 应用启动即初始化并自动连接已配置的模型，不依赖 AI 面板是否展开
+  useEffect(() => {
+    void initAi()
+  }, [initAi])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -138,8 +150,9 @@ export default function App() {
           {view !== 'workbench' && (
             <main className="min-w-0 flex-1 overflow-hidden rounded-[20px] border border-white/70 bg-panel shadow-[var(--app-shadow-sidebar)] dark:border-line">
               <div key={view} className="view-enter h-full overflow-y-auto">
+              <GraphEvidenceBar />
               {view === 'settings' ? (
-                <SettingsView />
+                <SettingsView key={moduleKey} />
               ) : view === 'dashboard' ? (
                 <DashboardView />
               ) : view === 'trends' ? (
@@ -147,11 +160,11 @@ export default function App() {
               ) : view === 'scheduled' ? (
                 <ScheduledView />
               ) : view === 'alerts' ? (
-                <AlertsView />
+                <AlertsView key={moduleKey} />
               ) : view === 'diagnosis' ? (
                 <DiagnosisView />
               ) : view === 'fault' ? (
-                <FaultView />
+                <FaultView key={moduleKey} />
               ) : view === 'runbooks' ? (
                 <RunbooksView />
               ) : view === 'releases' ? (
@@ -163,9 +176,9 @@ export default function App() {
               ) : view === 'maintenance' ? (
                 <MaintenanceView />
               ) : view === 'knowledge' ? (
-                <KnowledgeBaseView />
+                <KnowledgeBaseView key={moduleKey} />
               ) : view === 'handover' ? (
-                <HandoverView />
+                <HandoverView key={moduleKey} />
               ) : view === 'storage' ? (
                 <StorageGovernanceView />
               ) : (
@@ -194,6 +207,7 @@ export default function App() {
       </div>
 
       {paletteOpen && <CommandPalette />}
+      <AgentApprovalHost />
       <Feedback />
     </div>
   )

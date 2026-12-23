@@ -104,3 +104,53 @@ it('第二项加密失败时恢复新建和编辑前状态，错误中不含密�
   expect(await getSecret(a.id)).toBe('original')
   expect(await getSecret(a.id + ':privateKey')).toBeNull()
 })
+it('显式轮换清除其他认证项，旧修订失效，审计和连接不含明文',async()=>{
+  const a=await saveConnection({...input,privateKey:'fake-private',passphrase:'fake-phrase'})
+  const rotate={...input,id:a.id,expectedUpdatedAt:a.updatedAt,rotateCredentials:true,password:'replacement-secret'}
+  const result=await saveConnection(rotate)
+  expect(result.updatedAt).not.toEqual(a.updatedAt)
+  expect(result.credentialRotatedAt).toBeTruthy()
+  expect(await getSecret(a.id)).toBe(rotate.password)
+  expect(await getSecret(a.id+':privateKey')).toBeNull()
+  expect(await getSecret(a.id+':passphrase')).toBeNull()
+  await expect(saveConnection(rotate)).rejects.toThrow('已更新')
+  const {readFile}=await import('node:fs/promises')
+  const log=await readFile(join(mock.dir,'ai-audit.jsonl'),'utf8')
+  expect(log).toContain('connection:rotate')
+  expect(log+JSON.stringify(result)).not.toContain(rotate.password)
+})
+
+it('空轮换与加密失败保持原凭据和连接修订',async()=>{
+  const a=await saveConnection(input)
+  const rotate={...input,id:a.id,expectedUpdatedAt:a.updatedAt,rotateCredentials:true,password:''}
+  await expect(saveConnection(rotate)).rejects.toThrow(/新密码/)
+  mock.fail=true
+  await expect(saveConnection({...rotate,privateKey:'bad-key'})).rejects.toThrow(/回退/)
+  expect(await getSecret(a.id)).toBe(input.password)
+  expect((await readConnections())[0].updatedAt).toBe(a.updatedAt)
+})
+it('轮换测试只传新凭据，不因旧私钥有效而误报通过',async()=>{
+  const {testConnection}=await import('./connection.service')
+  const ssh=await import('../connectors/ssh.connector')
+  const inspect=vi.spyOn(ssh,'testSshConnection').mockResolvedValue(undefined)
+  try {
+    const a=await saveConnection({...input,privateKey:'old-private',passphrase:'old-phrase'})
+    const form={...input,id:a.id,expectedUpdatedAt:a.updatedAt,rotateCredentials:true,password:'only-new'}
+    expect((await testConnection(form)).ok).toBe(true)
+    expect(inspect).toHaveBeenCalledWith(expect.objectContaining({password:'only-new',privateKey:'',passphrase:''}))
+    expect(await getSecret(a.id)).toBe(input.password)
+    expect(await getSecret(a.id+':privateKey')).toBe('old-private')
+  } finally {inspect.mockRestore()}
+})
+
+it('同目标部署期间轮换被拒绝且不修改原连接',async()=>{
+  const {claimDeployment}=await import('./deployment-lock')
+  const a=await saveConnection(input)
+  const lock=claimDeployment(a.id)
+  try {
+    await expect(saveConnection({...input,id:a.id,expectedUpdatedAt:a.updatedAt,rotateCredentials:true,password:'replacement'}))
+      .rejects.toThrow(/正在/)
+    expect(await getSecret(a.id)).toBe(input.password)
+    expect((await readConnections())[0].updatedAt).toBe(a.updatedAt)
+  } finally {lock.release()}
+})

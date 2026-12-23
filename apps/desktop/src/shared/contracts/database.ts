@@ -62,6 +62,8 @@ export interface SqlObjectTable {
 }
 
 export interface SqlObjectColumn {
+  /** Same-schema, single-column foreign key from the database catalog. */
+  references?: { table: string; column: string }
   name: string
   type: string
   nullable: boolean

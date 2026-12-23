@@ -30,6 +30,7 @@ import {
   assertProjectName,
   listDockerComposePsRecords,
   listDockerContainers,
+  listLocalDockerContainers,
   probeDockerDaemon,
   probeHttpHealth,
   runComposeConfig,
@@ -57,6 +58,7 @@ import {
   deployRelativeDir,
   DEPLOY_PREVIEW_TTL_MS,
   evaluateComposeHealth,
+  evaluateAgentServices,
   evaluateHttpHealth,
   findPortConflicts,
   parseComposeConfig,
@@ -70,14 +72,17 @@ import {
   type ComposeValidationResult
 } from './deploy.model'
 import { resolveSshTarget } from './ssh.service'
+import { claimDeployment } from './deployment-lock'
 
 const LOG_TAIL_LIMIT = 32 * 1024
 
-function deployTargetRevision(c: StoredConnection): string {
+export function deployTargetRevision(c: StoredConnection): string {
   return JSON.stringify([c.id, c.type, c.host, c.port, c.username, c.hostKeyFingerprint ?? '', c.updatedAt])
 }
 
 interface PendingDeploy {
+  validation: ComposeValidationResult
+  check?: () => void
   targetRevision: string
   preview: DeployPreview
   origin: 'ui' | 'agent'
@@ -164,14 +169,15 @@ async function validateComposeOnRemote(
   dir: string,
   project: string,
   composeContent: string,
-  env: DeployEnvVar[]
+  env: DeployEnvVar[],
+  localSocket: boolean
 ): Promise<ComposeValidationResult> {
   const file = `${dir}/compose.yaml`
   const envFile = `${dir}/.env`
   try {
     await writeSshFile(sftp, file, composeContent, 0o600)
     await writeSshFile(sftp, envFile, renderEnvFile(env), 0o600)
-    const raw = await runComposeConfig(client, { project, dir, file, envFile })
+    const raw = await runComposeConfig(client, { project, dir, file, envFile, localSocket })
     return parseComposeConfig(raw)
   } finally {
     await removeRemoteFile(sftp, file)
@@ -183,12 +189,13 @@ async function validateComposeOnRemote(
 /** R5：端口冲突与磁盘空间只做预览告警，不阻断；读取失败不伪装成通过。 */
 async function collectPreflightWarnings(
   client: Client,
-  requestedPorts: string[]
+  requestedPorts: string[],
+  localSocket: boolean
 ): Promise<string[]> {
   const warnings: string[] = []
 
   try {
-    const containers = await listDockerContainers(client)
+    const containers = await (localSocket ? listLocalDockerContainers : listDockerContainers)(client)
     const conflicts = findPortConflicts(
       requestedHostPorts(requestedPorts),
       usedHostPorts(containers.map((item) => item.ports))
@@ -231,7 +238,9 @@ async function validateComposeForPreview(
   project: string,
   previewId: string,
   composeContent: string,
-  env: DeployEnvVar[]
+  env: DeployEnvVar[],
+  localSocket: boolean,
+  check?: () => void
 ): Promise<ComposeValidationResult> {
   const client = await connectSshClient(target)
   try {
@@ -241,19 +250,22 @@ async function validateComposeForPreview(
     const home = await resolveSftpPath(sftp, '.')
     const relative = deployPreviewRelativeDir(connectionId, project, previewId)
     const dir = `${home.replace(/\/+$/, '')}/${relative}`
+    check?.()
     await ensureRemoteDir(sftp, dir)
 
     const resolved = await resolveSftpPath(sftp, dir)
     assertResolvedDeployPath(home, relative, resolved)
+    check?.()
     const validation = await validateComposeOnRemote(
       client,
       sftp,
       resolved,
       project,
       composeContent,
-      env
+      env,
+      localSocket
     )
-    const preflight = await collectPreflightWarnings(client, validation.ports)
+    const preflight = await collectPreflightWarnings(client, validation.ports, localSocket)
     return { ...validation, warnings: [...validation.warnings, ...preflight] }
   } finally {
     client.end()
@@ -264,7 +276,7 @@ async function validateComposeForPreview(
 
 export async function prepareDeploy(
   input: ComposeDeployInput,
-  options: { origin?: 'ui' | 'agent' } = {}
+  options: { origin?: 'ui' | 'agent'; revision?: string; check?: () => void } = {}
 ): Promise<DeployPreview> {
   if (!input || typeof input !== 'object') throw new Error('部署参数无效')
   const connectionId = typeof input.connectionId === 'string' ? input.connectionId.trim() : ''
@@ -278,7 +290,8 @@ export async function prepareDeploy(
   const origin = options.origin === 'agent' ? 'agent' : 'ui'
 
   // resolveSshTarget 同时校验连接存在、类型为 SSH、且已保存凭据
-  const { connection, target } = await resolveSshTarget(connectionId)
+  const { connection, target } = await resolveSshTarget(connectionId, options.revision)
+  options.check?.()
   const previewId = randomUUID()
   const config = await validateComposeForPreview(
     target,
@@ -286,7 +299,9 @@ export async function prepareDeploy(
     project,
     previewId,
     composeContent,
-    env
+    env,
+    origin === 'agent',
+    options.check
   )
 
   const contentHash = deployContentHash({
@@ -319,6 +334,8 @@ export async function prepareDeploy(
 
   prunePending()
   pendingDeploys.set(previewId, {
+    validation: config,
+    check: options.check,
     targetRevision: deployTargetRevision(connection),
     preview,
     origin,
@@ -330,6 +347,7 @@ export async function prepareDeploy(
     timeoutMs,
     expiresAtMs
   })
+  if (origin === 'agent') setTimeout(() => pendingDeploys.delete(previewId), DEPLOY_PREVIEW_TTL_MS).unref()
 
   return preview
 }
@@ -354,7 +372,9 @@ async function resolvePreviewTarget(pending: PendingDeploy) {
   return resolved
 }
 
-export async function executeDeploy(input: DeployExecuteInput): Promise<DeployExecuteResult> {
+export async function executeDeploy(input: DeployExecuteInput, plan?: {
+  owner: symbol; planHash: string; rollbackOf?: string
+}): Promise<DeployExecuteResult> {
   if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
     throw new Error('执行参数无效')
   }
@@ -371,6 +391,7 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
   if (pending.origin === 'agent' && !input.approvalId) {
     throw new Error('Agent 部署缺少审批标识')
   }
+  if (pending.origin === 'agent' && !plan) throw Error('Agent 部署缺少已审批的计划')
 
   const { connection } = await resolvePreviewTarget(pending)
   if (connection.env === 'prod' && input.confirmedName !== connection.name) {
@@ -393,6 +414,8 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
 
   const deployId = randomUUID()
   const summary: DeploySummary = {
+    expectedServices: pending.validation.services,
+    ...(plan && { planHash: plan.planHash, rollbackOf: plan.rollbackOf, targetRevision: connection.updatedAt }),
     id: deployId,
     connectionId: connection.id,
     connectionName: connection.name,
@@ -411,7 +434,14 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
   }
   const runtime: DeployRuntime = { summary, logs: '' }
   // 确认预览版本并持久化成功后，才允许启动部署。
-  await saveDeployRecord({ ...summary, logs: '' }, true)
+  pending.check?.()
+  const lock = claimDeployment(connection.id, plan?.owner)
+  try {
+    await saveDeployRecord({ ...summary, logs: '' }, true)
+  } catch (error) {
+    lock.release()
+    throw error
+  }
   deployments.set(deployId, runtime)
   emit({ deployId, type: 'update', status: 'running' })
 
@@ -419,7 +449,7 @@ export async function executeDeploy(input: DeployExecuteInput): Promise<DeployEx
     console.error('部署后台任务异常', errorMessage(error))
   })
   deployTasks.set(deployId, task)
-  void task.finally(() => deployTasks.delete(deployId))
+  void task.finally(() => { lock.release(); deployTasks.delete(deployId) })
 
   return { deployId }
 }
@@ -472,6 +502,7 @@ async function runDeploy(
     setStep(runtime, 'precheck', 'running')
     // 分配版本和写入运行记录均会让出执行权，建立远程会话前再核对一次。
     const { target } = await resolvePreviewTarget(pending)
+    pending.check?.()
     const sshClient = await connectSshClient(target)
     client = sshClient
     const sessionSftp = await openSftp(sshClient)
@@ -483,7 +514,7 @@ async function runDeploy(
     const relative = deployRelativeDir(connection.id, project, runtime.summary.version)
     const expectedDir = `${home.replace(/\/+$/, '')}/${relative}`
 
-    const daemonVersion = await probeDockerDaemon(sshClient)
+    const daemonVersion = await probeDockerDaemon(sshClient, pending.origin === 'agent')
     setStep(runtime, 'precheck', 'succeeded', `Docker ${daemonVersion}`)
 
     if (cancelRequested) {
@@ -492,6 +523,7 @@ async function runDeploy(
     }
 
     setStep(runtime, 'upload', 'running')
+    pending.check?.()
     // 归档失败不应继续远端上传；版本文件同时承担「按版本重新部署」的数据源
     await archiveComposeVersion(
       connection.id,
@@ -506,6 +538,17 @@ async function runDeploy(
     envFile = `${resolvedDir}/.env`
     await writeSshFile(sessionSftp, composeFile, pending.composeContent, 0o600)
     await writeSshFile(sessionSftp, envFile, renderEnvFile(pending.envVars), 0o600)
+    if (pending.origin === 'agent' && !cancelRequested) {
+      pending.check?.()
+      const config = parseComposeConfig(await runComposeConfig(sshClient,
+        { project, dir: resolvedDir, file: composeFile, envFile, localSocket: true }))
+      if (config.warnings.length) throw Error('需人工核对高风险配置：' + config.warnings.join('；'))
+      for (const field of ['services', 'images', 'ports'] as const) {
+        if (JSON.stringify(config[field]) !== JSON.stringify(pending.validation[field])) {
+          throw Error('实际服务、镜像或端口与校验结果不同，请重新规划')
+        }
+      }
+    }
     setStep(runtime, 'upload', 'succeeded', `已上传到 ${relative}`)
 
     if (cancelRequested) {
@@ -514,9 +557,10 @@ async function runDeploy(
     }
 
     setStep(runtime, 'deploy', 'running')
+    pending.check?.()
     const handle = startComposeUp(
       sshClient,
-      { project, dir: resolvedDir, file: composeFile, envFile },
+      { project, dir: resolvedDir, file: composeFile, envFile, localSocket: pending.origin === 'agent', pullMissing: pending.origin === 'agent' },
       pending.timeoutMs,
       (_stream, chunk) => {
         runtime.logs = tail(runtime.logs, chunk)
@@ -535,9 +579,9 @@ async function runDeploy(
     if (up.cancelled) {
       runtime.summary.status = 'cancelled'
       setStep(runtime, 'deploy', 'failed', '部署已取消，远端可能仍处于中间状态')
-    } else if (up.timedOut) {
+    } else if (up.timedOut || up.exitCode === null || up.signal) {
       runtime.summary.status = 'failed'
-      setStep(runtime, 'deploy', 'failed', '部署超时，命令可能仍在目标机执行')
+      setStep(runtime, 'deploy', 'failed', '部署超时或回执缺失，命令可能仍在目标机执行')
     } else if (up.exitCode !== 0) {
       runtime.summary.status = 'failed'
       const raw = `${up.stdout}\n${up.stderr}`.trim()
@@ -545,31 +589,42 @@ async function runDeploy(
       setStep(runtime, 'deploy', 'failed', detail.slice(0, 500))
     } else {
       setStep(runtime, 'deploy', 'succeeded')
-      runtime.summary.status = cancelRequested ? 'cancelled' : 'succeeded'
+      if (cancelRequested) runtime.summary.status = 'cancelled'
     }
 
-    if (runtime.summary.status === 'succeeded') {
+    if (runtime.summary.status === 'running') {
       setStep(runtime, 'health', 'running')
       // 容器可能在 compose up 返回后立刻退出；单次探到 running 不代表稳定，
       // 连续两次通过才算健康，避免把启动即崩溃的部署误判为成功。
       let stableComposePasses = 0
-      const probe =
-        pending.health.type === 'http'
-          ? async () => evaluateHttpHealth(await probeHttpHealth(sshClient, pending.health.url ?? ''))
-          : async () => {
-              const evaluation = evaluateComposeHealth(
-                await listDockerComposePsRecords(sshClient, project)
-              )
-              if (!evaluation.ok) {
-                stableComposePasses = 0
-                return evaluation
-              }
-              stableComposePasses += 1
-              if (stableComposePasses < 2) {
-                return { ok: false, detail: '服务容器已启动，等待稳定确认' }
-              }
-              return evaluation
-            }
+      let confirmed = false
+      const probe = async () => {
+        confirmed = false
+        try {
+          const rows = await listDockerComposePsRecords(sshClient, project, pending.origin === 'agent')
+          let evaluation = pending.origin === 'agent'
+            ? evaluateAgentServices(rows, pending.validation.services)
+            : evaluateComposeHealth(rows)
+          if (!evaluation.ok) {
+            confirmed = pending.validation.services.every(name => rows.some(row => row.service === name)) &&
+              rows.some(row => row.health === 'unhealthy' ||
+              (row.state === 'exited' && row.exitCode !== null && row.exitCode !== 0) || row.state === 'dead')
+          } else if (pending.health.type === 'http') {
+            const code = await probeHttpHealth(sshClient, pending.health.url ?? '')
+            evaluation = evaluateHttpHealth(code)
+            confirmed = code !== null && !evaluation.ok
+          }
+          if (!evaluation.ok) {
+            stableComposePasses = 0
+            return evaluation
+          }
+          if (++stableComposePasses < 2) return { ok: false, detail: '服务容器已启动，等待稳定确认' }
+          return evaluation
+        } catch {
+          stableComposePasses = 0
+          return { ok: false, detail: '无法核对服务状态，请检查连接' }
+        }
+      }
 
       const health = await pollHealth(
         probe,
@@ -577,15 +632,17 @@ async function runDeploy(
         { shouldStop: () => cancelRequested }
       )
 
-      if (health.cancelled) {
+      if (health.cancelled || cancelRequested) {
         runtime.summary.status = 'cancelled'
         setStep(runtime, 'health', 'failed', '健康检查已取消')
       } else if (health.passed) {
         runtime.summary.healthStatus = 'passed'
+        runtime.summary.status = 'succeeded'
         setStep(runtime, 'health', 'succeeded', health.detail)
       } else {
         runtime.summary.status = 'failed'
         runtime.summary.healthStatus = 'failed'
+        runtime.summary.healthFailureConfirmed = confirmed
         setStep(runtime, 'health', 'failed', health.detail)
       }
     }
@@ -621,6 +678,11 @@ async function runDeploy(
       await saveDeployRecord({ ...runtime.summary, logs: runtime.logs })
     } catch (error) {
       console.error('部署历史写入失败', errorMessage(error))
+      if (runtime.summary.planHash) {
+        runtime.summary.status = 'interrupted'
+        runtime.summary.healthFailureConfirmed = false
+        runtime.summary.steps = updateDeployStep(runtime.summary.steps, 'result', 'failed', at, '部署历史写入失败，请人工核对')
+      }
     }
     await appendDeployAudit(runtime, connection, pending.timeoutMs)
     emit({ deployId: runtime.summary.id, type: 'update', status: runtime.summary.status })
@@ -675,6 +737,15 @@ export async function cancelDeploy(deployId: string): Promise<void> {
   const active = activeDeploys.get(deployId)
   if (!active) throw new Error('部署不存在或已结束')
   active.cancel()
+}
+
+export async function recordRecovery(deployId: string, recovery: NonNullable<DeploySummary['recovery']>) {
+  const detail = await getDeployDetail(deployId)
+  if (detail.status === 'running') throw Error('原部署尚无终态')
+  await saveDeployRecord({ ...detail, recovery })
+  const runtime = deployments.get(deployId)
+  if (runtime) runtime.summary.recovery = recovery
+  emit({ deployId, type: 'update', status: detail.status })
 }
 
 /** Agent 工具与测试等待后台部署结束。 */

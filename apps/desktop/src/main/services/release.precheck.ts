@@ -26,6 +26,7 @@ const SYSTEM_COMMAND =
   'df -kP "$HOME" 2>/dev/null; echo "#OPSMEM"; awk \'/MemAvailable/ {print $2}\' /proc/meminfo 2>/dev/null'
 
 export interface ReleasePrecheckInput {
+  revision?:string
   application: ReleaseApplication
   project: string
   images: string[]
@@ -339,7 +340,7 @@ export async function runReleasePrecheck(
 ): Promise<ReleasePrecheckResult> {
   const startedAtMs = Date.now()
   try {
-    const { target } = await resolveSshTarget(input.application.connectionId)
+    const { target } = await resolveSshTarget(input.application.connectionId,input.revision)
     const client = await connectSshClient(target)
     try {
       const items: ReleasePrecheckItem[] = []

@@ -928,9 +928,10 @@ export async function batchMetrics(input: BatchMetricsInput): Promise<BatchMetri
 
 /** AI 工具：浏览远程目录，只读；不限制 home 之外的路径。 */export async function listConnectionDir(
   connectionId: string,
-  path?: string
+  path?: string,
+  expectedRevision?: string
 ): Promise<SshListDirResult> {
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId, expectedRevision)
   const connection = await connectSsh(
     target,
     { cols: 80, rows: 24 },

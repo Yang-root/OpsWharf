@@ -50,7 +50,15 @@ app.once('browser-window-created',(_,win)=>{
       await js(`[...document.querySelectorAll("button")].find(b=>b.textContent.trim().startsWith("${label}") && b.offsetWidth).click()`)
       await wait(350)
     }
-    const dialog = () => js('document.querySelector("dialog[open]").innerText')
+    const dialog = async () => {
+      const deadline = Date.now() + 5000
+      while (Date.now() < deadline) {
+        const text = await js('document.querySelector("dialog[open] [aria-label=刷新追溯]:enabled")?.closest("dialog").innerText')
+        if (text) return text
+        await wait(50)
+      }
+      throw Error('等待告警追溯加载完成超时')
+    }
     try {
       await wait(750)
       await require('./navigation.cjs').openView(js,'告警与通知')
@@ -71,6 +79,7 @@ app.once('browser-window-created',(_,win)=>{
       assert.ok(await js('document.querySelector("[data-brief]").innerText.includes("'+eventId+'")'))
       assert.equal(await js(`[...document.querySelectorAll('[data-incident-id]')].some(b => b.dataset.incidentId === '${eventId}')`),false)
       await byLabel('返回告警追溯')
+      assert.match(await dialog(),/12345678-B/)
       await byLabel('查看故障与复盘')
       assert.match(await js('document.body.innerText'),/隔离容器故障/)
       await byLabel('返回告警追溯')

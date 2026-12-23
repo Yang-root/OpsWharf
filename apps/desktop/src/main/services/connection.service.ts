@@ -1,3 +1,5 @@
+import { withDeploymentLock } from './deployment-lock'
+import { appendAiAudit } from '../ai/audit'
 import { randomUUID, X509Certificate } from 'node:crypto'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
@@ -88,7 +90,7 @@ async function resolveSqliteFile(filePath: string | undefined): Promise<string> 
   return path
 }
 
-async function validate(input: ConnectionInput): Promise<ConnectionBase> {
+export async function validateConnection(input: ConnectionInput): Promise<ConnectionBase> {
   const name = input.name.trim()
 
   if (!name) throw new Error('连接名称不能为空')
@@ -201,8 +203,31 @@ export async function listConnections(): Promise<ConnectionSummary[]> {
   }))
 }
 
+function validateRotation(input: ConnectionInput) {
+  if(input.rotateCredentials!==true || !input.id || typeof input.id!=='string' || input.type==='sqlite' || (!input.password && !input.privateKey) ||
+    [input.password,input.privateKey,input.passphrase].some(v=>v!==undefined && typeof v!=='string') ||
+    ((input.privateKey || input.passphrase) && input.type!=='ssh') || (input.passphrase && !input.privateKey)) {
+    throw Error('轮换须填写新密码或 SSH 私钥，口令须与新私钥一起提供')
+  }
+}
+
 export async function saveConnection(input: ConnectionInput): Promise<ConnectionSummary> {
-  const base = await validate(input)
+  if(!input.rotateCredentials) return saveValidatedConnection(input)
+  const started=Date.now()
+  let ok=false
+  try {
+    validateRotation(input)
+    const result=await withDeploymentLock(input.id!,()=>saveValidatedConnection(input))
+    ok=true
+    return result
+  } finally {
+    await appendAiAudit({at:new Date(started).toISOString(),source:'user',tool:'connection:rotate',
+      connectionId:input.id,status:ok?'ok':'error',durationMs:Date.now()-started,args:'{}'})
+  }
+}
+
+async function saveValidatedConnection(input: ConnectionInput): Promise<ConnectionSummary> {
+  const base = await validateConnection(input)
   return withConnections(async (items, replace) => {
     const index = items.findIndex(item => item.id === input.id)
     const current = items[index]
@@ -218,8 +243,14 @@ export async function saveConnection(input: ConnectionInput): Promise<Connection
     if (current) next[index] = saved
     else next.push(saved)
 
-    const changes: [string, string][] = []
-    if (saved.type !== 'sqlite') {
+    const changes: [string, string|null][] = []
+    if(input.rotateCredentials) {
+      if(!current || current.type!==saved.type) throw Error('轮换期间不能改变连接类型')
+      changes.push([saved.id,input.password || null],[saved.id+':privateKey',input.privateKey || null],
+        [saved.id+':passphrase',input.passphrase || null])
+      saved.credentialRotatedAt=now
+    } else if (saved.type !== 'sqlite') {
+      if((!current && (input.password || input.privateKey)) || (input.password && saved.type!=='ssh')) saved.credentialRotatedAt=now
       if (input.password) changes.push([saved.id, input.password])
       if (input.privateKey) changes.push([saved.id + ':privateKey', input.privateKey])
       if (input.passphrase) changes.push([saved.id + ':passphrase', input.passphrase])
@@ -250,8 +281,9 @@ export async function saveConnection(input: ConnectionInput): Promise<Connection
   })
 }
 
-export async function removeConnection(id: string): Promise<void> {
+export async function removeConnection(id: string, revision?: string): Promise<void> {
   await withConnections(async (items, replace) => {
+    if (revision && !items.some(c => c.id === id && c.updatedAt === revision)) throw Error('连接已变化，请刷新后确认')
     const next = items.filter((item) => item.id !== id)
     if (next.length === items.length) throw new Error('连接不存在')
     await replace(next)
@@ -276,7 +308,9 @@ function testSslOptions(input: ConnectionInput): ReturnType<typeof sslOptionsFor
 export async function testConnection(input: ConnectionInput): Promise<TestConnectionResult> {
   const started = Date.now()
 
-  const storedPassword = input.password ? input.password : input.id ? await getSecret(input.id) : null
+  if(input.rotateCredentials) validateRotation(input)
+  const existingId=input.rotateCredentials?undefined:input.id
+  const storedPassword = input.password ? input.password : existingId ? await getSecret(existingId) : null
 
   if (input.type === 'mongodb') {
     try {
@@ -321,8 +355,8 @@ export async function testConnection(input: ConnectionInput): Promise<TestConnec
   }
 
   if (input.type === 'ssh') {
-    const privateKey = input.privateKey || (input.id ? (await getSecret(`${input.id}:privateKey`)) ?? '' : '')
-    const passphrase = input.passphrase || (input.id ? (await getSecret(`${input.id}:passphrase`)) ?? '' : '')
+    const privateKey = input.privateKey || (existingId ? (await getSecret(`${existingId}:privateKey`)) ?? '' : '')
+    const passphrase = input.passphrase || (existingId ? (await getSecret(`${existingId}:passphrase`)) ?? '' : '')
     const password = storedPassword ?? ''
 
     if (!password && !privateKey) {
@@ -409,8 +443,9 @@ export async function pickSqliteFile(): Promise<string | null> {
 }
 
 /** 导出连接配置：仅名称、地址、环境与分组，不含任何凭据。 */
-export async function exportConnections(): Promise<ConnectionExportResult> {
-  const items = await readConnections()
+export async function exportConnections(scope?: { ids: string[]; revisions: Record<string,string>; check: () => void }): Promise<ConnectionExportResult> {
+  const items = (await readConnections()).filter(c => !scope || scope.ids.includes(c.id))
+  if (scope && items.length !== scope.ids.length) throw Error('导出目标已变化')
   const payload: PortableFile = {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -428,6 +463,12 @@ export async function exportConnections(): Promise<ConnectionExportResult> {
     : await dialog.showSaveDialog(options)
   if (picked.canceled || !picked.filePath) return { saved: false, count: items.length }
 
+  if (scope) {
+    const current = await readConnections()
+    if (!items.every(c => c.updatedAt === scope.revisions[c.id] &&
+        current.some(item => item.id === c.id && item.updatedAt === c.updatedAt))) throw Error('导出目标已更新，请重新预览')
+    scope.check()
+  }
   await writeFile(picked.filePath, JSON.stringify(payload, null, 2), 'utf8')
   return { saved: true, path: picked.filePath, count: items.length }
 }
@@ -447,7 +488,7 @@ function dedupeKey(item: {
 }
 
 /** 导入连接配置：逐条校验，按 type+name+host+port 去重；不导入任何凭据。 */
-export async function importConnections(): Promise<ConnectionImportResult> {
+export async function importConnections(check?: () => void): Promise<ConnectionImportResult> {
   const options = {
     title: '选择连接配置文件',
     properties: ['openFile' as const],
@@ -469,6 +510,19 @@ export async function importConnections(): Promise<ConnectionImportResult> {
 
   const { items, skipped } = parsePortableFile(parsed)
   if (items.length === 0) return { imported: 0, skipped }
+  if (check) {
+    check()
+    const prodCount = items.filter(i => i.env === 'prod').length
+    const choice = await dialog.showMessageBox({
+      type:'warning',title:'核对导入连接',message:'将按原去重规则追加本地文件中的连接配置，已有项跳过',
+      detail:'有效配置 ' + items.length + ' 项，其中生产 ' + prodCount + ' 项。不会导入密码或私钥，也不会自动授权。\n' +
+        items.slice(0,20).map(c => [c.env,c.type,c.name.replace(/[\r\n]/g,' ').slice(0,60)].join(' · ')).join('\n') +
+        (items.length > 20 ? '\n仅显示前 20 项。' : ''),
+      buttons:['取消','确认导入'], defaultId:0, cancelId:0, noLink:true
+    })
+    if (choice.response !== 1) return { imported:0, skipped }
+    check()
+  }
 
   return withConnections(async (existing, replace) => {
     const keys = new Set(existing.map(dedupeKey))
@@ -488,6 +542,7 @@ export async function importConnections(): Promise<ConnectionImportResult> {
       imported += 1
     }
 
+    check?.()
     if (imported > 0) await replace(next)
     return { imported, skipped: skipped + duplicated }
   })

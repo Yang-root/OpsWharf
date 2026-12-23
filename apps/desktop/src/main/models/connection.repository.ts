@@ -26,6 +26,7 @@ export interface StoredConnection {
   tlsCa?: string
   /** SSH 主机公钥指纹 `SHA256:...`；空表示尚未固定 */
   hostKeyFingerprint?: string
+  credentialRotatedAt?: string
   createdAt: string
   updatedAt: string
 }

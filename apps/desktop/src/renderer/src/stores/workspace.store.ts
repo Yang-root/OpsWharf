@@ -193,6 +193,7 @@ interface WorkspaceState {
   setActive: (id: string) => void
   renameTab: (id: string, title: string) => void
   setTabPinned: (id: string, pinned: boolean) => void
+  moveTab: (id: string, toIndex: number) => void
   updateSql: (id: string, sql: string) => void
   updateSelection: (id: string, selection: string) => void
   /** 直接注入已执行结果，用于 AI 工具把数据落到结果表 */
@@ -890,6 +891,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, pinned } : tab))
     })),
+
+  moveTab: (id, toIndex) =>
+    set((state) => {
+      const fromIndex = state.tabs.findIndex((tab) => tab.id === id)
+      if (fromIndex < 0) return state
+      const rest = state.tabs.filter((tab) => tab.id !== id)
+      const target = Math.max(0, Math.min(rest.length, toIndex))
+      if (target === fromIndex) return state
+      const next = [...rest.slice(0, target), state.tabs[fromIndex], ...rest.slice(target)]
+      return { tabs: next }
+    }),
 
   updateSql: (id, sql) => set((state) => ({ tabs: patchTab(state.tabs, id, { sql }) })),
 

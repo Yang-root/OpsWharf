@@ -103,6 +103,7 @@ export interface HandoverCoverage {
 export type HandoverOverall = 'normal' | 'attention' | 'critical' | 'incomplete'
 
 export interface HandoverReport {
+  graphEvidence?: {clusterId:string; nodeId?:string; observedAt:number; summary:string}
   generatedAt: string
   periodHours: number
   periodStart: string
@@ -136,4 +137,15 @@ export interface HandoverExportInput {
 export interface HandoverExportResult {
   saved: boolean
   path?: string
+}
+
+export interface HandoverNote {
+  id:string
+  connectionId:string
+  content:string
+  dueAt?:string
+  evidenceRef?:string
+  revision:string
+  updatedAt:string
+  confirmedAt?:string
 }

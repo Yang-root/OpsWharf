@@ -346,6 +346,8 @@ function Detail({ item, update, dismiss, health, diagnose, investigation, caseVi
     </div>
     <p>{observed[item.observation]} · {(item.source === 'local' ? item.resource : item.instance) || '待核对'} · {item.env || '环境未知'}</p>
     <p className="text-muted">首次 {time(item.startsAt)} · 最近 {time(item.lastAt)} · {item.owner || '未认领'}</p>
+    {item.connectionId && item.sourceCurrent && <button className="btn btn-secondary" onClick={() =>
+      useUiStore.getState().navigate({view:'dashboard',section:'sshCluster',connectionId:item.connectionId!})}>定位关联集群</button>}
     {item.connectionId && item.status !== 'closed' && item.sourceCurrent &&
       <IncidentAgentHandoff key={item.connectionId + ':' + topologyToken} item={item} />}
     {item.connectionId && item.sourceCurrent && !item.plan.blocked &&

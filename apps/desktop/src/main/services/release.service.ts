@@ -138,7 +138,10 @@ async function reconcileRunningReleases(): Promise<void> {
   for (const record of running) {
     const deploy = deploys.find((item) => item.id === record.deployId)
     record.finishedAt = new Date().toISOString()
-    if (!deploy) {
+    if (record.projectRunId) {
+      record.status = 'failed'
+      record.message = '项目发布验证中断，请人工核对部署和观察记录'
+    } else if (!deploy) {
       record.status = 'failed'
       record.message = '部署记录已丢失，发布状态未知'
     } else if (deploy.status === 'succeeded' && deploy.healthStatus !== 'failed') {
@@ -188,7 +191,7 @@ async function reconcileRunningBatches(): Promise<void> {
   }
 }
 
-async function assertReleaseNotFrozen(env: Environment): Promise<void> {
+export async function assertReleaseNotFrozen(env: Environment): Promise<void> {
   const active = findActiveFreezeWindow(await readReleaseFreezeWindows(), env)
   if (active) throw new Error(`发布已冻结：${describeFreezeWindow(active)}`)
 }
@@ -206,7 +209,7 @@ export async function listReleaseApplications(): Promise<ReleaseApplication[]> {
   )
 }
 
-async function getApplication(id: string): Promise<ReleaseApplication> {
+export async function getApplication(id: string): Promise<ReleaseApplication> {
   const application = (await readReleaseApplications()).find((item) => item.id === id)
   if (!application) throw new Error('发布应用不存在')
   return {
@@ -320,7 +323,8 @@ function buildPreview(
 async function createDeployPreview(
   application: ReleaseApplication,
   imageTag: string,
-  composeContent: string
+  composeContent: string,
+  binding?: ProjectBinding
 ): Promise<ReleasePreview['deployPreview']> {
   const envVars = mergeImageTag(application.envVars, application.artifactEnvKey, imageTag)
   return prepareDeploy(
@@ -332,7 +336,7 @@ async function createDeployPreview(
       health: application.health,
       timeoutMs: 300_000
     },
-    { origin: 'ui' }
+    binding ? { origin:binding.origin,revision:binding.revision,check:binding.check } : { origin: 'ui' }
   )
 }
 
@@ -364,9 +368,10 @@ export async function listReleaseTickets(applicationId?: string): Promise<Releas
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 
-export async function createReleaseTicket(input: ReleaseTicketInput): Promise<ReleaseTicket> {
+export async function createReleaseTicket(input: ReleaseTicketInput,
+  cluster?: Pick<ReleaseApplication,'id'|'name'|'env'|'connectionId'|'tagPatterns'>): Promise<ReleaseTicket> {
   const valid = validateReleaseTicketInput(input)
-  const application = await getApplication(valid.applicationId)
+  const application = cluster ?? await getApplication(valid.applicationId)
   assertTagAllowed(valid.imageTag, application.tagPatterns)
   const ticket: ReleaseTicket = {
     id: randomUUID(),
@@ -460,7 +465,7 @@ async function resolveReleaseTicket(
   return ticket
 }
 
-async function consumeReleaseTicket(release: ReleaseRecord): Promise<void> {
+export async function consumeReleaseTicket(release: Pick<ReleaseRecord,'id'|'ticketId'>): Promise<void> {
   if (!release.ticketId) return
   const ticket = (await readReleaseTickets()).find((item) => item.id === release.ticketId)
   if (!ticket) return
@@ -472,9 +477,22 @@ async function consumeReleaseTicket(release: ReleaseRecord): Promise<void> {
   })
 }
 
+interface ProjectBinding {
+  revision: string
+  origin: 'ui'|'agent'
+  check: () => void
+}
+interface ProjectExecution {
+  revision: string
+  owner: symbol
+  planHash: string
+  runId: string
+  check: () => void
+}
+
 export async function prepareRelease(
   input: ReleasePreviewInput,
-  options: { origin?: ReleaseOrigin; expectedApplication?: ReleaseApplication } = {}
+  options: { origin?: ReleaseOrigin; expectedApplication?: ReleaseApplication; binding?: ProjectBinding } = {}
 ): Promise<ReleasePreview> {
   if (!input || typeof input !== 'object') throw new Error('发布参数无效')
   const application = await getApplication(
@@ -490,15 +508,18 @@ export async function prepareRelease(
   const deployPreview = await createDeployPreview(
     application,
     imageTag,
-    application.composeContent
+    application.composeContent, options.binding
   )
-  const artifactChecks = await verifyReleaseImages(application, deployPreview.images)
+  // Planning must not perform registry login or pull. A requested pull runs after approval.
+  const deferPull = !!(options.binding && application.registry?.pull && application.verifyImages)
+  const artifactChecks = await verifyReleaseImages(deferPull ? {...application,registry:null} : application, deployPreview.images,options.binding)
   const missing = artifactChecks.filter((item) => item.status === 'missing')
-  if (missing.length > 0) {
+  if (missing.length > 0 && !deferPull) {
     throw new Error(`镜像校验未通过：${missing.map((item) => item.image).join('、')}`)
   }
   const precheck = await runReleasePrecheck({
     application,
+    revision:options.binding?.revision,
     project: application.project,
     images: deployPreview.images,
     ports: deployPreview.ports
@@ -531,11 +552,11 @@ export async function prepareRelease(
 
 export async function prepareRollback(
   applicationId: string,
-  options: { origin?: ReleaseOrigin } = {}
+  options: { origin?: ReleaseOrigin; source?: ReleaseRecord; binding?: ProjectBinding } = {}
 ): Promise<ReleaseRollbackPreview> {
   const application = await getApplication(applicationId)
   await assertReleaseNotFrozen(application.env)
-  const last = await findLastSuccessfulRelease(application.id)
+  const last = options.source ?? await findLastSuccessfulRelease(application.id)
   if (!last) throw new Error('没有可回滚的成功发布')
   const composeContent = await getDeployComposeVersion({
     connectionId: application.connectionId,
@@ -544,7 +565,7 @@ export async function prepareRollback(
   })
   if (!composeContent) throw new Error('上一成功版本的 Compose 归档不存在')
 
-  const deployPreview = await createDeployPreview(application, last.imageTag, composeContent)
+  const deployPreview = await createDeployPreview(application, last.imageTag, composeContent, options.binding)
   const expiresAtMs = Date.now() + RELEASE_PREVIEW_TTL_MS
   const precheck = buildRecoveryPrecheck()
   // 回滚是故障恢复动作：不要求工单，也不因镜像校验阻塞
@@ -953,7 +974,7 @@ export async function removeReleaseFreezeWindow(id: string): Promise<void> {
   await writeReleaseFreezeWindows(items.filter((item) => item.id !== id))
 }
 
-async function appendReleaseAudit(
+export async function appendReleaseAudit(
   record: ReleaseRecord,
   origin: ReleaseOrigin,
   succeeded: boolean
@@ -1062,7 +1083,7 @@ async function finalizeRelease(record: ReleaseRecord, origin: ReleaseOrigin): Pr
 async function executePending(
   input: ReleaseExecuteInput,
   expectedKind: 'release' | 'rollback',
-  options: { trigger?: ReleaseTrigger; planId?: string; planBatchIndex?: number } = {}
+  options: { trigger?: ReleaseTrigger; planId?: string; planBatchIndex?: number; pipeline?: ProjectExecution } = {}
 ): Promise<ReleaseRecord> {
   if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
     throw new Error('执行参数无效')
@@ -1108,19 +1129,33 @@ async function executePending(
     pending.application,
     pending.artifactChecks.filter(
       (item): item is ReleaseArtifactCheck & { digest: string } => Boolean(item.digest)
-    )
+    ),options.pipeline?.revision
   )
 
   if (!isDeepStrictEqual(await getApplication(pending.application.id), pending.application)) {
     throw Error('应用配置已变化，请重新预览')
   }
+  const pipeline = options.pipeline
+  if (pipeline) {
+    pipeline.check()
+    if (pending.artifactChecks.some(c=>c.status==='missing')) {
+      const pulled = await verifyReleaseImages(pending.application,pending.preview.images,pipeline)
+      if (pulled.some(c=>!c.digest)) throw Error('未能核对制品')
+      await assertImageDigestsUnchanged(pending.application,pending.artifactChecks.filter(c=>c.digest) as {image:string;digest:string}[],pipeline.revision)
+      pending.artifactChecks = pulled
+    }
+    await assertReleaseNotFrozen(pending.application.env)
+    if (pending.ticketId) await resolveReleaseTicket(pending.application,pending.imageTag,pending.ticketId)
+    pipeline.check()
+  }
   const { deployId } = await executeDeploy({
     previewId: pending.preview.deployPreview.previewId,
     ...(input.confirmedName ? { confirmedName: input.confirmedName } : {}),
     ...(input.approvalId ? { approvalId: input.approvalId } : {})
-  })
+  },pipeline)
 
   const record: ReleaseRecord = {
+    ...(pipeline && {projectRunId:pipeline.runId}),
     id: randomUUID(),
     applicationId: pending.application.id,
     applicationName: pending.application.name,
@@ -1149,8 +1184,14 @@ async function executePending(
     startedAt: new Date().toISOString(),
     finishedAt: null
   }
-  await upsertReleaseRecord(record)
-  if (record.ticketId) await consumeReleaseTicket(record)
+  try {
+    await upsertReleaseRecord(record)
+    if (record.ticketId) await consumeReleaseTicket(record)
+  } catch(error) {
+    if (pipeline) await waitForDeploy(record.deployId)
+    throw error
+  }
+  if (pipeline) return record
 
   const task = finalizeRelease(record, pending.origin).catch((error) => {
     console.error('发布收尾失败', error instanceof Error ? error.message : error)
@@ -1159,6 +1200,10 @@ async function executePending(
   void task.finally(() => releaseTasks.delete(record.id))
   // 返回快照，避免后台收尾修改对象后立刻变成终态
   return { ...record }
+}
+
+export function startProjectRelease(input:ReleaseExecuteInput,rollback:boolean,pipeline:ProjectExecution,automatic=false) {
+  return executePending(input,rollback?'rollback':'release',{pipeline,...(automatic && {trigger:'auto'})})
 }
 
 export async function executeRelease(input: ReleaseExecuteInput): Promise<ReleaseRecord> {

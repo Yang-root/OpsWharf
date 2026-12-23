@@ -130,7 +130,7 @@ async function stepSummary(
         backend: params.backend === 'process' ? 'process' : 'systemd',
         ...(params.pattern !== undefined ? { pattern: String(params.pattern) } : {}),
         ...(params.port !== undefined ? { port: Number(params.port) } : {})
-      })
+      },options.revision)
       return `${status.state}/${status.subState || '-'}，PID ${status.mainPid ?? '—'}，端口 ${
         status.ports.length > 0 ? status.ports.join(',') : '—'
       }`
@@ -141,7 +141,7 @@ async function stepSummary(
         unit: String(params.unit),
         ...(params.lines !== undefined ? { lines: Number(params.lines) } : {}),
         ...(params.file !== undefined ? { file: String(params.file) } : {})
-      })
+      },options.revision)
       return `${logs.source}，${logs.text.split(/\r?\n/).length} 行${logs.truncated ? '（截断）' : ''}`
     }
     case 'service.action': {
@@ -169,11 +169,11 @@ async function stepSummary(
       return `${result.message}（${result.status?.state ?? 'unknown'}）`
     }
     case 'ssh.metrics': {
-      const metrics = await readConnectionMetrics(connectionId)
+      const metrics = await readConnectionMetrics(connectionId,options.revision)
       return JSON.stringify(metrics).slice(0, 600)
     }
     case 'docker.ps': {
-      const overview = await getDockerOverview({ connectionId })
+      const overview = await getDockerOverview({ connectionId },options.revision)
       const running = overview.containers.filter((item) => item.state === 'running').length
       return `${overview.containers.length} 个容器，${running} 个运行中`
     }
@@ -251,7 +251,13 @@ export async function runRunbook(
   onProgress?: ProgressListener
 ): Promise<RunbookRunSummary> {
   if (!input || typeof input !== 'object') throw new Error('执行参数无效')
-  const definition = await getRunbook(String(input.runbookId ?? ''))
+  const learned = String(input.runbookId ?? '').startsWith('learning:')
+  if (learned && (options.origin!=='agent' || !options.approvedWrite || !input.expectedUpdatedAt || !input.version)) {
+    throw Error('经验手册仅允许按任务范围和审批版本执行')
+  }
+  const definition = learned
+    ? await (await import('./learning.service')).learnedRunbook(input.runbookId,new Set([input.connectionId]),input.version)
+    : await getRunbook(String(input.runbookId ?? ''))
   if (input.version !== undefined && input.version !== definition.version) {
     throw new Error('手册版本已变化，请重新加载并确认')
   }
@@ -311,6 +317,18 @@ export async function runRunbook(
         entry.action = String(params.action) + ' ' + String(params.unit)
       }
       await appendRunbookRun(run)
+      if (learned) {
+        try {
+          await (await import('./learning.service')).learnedRunbook(input.runbookId,new Set([connectionId]),input.version)
+          options.signal?.throwIfAborted()
+        } catch {
+          entry.status='failed'
+          entry.error='任务已取消或经验手册已失效，未执行'
+          failed=true
+          await appendRunbookRun(run)
+          continue
+        }
+      }
       const current = (await readConnections()).find(item => item.id === connectionId)
       if (!current || current.updatedAt !== connection.updatedAt) {
         entry.status = 'failed'

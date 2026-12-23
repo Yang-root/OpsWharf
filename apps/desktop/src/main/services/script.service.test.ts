@@ -27,6 +27,9 @@ const state = vi.hoisted(() => ({
   }
 }))
 
+const archive = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('../models/ssh-command-audit', () => ({ archiveAgentCommand: archive }))
+
 vi.mock('../models/script-run.repository', () => ({
   appendScriptRun: vi.fn(async (detail: (typeof state.captured.runs)[number]) => {
     state.captured.runs.push(detail)
@@ -275,7 +278,18 @@ describe('脚本两阶段审批', () => {
     await waitForDetail(runId)
     await vi.waitFor(() => expect(state.captured.audits).toHaveLength(1))
 
-    expect(state.captured.audits[0]).toMatchObject({ approval: 'allowed', status: 'ok' })
+    expect(state.captured.audits[0]).toMatchObject({ approval: 'allowed', status: 'error', error: '验证脚本未通过或未提供' })
     expect(state.captured.audits[0].args).toContain('检查脚本')
+    expect(archive).toHaveBeenCalledWith(runId, 'approval-1', preview)
+  })
+
+  it('归档失败拒绝执行，危险主脚本和验证脚本不能进入审批', async () => {
+    const preview = await prepareScriptRun({ origin: 'agent', definition: baseInput })
+    archive.mockRejectedValueOnce(Error('disk'))
+    await expect(executeScriptRun({ previewId: preview.previewId, approvalId: '1' })).rejects.toThrow('归档')
+    await expect(prepareScriptRun({ origin: 'agent', definition: { ...baseInput, content: 'sudo' } })).rejects.toThrow('危险')
+    await expect(prepareScriptRun({ origin: 'agent', definition: baseInput,
+      verify: { content: 'rm', interpreter: 'sh', timeoutMs: 5000 } })).rejects.toThrow('危险')
+    expect(state.captured.runs).toHaveLength(0)
   })
 })

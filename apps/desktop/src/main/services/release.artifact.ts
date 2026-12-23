@@ -152,11 +152,11 @@ function outputText(result: SshScriptResult): string {
   return `${result.stdout}\n${result.stderr}`.trim().slice(0, 500)
 }
 
-async function connectTarget(application: ReleaseApplication): Promise<{
+async function connectTarget(application: ReleaseApplication,revision?:string): Promise<{
   client: Client
   target: SshTarget
 }> {
-  const { target } = await resolveSshTarget(application.connectionId)
+  const { target } = await resolveSshTarget(application.connectionId,revision)
   const client = await connectSshClient(target)
   return { client, target }
 }
@@ -196,7 +196,8 @@ async function pullImage(client: Client, image: string): Promise<void> {
  */
 export async function verifyReleaseImages(
   application: ReleaseApplication,
-  images: string[]
+  images: string[],
+  binding?: { revision:string; check:()=>void }
 ): Promise<ReleaseArtifactCheck[]> {
   if (!application.verifyImages) {
     return images.map((image) => ({
@@ -210,7 +211,7 @@ export async function verifyReleaseImages(
 
   let client: Client | null = null
   try {
-    const connected = await connectTarget(application)
+    const connected = await connectTarget(application,binding?.revision)
     client = connected.client
     let loggedIn = false
     const checks: ReleaseArtifactCheck[] = []
@@ -230,9 +231,11 @@ export async function verifyReleaseImages(
         continue
       }
       if (!loggedIn) {
+        binding?.check()
         await loginRegistry(client, application)
         loggedIn = true
       }
+      binding?.check()
       await pullImage(client, image)
       const digest = await inspectImage(client, image)
       checks.push(
@@ -250,12 +253,13 @@ export async function verifyReleaseImages(
 /** 执行前校验 digest 未被替换；不执行任何拉取。 */
 export async function assertImageDigestsUnchanged(
   application: ReleaseApplication,
-  expected: { image: string; digest: string }[]
+  expected: { image: string; digest: string }[],
+  revision?:string
 ): Promise<void> {
   if (!application.verifyImages || expected.length === 0) return
   let client: Client | null = null
   try {
-    const connected = await connectTarget(application)
+    const connected = await connectTarget(application,revision)
     client = connected.client
     for (const item of expected) {
       if (!item.digest) continue

@@ -78,8 +78,34 @@ export interface InfraJob {
   change?: InfraChange
 }
 export interface InfraApi {
+  kube(input: KubeRequest): Promise<KubeResult>
   profiles(): Promise<InfraProfile[]>
   read(input: InfraRead): Promise<InfraSnapshot>
   act(input: InfraAction): Promise<InfraJob>
   jobs(): Promise<InfraJob[]>
+}
+
+export type KubeAction = 'import' | 'clusterPlan' | 'create' | 'workloadPlan' | 'apply' | 'rollback' | 'status' | 'events' | 'logs'
+export interface KubeRequest {
+  action: KubeAction
+  connectionId: string
+  revision: string
+  namespace?: string
+  k3s?: boolean
+  writable?: boolean
+  manifest?: string
+  planId?: string
+  planHash?: string
+  runId?: string
+  kind?: string
+  pod?: string
+}
+export interface KubeResult {
+  status: 'planned' | 'succeeded' | 'manual_takeover'
+  summary: string
+  planId?: string
+  planHash?: string
+  expiresAt?: number
+  runId?: string
+  rows?: InfraRow[]
 }

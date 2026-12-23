@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { KubeWizard } from './KubeWizard'
+import { useUiStore } from '../../stores/ui.store'
 import { Boxes, CheckCircle2, CircleAlert, Database, History, Loader2, RefreshCw, Search, ShieldCheck, Upload } from 'lucide-react'
 import {
   infraKinds, type InfraAction, type InfraJob, type InfraKind, type InfraProfile, type InfraRead,
@@ -26,7 +28,7 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : '
 function Setup({ empty }: { empty: boolean }) {
   return (
     <details className={panel} open={empty || undefined}>
-      <summary className="cursor-pointer font-medium">{empty ? '尚未配置目标 · 查看接入方式' : '如何添加其他目标'}</summary>
+      <summary className="cursor-pointer font-medium">{empty ? '尚未配置目标 · 查看接入方式' : '本机 Kubernetes 与对象存储接入说明'}</summary>
       <p className="my-2 leading-5 text-muted">
         在本机为应用进程配置下列环境变量并重启。每个目标对应一个命名空间或桶，将 DEMO 替换为目标代号。
         默认只读，写操作另需同前缀的 WRITABLE=true 和逐次确认。环境可用 local、test 或 prod。
@@ -124,6 +126,8 @@ function TaskHistory({ jobs, profile, act }: {
 }
 
 export function InfraView() {
+  const destination = useUiStore(s => s.destination)
+  const graph = destination?.section === 'k8s' ? destination.evidence : undefined
   const [profiles, setProfiles] = useState<InfraProfile[]>([])
   const [jobs, setJobs] = useState<InfraJob[]>([])
   const [id, setId] = useState('')
@@ -154,10 +158,12 @@ export function InfraView() {
     setBusy(true)
     try {
       const list = await window.api.infra.profiles()
-      const first = list.find((p) => p.id === id) ?? list[0]
+      const first = list.find((p) => p.id === (id || graph?.clusterId)) ?? (graph ? undefined : list[0])
       setProfiles(list)
       setId(first?.id ?? '')
       reset(first?.type === 'k8s' ? 'pods' : 'objects')
+      if (first && graph?.clusterId === first.id && graph.pod) setFilter(graph.pod)
+      if (graph && !graph.connectionId && !first) setError('图谱目标已移除或不可访问')
       setJobs(await window.api.infra.jobs())
     } catch (e) { setError(errorText(e)) }
     finally { setBusy(false) }
@@ -223,7 +229,8 @@ export function InfraView() {
           </button>
         </header>
 
-        <Setup empty={!profiles.length && !busy} />
+        <KubeWizard initialId={graph?.connectionId} initialPod={graph?.pod} />
+        <Setup empty={false} />
         {error && <div role="alert" className="flex items-center gap-2 rounded-md bg-danger/10 p-3 text-danger"><CircleAlert size={14} />{error}</div>}
         {(acting || running) && (
           <div className={panel + ' flex flex-wrap items-center gap-2'} role="status">
@@ -248,7 +255,7 @@ export function InfraView() {
                   reset(profiles.find((p) => p.id === e.target.value)?.type === 'k8s' ? 'pods' : 'objects')
                 }}>
                   {profiles.map((p) => <option key={p.id} value={p.id}>
-                    {p.type === 'k8s' ? 'Kubernetes' : 'MinIO / S3'} · {p.id.split('/')[1]} · {envLabels[p.env]} · {p.scope}
+                    {p.type === 'k8s' ? 'Kubernetes' : 'MinIO / S3'} · {p.id.startsWith('file/') ? p.context : p.id.split('/')[1]} · {envLabels[p.env]} · {p.scope}
                   </option>)}
                 </select>
               </div>

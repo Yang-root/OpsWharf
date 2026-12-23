@@ -308,7 +308,9 @@ app.once('browser-window-created', (_, win) => {
       await require('./navigation.cjs').openView(js, '工作台')
       await command('测试主机')
       await check('document.querySelector("[aria-label=主机监控]:not([disabled])")', 'SSH 会话就绪')
-      await clickText('SFTP', 'main')
+      const sftpButton = 'document.querySelector(\'main button[aria-label="SFTP 文件管理"]:enabled\')'
+      await check(sftpButton + '?.getClientRects().length', 'SFTP 入口可用')
+      await js(sftpButton + '.click()')
       await check('document.querySelector("[data-sftp-panel]")', 'SFTP 面板')
       await check(`document.querySelector('[data-sftp-remote]')?.innerText.includes('releases')`, '远程列表')
       await check(`document.querySelector('[data-sftp-remote]')?.innerText.includes('readme.txt')`, '远程文件')

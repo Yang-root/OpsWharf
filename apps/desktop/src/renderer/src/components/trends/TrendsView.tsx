@@ -1,9 +1,11 @@
+import { useUiStore } from '../../stores/ui.store'
 import { AlertCircle, Loader2, RefreshCw, TrendingUp } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { AlertNotification, ScheduledRunRecord } from '@shared/api'
 import {
   DEFAULT_TREND_DAYS,
   TREND_DAYS_OPTIONS,
+  scopedRuns, scopedAlerts,
   buildAlertTrend,
   buildRunTrend,
   parseTrendDays,
@@ -42,6 +44,8 @@ function EmptyPanel({ title, hint }: { title: string; hint: string }) {
 }
 
 export function TrendsView() {
+  const dest = useUiStore(s => s.destination)
+  const scope = dest?.section === 'scope' ? dest : undefined
   const [days, setDays] = useState<TrendDays>(readDays)
   const [runs, setRuns] = useState<ScheduledRunRecord[]>([])
   const [notifications, setNotifications] = useState<AlertNotification[]>([])
@@ -60,13 +64,14 @@ export function TrendsView() {
 
     const errors: string[] = []
     if (runResult.status === 'fulfilled') {
-      setRuns(runResult.value)
+      setRuns(scope ? scopedRuns(runResult.value,scope.connectionIds) : runResult.value)
     } else {
       errors.push(`任务运行记录加载失败：${messageOf(runResult.reason)}`)
     }
     if (alertResult.status === 'fulfilled') {
-      setNotifications(alertResult.value.items)
-      setUnreadCount(alertResult.value.unreadCount)
+      const items = scope ? scopedAlerts(alertResult.value.items,scope.connectionIds) : alertResult.value.items
+      setNotifications(items)
+      setUnreadCount(scope ? items.filter(a => !a.read).length : alertResult.value.unreadCount)
     } else {
       errors.push(`告警通知加载失败：${messageOf(alertResult.reason)}`)
     }
@@ -77,8 +82,12 @@ export function TrendsView() {
   }
 
   useEffect(() => {
+    setRuns([])
+    setNotifications([])
+    setUnreadCount(0)
+    setDays(scope?.days ?? readDays())
     void load()
-  }, [])
+  }, [scope])
 
   const runTrend = useMemo(() => buildRunTrend(runs, days), [runs, days])
   const alertTrend = useMemo(() => buildAlertTrend(notifications, days), [notifications, days])
@@ -103,6 +112,7 @@ export function TrendsView() {
           </span>
           <div>
             <h1 className="text-page-title text-ink">趋势</h1>
+            {scope && <p className="text-xs text-brand">任务范围 · {scope.connectionIds.length} 个连接 · 仅统计完整授权批次</p>}
             <p className="mt-0.5 text-[12px] text-muted">
               定时任务运行与告警通知的按天走势；数据来自本机最近 200 条记录。
             </p>

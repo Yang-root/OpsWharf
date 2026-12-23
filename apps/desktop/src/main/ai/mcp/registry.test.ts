@@ -1,3 +1,4 @@
+import { DENIABLE_WRITE_TOOLS } from '../governance.model'
 import { describe, expect, it, vi } from 'vitest'
 import type { McpToolDefinition } from './server'
 import { createOpsTools } from './tools'
@@ -60,7 +61,13 @@ describe('工具聚合注册', () => {
     expect(counts).toEqual({
       database: 16,
       ssh: 6,
-      docker: 7,
+      maintenance: 13,
+      modules: 5,
+      loadBalancing: 7,
+      docker: 15,
+      kubernetes: 9,
+      k8sGraph: 9,
+      project: 4,
       workflow: 5,
       inspection: 3,
       diagnosis: 2,
@@ -82,6 +89,7 @@ describe('工具聚合注册', () => {
     const names = tools.map((tool) => tool.name)
     expect(names).toEqual([...EXPECTED_TOOL_ORDER])
     expect(new Set(names).size).toBe(names.length)
-    expect(names.length).toBe(60)
+    expect(names.length).toBe(115)
+    expect(tools.filter(t=>t.write).map(t=>t.name).sort()).toEqual([...DENIABLE_WRITE_TOOLS].sort())
   })
 })

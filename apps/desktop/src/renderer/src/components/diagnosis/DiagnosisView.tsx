@@ -1,6 +1,7 @@
 import { ReportControls } from '../common/TaskProgress'
 import { hostMetricRows } from '@shared/host-metrics'
 import { useEffect, useMemo, useState } from 'react'
+import { useUiStore } from '../../stores/ui.store'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -370,7 +371,9 @@ export function DiagnosisView() {
   const [playbookId, setPlaybookId] = useState('')
   const [selectedHosts, setSelectedHosts] = useState<string[]>([])
   const group = playbookId === 'host-group'
-  const [sshId, setSshId] = useState('')
+  const destination = useUiStore(s => s.destination)
+  const graph = destination?.section === 'k8s' ? destination.evidence : undefined
+  const [sshId, setSshId] = useState(graph?.connectionId ?? '')
   const [sqlId, setSqlId] = useState('')
 
   useEffect(() => {
@@ -396,23 +399,23 @@ export function DiagnosisView() {
   )
 
   useEffect(() => {
-    if (needSsh && !sshConnections.some((item) => item.id === sshId)) {
+    if (!graph && needSsh && !sshConnections.some((item) => item.id === sshId)) {
       setSshId(sshConnections[0]?.id ?? '')
     }
-  }, [needSsh, sshConnections, sshId])
+  }, [graph, needSsh, sshConnections, sshId])
 
   useEffect(() => {
-    if (needSql && !sqlConnections.some((item) => item.id === sqlId)) {
+    if (!graph && needSql && !sqlConnections.some((item) => item.id === sqlId)) {
       setSqlId(sqlConnections[0]?.id ?? '')
     }
-  }, [needSql, sqlConnections, sqlId])
+  }, [graph, needSql, sqlConnections, sqlId])
 
   const groupIds = selectedHosts.filter(id => sshConnections.some(c => c.id === id))
   const canRun =
     Boolean(playbook) &&
     !running &&
-    (group ? groupIds.length >= 2 && groupIds.length <= 8 : !needSsh || Boolean(sshId)) &&
-    (!needSql || Boolean(sqlId))
+    (group ? groupIds.length >= 2 && groupIds.length <= 8 : !needSsh || sshConnections.some(c => c.id === sshId)) &&
+    (!needSql || sqlConnections.some(c => c.id === sqlId))
 
   const start = (): void => {
     if (!playbook || !canRun) return
@@ -524,6 +527,7 @@ export function DiagnosisView() {
                   className="field text-[12px]"
                   disabled={running}
                 >
+                  {graph && <option value="">请核对 SSH 目标</option>}
                   {sshConnections.length === 0 ? <option value="">无可用 SSH 连接</option> : null}
                   {sshConnections.map((item) => (
                     <option key={item.id} value={item.id}>
@@ -544,6 +548,7 @@ export function DiagnosisView() {
                   className="field text-[12px]"
                   disabled={running}
                 >
+                  {graph && <option value="">请核对 SQL 目标</option>}
                   {sqlConnections.length === 0 ? (
                     <option value="">无可用 MySQL / PostgreSQL 连接</option>
                   ) : null}

@@ -1,6 +1,21 @@
 import { expect, it } from 'vitest'
 import { analyzeAgentIntent, buildAgentTaskContract, writeRestrictionReason } from './cross-module'
 
+it('Kubernetes 计划不开放写入，明确纳管时仍要求审批', () => {
+  expect(analyzeAgentIntent('请生成创建 k3s 集群计划').readOnlyLocked).toBe(true)
+  expect(analyzeAgentIntent('请纳管已有 Kubernetes 集群').mode).toBe('change')
+  expect(buildAgentTaskContract({ text:'查看 k8s 状态' }).promptBlock).toContain('禁止读取 kubeconfig')
+})
+
+it('生成部署计划时禁止写入，明确安装或执行时仍需审批', () => {
+  for (const text of ['请生成 Docker 部署计划', '只要 Compose 部署预览', '给我 Docker 初始化计划，先不安装', '配置 Docker，不执行']) {
+    expect(analyzeAgentIntent(text).readOnlyLocked).toBe(true)
+  }
+  for (const text of ['请安装 Docker', '请生成 Compose 部署计划并执行', '执行刚才的部署计划']) {
+    expect(analyzeAgentIntent(text).mode).toBe('change')
+  }
+})
+
 it('定时巡检多资源请求拆分为多份计划并分项汇报', () => {
   const text = '每天早上九点检查测试环境的订单主机和数据库，失败时给我报告。'
   const intent = analyzeAgentIntent(text)
@@ -119,4 +134,9 @@ it('空范围与未授权提示写入任务约定', () => {
   expect(contract.promptBlock).toContain('未授权时仅作本地解释并提示用户选择任务范围')
   expect(contract.promptBlock).toContain('默认仅在当前对话与工作台展示结果')
   expect(contract.promptBlock).toContain('不声称已发送外部消息')
+})
+it('负载均衡只预览时禁止写，明确自动编排才允许进入审批',()=>{
+  expect(analyzeAgentIntent('请生成负载均衡方案').readOnlyLocked).toBe(true)
+  expect(analyzeAgentIntent('调整负载均衡，暂不调权').readOnlyLocked).toBe(true)
+  expect(analyzeAgentIntent('订单服务流量不均，自动做负载均衡').mode).toBe('change')
 })

@@ -58,7 +58,7 @@ ipcMain.handle = (name, listener) => handle(name, overrides[name] ??
   (/^(ai:(prompt|copilot|approval|start)|workflow:|runbooks:(run|review)$|deploy:(start|execute)|ssh:|query:execute)/.test(name)
     ? () => { errors.push(name); throw Error(name) } : listener))
 const views = {
-  工作台:'workbench', 仪表盘:'dashboard', 趋势:'trends', 巡检中心:'inspection', 交接班:'handover',
+  工作台:'workbench', 资源图谱:'dashboard', 趋势:'trends', 巡检中心:'inspection', 交接班:'handover',
   存储治理:'storage', 基础设施:'infra', 专项运维:'maintenance', 运维分析:'insights',
   诊断剧本:'diagnosis', 故障处理:'fault', 处理手册:'runbooks', 发布中心:'releases',
   知识库:'knowledge', 定时任务:'scheduled', 告警与通知:'alerts', 设置:'settings'
@@ -136,7 +136,7 @@ app.once('browser-window-created', (_,win) => {
       const agentDraft = select('[aria-label="排查目标"]')
       await check(agentDraft + '?.value === ' + JSON.stringify(prompt))
       await check('document.querySelector("[data-task-scope]").innerText.includes("未授权连接")')
-      await check('document.body.innerText.includes("上下文 7%")')
+      await check('document.querySelector("[aria-label=上下文占用与提醒阈值]")?.innerText.trim() === "7%"')
       const attachment = '[aria-label="移除 note.txt"]'
       await js(`(() => {
         const input = document.querySelector('.ai-panel input[type=file]')
@@ -230,14 +230,10 @@ app.once('browser-window-created', (_,win) => {
       await capture('narrow')
       console.log('PASS 084: attachment retention, mode isolation and visible SQL context')
       await check('document.querySelector("[data-task-scope]")?.offsetWidth')
-      const scopeButton = async name => {
-        await js(`[...document.querySelectorAll("[data-task-scope] button")].find(b => b.innerText.trim() === ${JSON.stringify(name)}).click()`)
-        await wait(100)
-      }
-      await scopeButton('选择范围')
+      await click('[data-task-scope] button[aria-haspopup=dialog]')
       await click('[data-target-id="h"]')
-      await scopeButton('应用范围')
-      const chosen = 'document.querySelector("[data-task-scope]")?.innerText.includes("测试主机")'
+      await js('[...document.querySelectorAll("[role=dialog][aria-label=任务范围] button")].find(b => b.innerText.trim() === "应用范围").click()')
+      const chosen = 'document.querySelector("[data-task-scope] button")?.title.includes("测试主机")'
       await check(chosen)
       await openView(js,'定时任务')
       await openView(js,'工作台')

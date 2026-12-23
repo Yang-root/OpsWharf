@@ -975,9 +975,10 @@ async function verifyFaultEvent(eventId: string, policy: StoredFaultPolicy): Pro
 
 /* -------------------------------- 停止 -------------------------------- */
 
-export async function stopFaultEvent(input: { eventId: string; reason: string }): Promise<void> {
+export async function stopFaultEvent(input: { eventId: string; reason: string }, expected?: FaultEventDetail): Promise<void> {
   return mutate(async () => {
     const event = await getFaultEventDetail(input?.eventId)
+    if (expected && JSON.stringify(expected) !== JSON.stringify(event)) throw Error('事件已变化')
     if (isTerminalFaultStatus(event.status)) throw new Error('事件已结束，不能再次停止')
     const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 300) : ''
     if (event.status === 'verifying' || event.status === 'recovering') {
@@ -1013,10 +1014,11 @@ export async function listMonitoredPolicies(): Promise<StoredFaultPolicy[]> {
 
 async function validatePolicyTargets(
   connectionId: string,
-  input: NormalizedFaultPolicyInput
+  input: NormalizedFaultPolicyInput,
+  expectedRevision?:string
 ): Promise<void> {
   if (!input.enabled) return
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId,expectedRevision)
   const client = await connectSshClient(target)
   try {
     const containers = await listDockerContainers(client)
@@ -1043,9 +1045,9 @@ async function validatePolicyTargets(
   }
 }
 
-export async function saveFaultPolicy(input: FaultPolicyInput): Promise<FaultPolicy> {
+export async function saveFaultPolicy(input: FaultPolicyInput, guard?: {revision?:string; connectionRevision:string; check:()=>void}): Promise<FaultPolicy> {
   const normalized = assertFaultPolicyInput(input)
-  const { connection } = await resolveSshTarget(normalized.connectionId)
+  const { connection } = await resolveSshTarget(normalized.connectionId,guard?.connectionRevision)
 
   // 生产连接保存策略必须输入连接名；主进程逐字比对
   if (connection.env === 'prod' && normalized.confirmedName !== connection.name) {
@@ -1053,7 +1055,8 @@ export async function saveFaultPolicy(input: FaultPolicyInput): Promise<FaultPol
   }
 
   const before = await currentPolicy(connection.id)
-  await validatePolicyTargets(connection.id, normalized)
+  if (guard && guard.revision !== before?.updatedAt) throw Error('策略已变化')
+  await validatePolicyTargets(connection.id, normalized,guard?.connectionRevision)
 
   return mutate(async () => {
     const existing = await currentPolicy(connection.id)
@@ -1091,6 +1094,7 @@ export async function saveFaultPolicy(input: FaultPolicyInput): Promise<FaultPol
       counterDate: base.counterDate
     }
 
+    guard?.check()
     await saveStoredPolicy(stored)
     const { counterDate: _counterDate, ...policy } = stored
     return policy

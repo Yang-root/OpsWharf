@@ -1017,6 +1017,7 @@ function mdItems(title: string, items: HandoverItem[]): string[] {
 
 /** 导出用 Markdown；与界面同源，采集失败不得写成正常。 */
 export function handoverToMarkdown(report: HandoverReport): string {
+  const graph = report.graphEvidence
   const lines: string[] = [
     `# 交接班报告（${new Date(report.generatedAt).toLocaleString()}）`,
     '',
@@ -1025,6 +1026,8 @@ export function handoverToMarkdown(report: HandoverReport): string {
     `- 周期：过去 ${report.periodHours} 小时（${report.periodStart} ~ ${report.periodEnd}）`,
     `- 对比周期：${report.previousStart} ~ ${report.previousEnd}`,
     '',
+    ...(graph ? ['## Kubernetes 图谱证据', '', '采集时间 ' + new Date(graph.observedAt).toISOString(),
+      '', '    ' + graph.summary.replace(/[\r\n]/g,' ').slice(0,3600), ''] : []),
     '## 数据源',
     '',
     '| 来源 | 状态 | 说明 | 采集时间 |',

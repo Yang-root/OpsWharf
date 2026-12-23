@@ -6,14 +6,14 @@ import { parsePreferences, type Preferences } from '../../lib/preferences'
 import { useLayoutStore } from '../../stores/layout.store'
 import { useSettingsStore } from '../../stores/settings.store'
 
-function snapshot(): Preferences {
+export function snapshot(): Preferences {
   const { theme, accent, terminalTheme, editorFontSize, editorWrap } = useSettingsStore.getState()
   const { aiWidth, sidebarWidth, aiCollapsed } = useLayoutStore.getState()
   return { theme, accent, terminalTheme, editorFontSize, editorWrap, aiWidth: Math.round(aiWidth),
     sidebarWidth: Math.round(sidebarWidth), aiCollapsed, warn: readContextWarnThreshold() }
 }
 
-function apply(p: Preferences) {
+export function apply(p: Preferences) {
   const { sidebarWidth, aiWidth, aiCollapsed, warn, ...rest } = p
   localStorage.setItem(CONTEXT_WARN_KEY, warn === null ? 'off' : String(warn))
   useSettingsStore.setState(rest)

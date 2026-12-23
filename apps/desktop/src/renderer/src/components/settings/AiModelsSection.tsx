@@ -108,8 +108,8 @@ export function AiModelsSection() {
   const [selectedModel, setSelectedModel] = useState('')
 
   useEffect(() => {
-    if (!models) void loadModels()
-  }, [models, loadModels])
+    void loadModels()
+  }, [loadModels])
 
   useEffect(() => {
     const active = models?.active

@@ -12,6 +12,8 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { aiEngine } from './ai/engine'
 import { registerAiController } from './controllers/ai.controller'
+import { agentTaskService } from './services/agent-task.service'
+import { registerAgentTaskController } from './controllers/agent-task.controller'
 import { registerActivityController } from './controllers/activity.controller'
 import { probeImageInput } from './ai/probe-image'
 import { registerIncidentController } from './controllers/incident.controller'
@@ -190,6 +192,12 @@ else void app.whenReady().then(async () => {
   registerPostmortemController(ipc)
   registerKnowledgeController(ipc)
   registerAiController(ipc)
+  try {
+    agentTaskService.recoverInterruptedTasks()
+  } catch {
+    console.error('任务记录暂不可用，未恢复中断任务')
+  }
+  registerAgentTaskController(ipc)
   registerActivityController(ipc) // 欢迎页活跃热力图统计
   if (!headless) createWindow()
 

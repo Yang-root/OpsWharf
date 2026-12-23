@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile, copyFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile, copyFile, link } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -46,6 +46,11 @@ describe('真实 SQLite 独立快照', () => {
     await writeFile(source, Buffer.alloc(4096))
     await expect(restoreSnapshot(folder, source, verify)).rejects.toThrow('文件头')
     expect(await readdir(folder)).toHaveLength(0)
+  })
+  it('主备路径不同但指向同一硬链接时仍拒绝演练', async () => {
+    const alias = join(root, 'alias.db')
+    await link(source, alias)
+    await expect(restoreSnapshot(folder, source, verify, { primary: alias })).rejects.toThrow('独立文件')
   })
   it('主备相同时演练通过，备份不一致时不切换，拒绝同文件', async () => {
     const primary = join(root, 'primary.db')

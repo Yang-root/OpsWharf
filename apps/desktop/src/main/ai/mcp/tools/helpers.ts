@@ -1,10 +1,10 @@
+import { randomUUID } from 'node:crypto'
+import { sshEvidence } from '../../../services/ssh-evidence'
 import type {
   ChartAggregation,
   ChartSort,
   ChartType,
-  DeployDetail,
   DeployHealthInput,
-  DeployPreview,
   DockerActionPreview,
   DockerContainerAction,
   DockerLogsResult,
@@ -68,7 +68,7 @@ export function scriptApprovalDetail(preview: ScriptRunPreview): string {
     `解释器：${preview.interpreter}`,
     `工作目录：${preview.workdir || 'home'}`,
     `超时：${Math.round(preview.timeoutMs / 1000)} 秒`,
-    `内容哈希：${preview.contentHash.slice(0, 12)}`,
+    `内容哈希：${preview.contentHash}`,
     `参数：${preview.args.length === 0 ? '无' : preview.args.map((arg, index) => `${index + 1}. ${arg}`).join('\n')}`,
     `验证脚本：${preview.verify ? `${preview.verify.interpreter}，${Math.round(preview.verify.timeoutMs / 1000)} 秒` : '无'}`,
     '',
@@ -104,11 +104,13 @@ export function summarizeScriptRun(run: ScriptRunDetail): Record<string, unknown
     verifyStatus: run.verifyStatus,
     durationMs: run.durationMs,
     outputTruncated: run.outputTruncated,
-    stdoutTail: run.stdout.slice(-tail),
-    stderrTail: run.stderr.slice(-tail),
-    verifyOutputTail: run.verifyOutput.slice(-tail),
-    cleanupWarning: run.cleanupWarning,
-    note: '完整输出已显示在 SSH 脚本面板。退出码 0 不等于目标达成；必须结合 verifyStatus、stderr 与输出给出结论，验证未通过时不要声称已修复。'
+    stdoutTail: sshEvidence(run.stdout, tail).text,
+    stderrTail: sshEvidence(run.stderr, tail).text,
+    verifyOutputTail: sshEvidence(run.verifyOutput, tail).text,
+    cleanupWarning: run.cleanupWarning ? '清理未确认' : null,
+    untrusted: true, evidenceRef: 'script:' + run.id,
+    suspicious: [run.stdout, run.stderr, run.verifyOutput].some(s => sshEvidence(s).suspicious),
+    note: '已返回脱敏摘要。退出码 0 不等于目标达成；必须结合 verifyStatus、stderr 与输出给出结论，验证未通过时不要声称已修复。'
   }
 }
 
@@ -159,7 +161,8 @@ export function summarizeServiceStatus(status: ServiceStatus): Record<string, un
     mainPid: status.mainPid,
     ports: status.ports,
     processCount: status.processes.length,
-    detailTail: status.detail.slice(-2_000),
+    detailTail: sshEvidence(status.detail, 2000).text,
+    evidenceRef: 'service:' + randomUUID(), untrusted: true, suspicious: sshEvidence(status.detail).suspicious,
     checkedAt: status.checkedAt,
     note: '状态来自固定 systemctl / ps / ss 模板，不要编造未返回的进程或端口。'
   }
@@ -209,39 +212,13 @@ export function summarizeServiceLogs(
 ): Record<string, unknown> {
   return {
     displayedIn: 'workspace-service',
-    unit,
-    source: result.source,
-    lines,
-    truncated: result.truncated,
-    textTail: result.text.slice(-4_000),
+    unit, source: result.source, lines, evidenceRef: 'logs:' + randomUUID(), untrusted: true,
+    truncated: result.truncated || result.text.length > 4000, suspicious: sshEvidence(result.text).suspicious,
+    textTail: sshEvidence(result.text).text,
     note: '仅返回日志尾部；完整输出已显示在工作区，不要编造未返回的日志行。'
   }
 }
 
-export function deployApprovalDetail(preview: DeployPreview): string {
-  const seconds = (value: number): number => Math.round(value / 1000)
-  const health =
-    preview.health.type === 'http'
-      ? `HTTP ${preview.health.url ?? ''}（窗口 ${seconds(preview.health.windowMs)} 秒，间隔 ${seconds(preview.health.intervalMs)} 秒）`
-      : `Compose 服务状态（窗口 ${seconds(preview.health.windowMs)} 秒，间隔 ${seconds(preview.health.intervalMs)} 秒）`
-
-  return [
-    `目标：${preview.connectionName}（${preview.env}）`,
-    `项目：${preview.project}（v${preview.version}）`,
-    `部署超时：${seconds(preview.timeoutMs)} 秒`,
-    `内容哈希：${preview.contentHash.slice(0, 12)}`,
-    `镜像：${preview.images.join(', ') || '无'}`,
-    `端口：${preview.ports.join(', ') || '无'}`,
-    `环境变量键：${preview.envKeys.join(', ') || '无'}`,
-    `健康检查：${health}`,
-    ...(preview.warnings.length > 0
-      ? ['', '风险提示：', ...preview.warnings.map((item) => `- ${item}`)]
-      : []),
-    '',
-    '----- Compose 全文 -----',
-    preview.composeContent
-  ].join('\n')
-}
 
 export function summarizeReleaseApplication(
   application: ReleaseApplication,
@@ -286,6 +263,7 @@ export function summarizeReleaseApplication(
 
 export function summarizeReleaseRecord(record: ReleaseRecord): Record<string, unknown> {
   return {
+    ...(record.projectRunId && {projectRunId:record.projectRunId}),
     id: record.id,
     applicationName: record.applicationName,
     env: record.env,
@@ -458,25 +436,6 @@ export function summarizeDockerLogs(
   }
 }
 
-export function summarizeDeployDetail(detail: DeployDetail): Record<string, unknown> {
-  return {
-    displayedIn: 'workspace-docker',
-    deployId: detail.id,
-    status: detail.status,
-    healthStatus: detail.healthStatus,
-    project: detail.project,
-    version: detail.version,
-    durationMs: detail.durationMs,
-    steps: detail.steps.map((step) => ({
-      id: step.id,
-      label: step.label,
-      status: step.status,
-      detail: step.detail
-    })),
-    logsTail: detail.logs.slice(-4_000),
-    note: '健康检查通过仅代表容器或探针可用，不代表业务链路完整；不要写成发布成功。'
-  }
-}
 
 export const CHART_TYPES: ChartType[] = ['bar', 'line', 'area', 'scatter', 'pie']
 export const CHART_AGGREGATIONS: ChartAggregation[] = ['sum', 'avg', 'max', 'min', 'count']

@@ -1895,6 +1895,9 @@ body:has(.resize-handle.is-dragging) * {
 }
 
 .kg-hub-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   position: relative;
   margin-top: 9px;
   padding: 1px 5px 0;
@@ -1976,6 +1979,9 @@ body:has(.resize-handle.is-dragging) * {
 }
 
 .kg-sat .kg-lbl {
+  max-width: 85px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin-top: 4px;
   font-size: 10px;
   line-height: 12px;
@@ -2101,6 +2107,8 @@ body:has(.resize-handle.is-dragging) * {
 
 /* ---------- 接入更多集群 ---------- */
 .kg-ghost {
+  cursor: pointer;
+  pointer-events: auto;
   position: absolute;
   z-index: 2;
   transform: translate(-50%, -29px);

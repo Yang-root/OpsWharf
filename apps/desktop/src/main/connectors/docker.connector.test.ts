@@ -124,6 +124,9 @@ describe('Docker 固定命令构造', () => {
 
     expect(buildComposeConfigCommand(options)).toBe(`${base} config --format json`)
     expect(buildComposeUpCommand(options)).toBe(`${base} up -d --no-build --remove-orphans`)
+    expect(buildComposeUpCommand({ ...options, pullMissing: true })).toBe(
+      `${base} up -d --no-build --remove-orphans --pull missing`
+    )
     expect(() => buildComposeUpCommand({ ...options, dir: 'relative' })).toThrow('绝对路径')
   })
 

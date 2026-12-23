@@ -18,6 +18,7 @@ export interface AiAuditRecord {
   tool: string
   /** 关联的 AI 会话；旧记录或非 AI 来源为空 */
   sessionId?: string
+  taskId?: string
   connectionId?: string
   status: AiAuditStatus
   durationMs: number
@@ -28,6 +29,7 @@ export interface AiAuditRecord {
 }
 
 export interface AiAuditQueryInput {
+  taskId?: string
   sessionId?: string
   limit?: number
 }
@@ -139,6 +141,8 @@ export interface AiStartResult {
 
 /** Copilot 发起请求时携带的工作区上下文；不含任何凭据，也不含查询结果/键值内容。 */
 export interface AiSqlWorkspaceContext {
+  /** 同一请求的结构核对或只读纠错。仅用来刷新目录，不授予执行权限。 */
+  recheck?: 'schema' | 'error'
   kind: 'sql'
   connectionId: string
   sql?: string
@@ -186,7 +190,8 @@ export interface AiCopilotInput {
 }
 
 export interface AgentTaskScope {
-  targets: {id:string; updatedAt:string}[]
+  moduleAdmin?: boolean
+  targets: {id:string; updatedAt:string; env?:Environment}[]
   incident?: import('../incidents').CheckInput & {topologyId?:string; topologyRevision?:string}
 }
 export interface AiPromptInput {
@@ -199,6 +204,12 @@ export interface AiPromptInput {
   scopeConnectionIds?: string[]
   /** 专家角色，仅追加提示词；缺省为通用 */
   role?: AiExpertRole
+}
+
+export interface AiPromptResult {
+  accepted: true
+  /** 主进程为本次 Agent 会话创建的任务编号；用于在对应回复流内展示任务进度 */
+  taskId?: string
 }
 
 export interface AiSessionInput {
@@ -217,6 +228,10 @@ export interface AiApprovalOption {
 }
 
 export interface AiApprovalRequest {
+  expiresAt?: number
+  planHash?: string
+  taskId?: string
+  stepId?: string
   id: string
   title: string
   kind: string
@@ -232,6 +247,7 @@ export interface AiApprovalRequest {
 }
 
 export interface AiApprovalInput {
+  revise?: boolean
   id: string
   /** null 表示拒绝 */
   optionId: string | null
@@ -290,7 +306,10 @@ export interface AiPolicyInput {
 }
 
 /** AI 工具执行结果在工作区的落点；由主进程推送到渲染层。 */
+export type ModulePage = 'connections' | 'infra' | 'storage' | 'dependencies' | 'topology' | 'inspection' | 'scheduled' | 'runbooks' | 'workflow' | 'maintenance' | 'releases'
+  | 'dashboard' | 'trends' | 'insights' | 'alerts' | 'diagnosis' | 'fault' | 'handover' | 'knowledge' | 'settings'
 export type AiWorkspaceAction =
+  | { kind: 'module'; page: ModulePage; id?: string; trend?: {connectionIds:string[];days:7|14|30}; policy?: import('./storage').StorageScanInput }
   | {
       kind: 'sql_result'
       connectionId: string
@@ -343,7 +362,9 @@ export type AiWorkspaceAction =
     }
 
 export type AiEvent =
+  | { type: 'copilot_relations'; sessionId: string; connectionId: string; relations: string[] }
   | { type: 'status'; status: AiStatus }
+  | { type: 'revision'; mode: 'agent'; sessionId: string; text: string }
   | { type: 'delta'; mode: AiMode; sessionId: string; text: string }
   | { type: 'thought'; mode: AiMode; sessionId: string; text: string }
   | {
@@ -370,3 +391,17 @@ export type AiEvent =
   | { type: 'usage'; usage: AiUsageSummary }
   | { type: 'notice'; mode?: AiMode; sessionId: string | null; message: string }
   | { type: 'error'; mode?: AiMode; sessionId: string | null; message: string }
+/** 本机近一天的工具审计与凭据轮换概况。 */
+export interface GovernanceOverview {
+  at:number
+  partial:boolean
+  calls:number
+  failures:number
+  denied:number
+  throttled:number
+  manual:number
+  p95Ms:number|null
+  overdue:number
+  unknownAge:number
+  alerts:string[]
+}

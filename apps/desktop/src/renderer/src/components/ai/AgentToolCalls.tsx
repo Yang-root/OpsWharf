@@ -63,17 +63,18 @@ function formatWorking(ms: number): string {
 }
 
 interface AgentToolCallsProps {
+  compact?: boolean
   tools: AiToolNote[]
   streaming: boolean
   stopped?: boolean
 }
 
 /** 智能体工具调用：树状时间线（调用了 N 次工具 → 逐条工具 → 当前工具状态 → 工作时长）。 */
-export function AgentToolCalls({ tools, streaming, stopped }: AgentToolCallsProps) {
+export function AgentToolCalls({ tools, streaming, stopped, compact }: AgentToolCallsProps) {
   const ms = useWorkingMs(streaming)
   // 流式执行中默认展开；调用结束后自动收起为一行摘要，点击可再展开
   const [openOverride, setOpenOverride] = useState<boolean | null>(null)
-  const open = openOverride ?? streaming
+  const open = openOverride ?? (streaming && !compact)
   const failed = tools.filter((tool) => toneOf(tool.status) === 'fail').length
   const lastIndex = tools.length - 1
   const trunkHeight = (tools.length - 1) * ROW_HEIGHT + ROW_HEIGHT / 2

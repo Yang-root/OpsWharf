@@ -18,6 +18,7 @@ import {
   maskSecretPreview,
   normalizeApiKey,
   normalizeProviderSaveInput,
+  normalizeModels,
   resolveActiveModel
 } from '../ai/model-settings'
 import {
@@ -128,7 +129,25 @@ class AiModelSettingsService {
     return buildView(settings)
   }
 
+  async updateLimits(input:AiModelActiveInput & {contextWindow:number;maxTokens:number}, revision:string, check:()=>void) {
+    const settings = await readAiModelSettings()
+    const provider = findProvider(settings,input.providerId)
+    if (!provider || provider.updatedAt !== revision || !provider.models.some(m => m.id === input.modelId)) throw Error('模型已变化')
+    const models = normalizeModels(provider.models.map(m => m.id === input.modelId ?
+      {...m,contextWindow:input.contextWindow,maxTokens:input.maxTokens} : m))
+    const providers = settings.providers.map(p => p === provider ? {...p,models,updatedAt:new Date().toISOString()} : p)
+    check()
+    await writeAiModelSettings({...settings,providers})
+    if (resolveActiveModel(settings).providerId === provider.providerId) aiEngine.deferModelReload()
+  }
+
   async setActive(input: AiModelActiveInput): Promise<AiStatus> {
+    await this.activate(input)
+    await stopIfRunning()
+    return aiEngine.getStatus()
+  }
+
+  async activate(input: AiModelActiveInput, guard?: {revision:string;check:()=>void}): Promise<void> {
     const settings = await readAiModelSettings()
     const providerId = readProviderId(input)
     const modelId = typeof input?.modelId === 'string' ? input.modelId.trim() : ''
@@ -140,9 +159,13 @@ class AiModelSettingsService {
     const key = await readProviderApiKey(providerId)
     if (!key) throw new Error(`请先为 ${provider.label} 配置 API Key`)
 
+    if (guard) {
+      const current = await readAiModelSettings()
+      if (provider.updatedAt !== guard.revision || JSON.stringify(current) !== JSON.stringify(settings)) throw Error('模型已变化')
+      guard.check()
+    }
     await writeAiModelSettings({ ...settings, active: { providerId, modelId } })
-    await stopIfRunning()
-    return aiEngine.getStatus()
+    if (guard) aiEngine.deferModelReload()
   }
 }
 

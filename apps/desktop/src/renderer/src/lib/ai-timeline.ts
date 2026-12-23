@@ -64,6 +64,7 @@ export function buildAiTimeline(
   audit.forEach((record, index) => {
     if (
       !matchKeyword(term, [
+        record.taskId,
         record.tool,
         record.args,
         record.error,
@@ -110,6 +111,7 @@ export function filterAuditRecords(
       }
       if (options.status === 'denied' && record.approval !== 'denied') return false
       return matchKeyword(term, [
+        record.taskId,
         record.tool,
         record.args,
         record.error,

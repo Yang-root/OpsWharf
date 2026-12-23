@@ -217,7 +217,7 @@ async function beginRun(task: StoredScheduledTask, trigger: ScheduledRunTrigger)
   const done = executeRun(task, checkpoint, log)
   inFlight.add(done)
   void done.then(() => inFlight.delete(done), () => { inFlight.delete(done); log?.('storageError') })
-  return { done }
+  return { done, runId:checkpoint.id }
 }
 
 async function executeRun(task: StoredScheduledTask, checkpoint: ScheduledRunRecord, log?: NodeLog): Promise<void> {
@@ -364,7 +364,7 @@ export async function listScheduledTasks(): Promise<ScheduledTask[]> {
 }
 
 export async function saveScheduledTask(input: ScheduledTaskInput, guard?: {
-  revisions: Record<string,string>; check: () => Promise<void>
+  revisions: Record<string,string>; check: () => Promise<void>; expectedUpdatedAt?: string
 }): Promise<ScheduledTask> {
   const normalized = normalizeTaskInput(input)
   const template = findInspectionTemplate(normalized.templateId)
@@ -387,12 +387,12 @@ export async function saveScheduledTask(input: ScheduledTaskInput, guard?: {
   const saved = await withStoreLock(async () => {
     const tasks = await readScheduledTasks()
     const existing = tasks.find(t => t.id === input.id)
-    const local = !!guard || !!existing?.localRevisions
-    if (local && (normalized.aiAnalysis || normalized.autoFault || normalized.catchUp)) {
+    const local = (!!guard && !input.id) || !!existing?.localRevisions
+    if ((local || guard) && (normalized.aiAnalysis || normalized.autoFault || normalized.catchUp)) {
       throw new Error('仅工作台计划不支持 AI 分析、自动处置或补跑')
     }
-    if (guard && input.id) throw new Error('创建计划不能修改已有任务')
-    if (guard && tasks.some(t => t.templateId === normalized.templateId &&
+    if (guard && input.id && (!existing || !guard.expectedUpdatedAt || guard.expectedUpdatedAt !== existing.updatedAt)) throw new Error('创建计划不能修改已有任务')
+    if (guard && tasks.some(t => t.id !== input.id && t.templateId === normalized.templateId &&
       t.cron === normalized.cron && t.connectionIds.length === normalized.connectionIds.length &&
       t.connectionIds.every(id => normalized.connectionIds.includes(id)))) {
       throw new Error('相同目标、模板和时间的计划已存在，请在定时任务中查看')
@@ -400,6 +400,18 @@ export async function saveScheduledTask(input: ScheduledTaskInput, guard?: {
     const localRevisions = local ? Object.fromEntries(normalized.connectionIds.map(id =>
       [id, byId.get(id)!.updatedAt])) : undefined
 
+    async function persist() {
+      if (!guard) return writeScheduledTasks(tasks)
+      await withConnections(async fresh => {
+        for (const id of normalized.connectionIds) {
+          const revision = fresh.find(c => c.id === id)?.updatedAt
+          if (!revision || revision !== guard.revisions[id] || revision !== byId.get(id)?.updatedAt)
+            throw new Error('巡检目标已变更，请重新确认')
+        }
+        await guard.check()
+        await writeScheduledTasks(tasks)
+      })
+    }
     if (input.id) {
       const index = tasks.findIndex((item) => item.id === input.id)
       if (index < 0) throw new Error('任务不存在')
@@ -410,7 +422,7 @@ export async function saveScheduledTask(input: ScheduledTaskInput, guard?: {
         updatedAt: now
       }
       tasks[index] = updated
-      await writeScheduledTasks(tasks)
+      await persist()
       return updated
     }
 
@@ -422,17 +434,7 @@ export async function saveScheduledTask(input: ScheduledTaskInput, guard?: {
       updatedAt: now
     }
     tasks.push(created)
-    if (guard) {
-      await withConnections(async fresh => {
-        for (const id of normalized.connectionIds) {
-          const revision = fresh.find(c => c.id === id)?.updatedAt
-          if (!revision || revision !== guard.revisions[id] || revision !== localRevisions?.[id])
-            throw new Error('巡检目标已变更，请重新确认')
-        }
-        await guard.check()
-        await writeScheduledTasks(tasks)
-      })
-    } else await writeScheduledTasks(tasks)
+    await persist()
     return created
   })
 
@@ -443,14 +445,15 @@ export async function saveScheduledTask(input: ScheduledTaskInput, guard?: {
   return buildTask(saved, runs)
 }
 
-export async function removeScheduledTask(id: string): Promise<void> {
-  return withStartLock(() => removeIdleTask(id))
+export async function removeScheduledTask(id: string, revision?: string): Promise<void> {
+  return withStartLock(() => removeIdleTask(id, revision))
 }
 
-async function removeIdleTask(id: string) {
+async function removeIdleTask(id: string, revision?: string) {
   if (activeRuns.has(id)) throw new Error('任务运行中，请结束后再删除')
   await withStoreLock(async () => {
     const tasks = await readScheduledTasks()
+    if (revision && !tasks.some(t => t.id === id && t.updatedAt === revision)) throw Error('计划已变化')
     const remaining = tasks.filter((item) => item.id !== id)
     if (remaining.length === tasks.length) throw new Error('任务不存在')
     await writeScheduledTasks(remaining)
@@ -467,13 +470,14 @@ async function removeIdleTask(id: string) {
 }
 
 export async function setScheduledTaskEnabled(
-  input: ScheduledTaskToggleInput
+  input: ScheduledTaskToggleInput, revision?: string
 ): Promise<ScheduledTask> {
   const now = new Date().toISOString()
   const saved = await withStoreLock(async () => {
     const tasks = await readScheduledTasks()
     const index = tasks.findIndex((item) => item.id === input.id)
     if (index < 0) throw new Error('任务不存在')
+    if (revision && tasks[index].updatedAt !== revision) throw Error('计划已变化')
     const updated: StoredScheduledTask = {
       ...tasks[index],
       enabled: input.enabled === true,
@@ -490,11 +494,12 @@ export async function setScheduledTaskEnabled(
   return buildTask(saved, runs)
 }
 
-export async function runScheduledTaskNow(id: string): Promise<ScheduledRunAccepted> {
+export async function runScheduledTaskNow(id: string, revision?: string): Promise<ScheduledRunAccepted> {
   return withStartLock(async () => {
     const task = (await readScheduledTasks()).find((item) => item.id === id)
     if (!task) throw new Error('任务不存在')
 
+    if (revision && task.updatedAt !== revision) throw Error('计划已变化')
     const current = activeRuns.get(id) ?? 0
     if (current >= task.concurrency) {
       return {
@@ -503,11 +508,11 @@ export async function runScheduledTaskNow(id: string): Promise<ScheduledRunAccep
       }
     }
 
-    const { done } = await beginRun(task, 'manual')
+    const { done, runId } = await beginRun(task, 'manual')
     void done.catch((error) => {
       console.error('定时任务执行失败', error instanceof Error ? error.message : error)
     })
-    return { accepted: true }
+    return revision ? { accepted:true, runId } : { accepted:true }
   })
 }
 

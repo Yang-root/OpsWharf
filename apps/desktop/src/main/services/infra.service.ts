@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { InfraAction, InfraJob, InfraRead } from '../../shared/infra'
 import { prepareDeployment, readCluster } from './infra.kube'
+import { KubectlError } from '../connectors/kubectl-runner'
 import {
   ensure, InfraCancelled, InfraError, profileLabel, publicTarget, validateTarget,
   type InfraControl, type InfraTarget
@@ -8,7 +9,8 @@ import {
 import { createStorage, deleteVersion, describeStorageError, downloadObject, readStorage, uploadObjects } from './infra.s3'
 
 export interface InfraBoundary {
-  targets: () => InfraTarget[]
+  targets: () => InfraTarget[] | Promise<InfraTarget[]>
+  runner?: (id: string) => import('../connectors/kubectl-runner').KubectlRunner
   load: () => Promise<InfraJob[]>
   save: (history: InfraJob[]) => Promise<void>
   approve: (message: string, detail: string) => Promise<boolean>
@@ -37,7 +39,7 @@ export function restoreJobs(records: InfraJob[]) {
 }
 
 function explain(error: unknown, target: InfraTarget) {
-  if (error instanceof InfraError) return error.message
+  if (error instanceof InfraError || error instanceof KubectlError) return error.message
   if (target.type === 's3') return describeStorageError(error)
   return '未能解析集群结果，请检查 kubectl 配置与资源格式'
 }
@@ -48,15 +50,15 @@ export function createInfraService(boundary: InfraBoundary) {
   let history: Promise<InfraJob[]> | undefined
   const jobs = () => history ??= boundary.load().then(restoreJobs)
   return {
-    profiles: () => boundary.targets().map(publicTarget),
+    profiles: async () => (await boundary.targets()).map(publicTarget),
     jobs,
     async read(input: InfraRead) {
       ensure(input && typeof input === 'object' && 'kind' in input, '缺少资源类型')
-      const target = validateTarget(boundary.targets(), input)
+      const target = validateTarget(await boundary.targets(), input)
       ensure(reading < 2, '有其他查询进行中，请稍后再试')
       reading++
       try {
-        if (target.type === 'k8s') return await readCluster(target, input)
+        if (target.type === 'k8s') return await readCluster(target, input, boundary.runner?.(target.id))
         const client = createStorage(target)
         try { return await readStorage(target, input, client) }
         finally { client.destroy() }
@@ -64,9 +66,9 @@ export function createInfraService(boundary: InfraBoundary) {
         throw new InfraError(explain(error, target))
       } finally { reading-- }
     },
-    async act(input: InfraAction) {
+    async act(input: InfraAction, check?: () => void) {
       ensure(input && typeof input === 'object' && 'action' in input && !('kind' in input), '缺少操作类型')
-      const target = validateTarget(boundary.targets(), input)
+      const target = validateTarget(await boundary.targets(), input)
       ensure(!active, '已有任务执行中，请在任务记录中查看')
       active = true
       try {
@@ -88,11 +90,13 @@ export function createInfraService(boundary: InfraBoundary) {
               job.target + '\n\n' + detail)
             if (!allowed) throw new InfraCancelled('已取消，未执行操作')
             ensure(Date.now() - started < 5 * 60_000, '等待确认超过五分钟，请重新操作')
-            const current = validateTarget(boundary.targets(), input)
+            const current = validateTarget(await boundary.targets(), input)
             ensure(profileLabel(current) === job.target, '目标已变化，请重新操作')
+            check?.()
             job.detail = '已确认，等待执行结果\n' + (input.action === 'download' ? input.name : detail)
             job.state = 'running'
             await audit()
+            check?.()
           },
           progress: (percent, detail) => {
             job.progress = Math.min(99, Math.floor(percent))
@@ -105,7 +109,7 @@ export function createInfraService(boundary: InfraBoundary) {
               j.profileId === target.id && j.target === job.target && j.name === input.name &&
               (j.state === 'verified' || j.state === 'unknown') && j.change) : undefined
             if (input.action === 'revert') ensure(source, '找不到可核对的同范围记录')
-            const prepared = await prepareDeployment(target, input, source?.change)
+            const prepared = await prepareDeployment(target, input, source?.change, boundary.runner?.(target.id))
             job.change = prepared.change
             await control.confirm(prepared.diff + '\n仅修改上述字段，等待全部副本就绪。失败后需人工核对。')
             job.detail = await prepared.apply()
@@ -137,4 +141,13 @@ export function createInfraService(boundary: InfraBoundary) {
       } finally { active = false }
     }
   }
+}
+
+let shared: ReturnType<typeof createInfraService> | undefined
+export function registerInfraService(boundary: InfraBoundary) {
+  return shared = createInfraService(boundary)
+}
+export function registeredInfra() {
+  if (!shared) throw Error('基础设施模块尚未就绪')
+  return shared
 }

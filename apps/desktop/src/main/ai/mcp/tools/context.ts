@@ -1,3 +1,4 @@
+import { acpToolFailure, unchangedTarget } from '../../agent-task/acp-outcome'
 import { hostSummary } from '../../../../shared/host-metrics'
 import type { AiGovernancePolicy, AiWorkspaceAction } from '../../../../shared/api'
 import { createQueryArtifacts } from '../query-artifacts'
@@ -9,7 +10,18 @@ import type { MemoryUseInput } from '../../memory.model'
 import { assertInScope } from '../../scope'
 import type { SavePlan } from '../inspection-plan'
 
+const receiptWrites = new Set(['ops_module_apply', 'ops_storage_cleanup', 'ops_sftp_write', 'ops_file_apply', 'ops_file_restore', 'ops_host_change_apply', 'ops_ssh_run_script', 'ops_service_action',
+  'ops_docker_deploy', 'ops_deploy_execute', 'ops_deploy_rollback', 'ops_env_init_apply',
+  'ops_k8s_cluster_create', 'ops_k8s_cluster_import', 'ops_k8s_workload_apply', 'ops_k8s_workload_rollback',
+  'ops_lb_apply','ops_lb_adjust','ops_lb_rollback',
+  'ops_project_release_execute','ops_project_release_rollback',
+  'ops_k8s_scale_deployment', 'ops_k8s_update_image', 'ops_k8s_rollback_deployment'])
+
 export interface AgentApprovalInput {
+  highRisk?: true
+  moduleApproval?: true
+  deploymentApprovalId?: string
+  deploymentEnv?: import('../../../../shared/api').Environment
   title: string
   /** 待执行的 SQL / 命令预览 */
   detail?: string
@@ -19,9 +31,14 @@ export interface AgentApprovalInput {
 }
 
 export interface OpsToolOptions {
+  moduleAdmin?: () => boolean
   planContext?: () => { validate: () => Promise<void>; save: SavePlan } | undefined
   /** 当前 prompt 的连接作用域；null 表示不限制。 */
   scope: () => ReadonlySet<string> | null
+  /** 仅使用本轮选定目标的修订，禁止从工具参数接受修订。 */
+  scopeRevision?: (connectionId: string) => string | undefined
+  taskId?: () => string | undefined
+  taskSignal?: () => AbortSignal | undefined
   audit: (entry: AiAuditEntry) => void | Promise<void>
   /** 写工具调用前的界面审批；无界面、超时或拒绝都返回 false。 */
   requestApproval: (request: AgentApprovalInput) => Promise<boolean>
@@ -170,6 +187,7 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
         at: new Date().toISOString(),
         source: 'agent',
         tool: name,
+        ...(options.taskId && {taskId:options.taskId()}),
         args: '{}'
       }
 
@@ -177,11 +195,23 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
         // 未通过白名单校验的输入可能包含日志、SQL 或凭据，不得写入审计。
         validate?.(input)
         base.connectionId = typeof input.connectionId === 'string' ? input.connectionId : undefined
-        base.args = summarizeAuditArgs(input)
+        base.args = /^ops_(?:lb_|module_|file_|host_|network_|ssh_|systemd_|process_|service_)/.test(name) || name === 'ops_deploy_plan' || name === 'ops_env_init_plan' || name.startsWith('ops_k8s_') || name.startsWith('ops_project_release_') ? '{}' : summarizeAuditArgs(input)
         if (base.connectionId) assertInScope(options.scope(), base.connectionId)
         const result = await handler(input)
-        void options.audit({ ...base, status: 'ok', durationMs: Date.now() - started })
-        rememberSuccess(name, input, result)
+        if (name === 'ops_module_preview' && result && typeof result === 'object') {
+          const { action, planId, planHash } = result as Record<string, unknown>
+          base.args = summarizeAuditArgs({ action, planId, planHash })
+        }
+        if ((name.endsWith('_plan') || name === 'ops_file_diff') && (name === 'ops_file_diff' || name === 'ops_host_change_plan' || name.startsWith('ops_k8s_') || name === 'ops_env_init_plan' || name === 'ops_deploy_plan' || name === 'ops_lb_plan' || name === 'ops_project_release_plan') && result && typeof result === 'object') {
+          const { planId, planHash } = result as Record<string, unknown>
+          base.args = summarizeAuditArgs({ planId, planHash })
+        }
+        const outcome = result && typeof result === 'object' ? result as Record<string, unknown> : undefined
+        const failedProbe = (name.startsWith('ops_lb_') || name === 'ops_network_probe' || name === 'ops_module_query') && outcome?.ok === false
+        if (base.args === '{}' && typeof outcome?.evidenceRef === 'string' && /^\w+:[a-f0-9-]{36}$/.test(outcome.evidenceRef))
+          base.args = summarizeAuditArgs({ evidenceRef: outcome.evidenceRef, ...(name === 'ops_module_query' && { action:outcome.action }) })
+        void options.audit({ ...base, status: failedProbe ? 'error' : 'ok', durationMs: Date.now() - started })
+        if (!failedProbe) rememberSuccess(name, input, result)
         return result
       } catch (cause) {
         void options.audit({
@@ -211,45 +241,47 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
         at: new Date().toISOString(),
         source: 'agent' as const,
         tool: name,
+        taskId: options.taskId?.(),
         connectionId,
-        args: summarizeAuditArgs(input)
+        args: receiptWrites.has(name)
+          ? '{}' : summarizeAuditArgs(input)
       }
 
       try {
-        const blockReason = options.taskWriteBlock?.()
-        if (blockReason) {
-          void options.audit({
-            ...base,
-            status: 'error',
-            durationMs: 0,
-            error: blockReason,
-            approval: 'denied'
-          })
-          throw new Error(blockReason)
+        const signal=options.taskSignal?.()
+        const recheck=()=>{
+          try {
+            if (connectionId) assertInScope(options.scope(), connectionId)
+            if (signal?.aborted || signal!==options.taskSignal?.()) throw Error('任务已取消或授权已切换')
+            const reason=options.taskWriteBlock?.()
+            if (reason) throw Error(reason)
+            const policy=options.getPolicy?.()
+            if (policy && isWriteToolDenied(policy,name)) throw Error('写工具 '+name+' 已被本地治理策略禁用')
+          } catch (error) {
+            approval='denied'
+            throw error
+          }
         }
-        if (connectionId) assertInScope(options.scope(), connectionId)
-        const policy = options.getPolicy?.()
-        if (policy && isWriteToolDenied(policy, name)) {
-          const message = `写工具 ${name} 已被本地治理策略禁用`
-          void options.audit({
-            ...base,
-            status: 'error',
-            durationMs: 0,
-            error: message,
-            approval: 'denied'
-          })
-          throw new Error(message)
-        }
+        recheck()
         const result = await handler(input, (value) => {
           approval = value
+          if(value==='allowed') recheck()
         })
+        const usesReceipt = receiptWrites.has(name)
+        const receipt = usesReceipt && result && typeof result === 'object' ? result as Record<string, unknown> : null
+        if (receipt) {
+          const { planId, planHash, approvalId, deployId, runId, status, recovery, backup, evidenceRef, verified, action, targetIds, resourceId } = receipt
+          base.args = summarizeAuditArgs({ planId, planHash, approvalId, deployId, runId, status, recovery, backup, evidenceRef, verified, action, targetIds, resourceId })
+        }
+        const failedPlan = (usesReceipt && !unchangedTarget(name,result) && (receipt?.status !== 'succeeded' || receipt.ok === false || receipt.verified===false)) ||
+          !!acpToolFailure(name,result)
         void options.audit({
           ...base,
-          status: 'ok',
+          status: failedPlan ? 'error' : 'ok',
           durationMs: Date.now() - started,
-          ...(approval ? { approval, confirmedBy: 'local-user' } : {})
+          ...(approval && {approval}), ...(approval==='allowed' && {confirmedBy:'local-user'})
         })
-        rememberSuccess(name, input, result)
+        if (!failedPlan) rememberSuccess(name, input, result)
         return result
       } catch (cause) {
         void options.audit({
@@ -257,7 +289,7 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
           status: 'error',
           durationMs: Date.now() - started,
           error: cause instanceof Error ? cause.message : String(cause),
-          ...(approval ? { approval, confirmedBy: 'local-user' } : {})
+          ...(approval && {approval}), ...(approval==='allowed' && {confirmedBy:'local-user'})
         })
         throw cause
       }

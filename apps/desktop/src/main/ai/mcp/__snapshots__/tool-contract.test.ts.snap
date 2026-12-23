@@ -176,7 +176,7 @@ exports[`保持拆分前的工具顺序、名称、读写标记、说明与完�
     "write": false,
   },
   {
-    "hash": "03d858236a727450a92216e92b1a440957e7cba7e7b5877ee8fcbeb1b40081c3",
+    "hash": "4e27c23b9fd6663af6593b20727afd0c5fe25bccfb803b630d915aaab97e44a2",
     "name": "ops_sftp_write",
     "required": [
       "connectionId",
@@ -348,7 +348,7 @@ exports[`保持拆分前的工具顺序、名称、读写标记、说明与完�
     "write": true,
   },
   {
-    "hash": "3d6337cdcce7047f56e84f4a869902f7c6939ba26c46a7167926415956104a6c",
+    "hash": "593f1441f1da096385b3e8301eb9971f3c2c7b7a4727ba942ca980496b903d32",
     "name": "ops_docker_deploy",
     "required": [
       "connectionId",
@@ -517,6 +517,519 @@ exports[`保持拆分前的工具顺序、名称、读写标记、说明与完�
       "tasks",
     ],
     "write": false,
+  },
+  {
+    "hash": "a9b241f609d1371ca3364e1478b8ccd2b322f2920b47ea8c60559c642bf76767",
+    "name": "ops_env_probe",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "4b522542b8fa63f23d5c660e0e31df997d10a7d3dc98efd17d3c9d69de424c13",
+    "name": "ops_env_init_plan",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "284f110627dacd23ff90664845ad7f13a1874502723d3746aa1b2e769454f485",
+    "name": "ops_env_init_apply",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "db969deace36a3d75260c3f1e7bd1f3b7a284ccd86468020abe60a808d7cfa56",
+    "name": "ops_deploy_plan",
+    "required": [
+      "connectionId",
+      "project",
+      "composeContent",
+      "health",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "7cd29ea97a6f57d38cc5e1fa34c795ffe55faf65a5d5d33034ab21a24ea5cd8c",
+    "name": "ops_deploy_execute",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "2ab6eab0a646d0542fa223b7a683518c3b308facdc847644f9c67e8aa062b013",
+    "name": "ops_deploy_status",
+    "required": [
+      "connectionId",
+      "deployId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "53b25cf7b405627d9b69ace2a2c85403b62b94936871c2d154614d9212c566e5",
+    "name": "ops_deploy_logs",
+    "required": [
+      "connectionId",
+      "deployId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "27de4df39335e451f96d4bdb7afb623e318abee5ad6f3dfd78d6e137f04769f7",
+    "name": "ops_deploy_verify",
+    "required": [
+      "connectionId",
+      "deployId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "2477211303a4ae09c5bf5eb864f6b5e6038030e4220b39b3f14fe76fdc6b380d",
+    "name": "ops_deploy_rollback",
+    "required": [
+      "connectionId",
+      "deployId",
+      "rollbackVersion",
+      "health",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "251c95e878abcf831c9cea0d8dc4d5c48b861981d6204412e405674851a5e4b6",
+    "name": "ops_k8s_cluster_plan",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "d0296a07ed32d7e81f26bd909c120fa2da8ac63d63c47bea86467ce1456d8929",
+    "name": "ops_k8s_cluster_create",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "49a35804104e5c7961b71d3a23b0337ac9c5d0c42824ec58be7563b3c9ad73b3",
+    "name": "ops_k8s_cluster_import",
+    "required": [
+      "connectionId",
+      "namespace",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "a7f17623fee013ec45637134f693d3f2439718a31576c66eb01fd0ecd9ba4874",
+    "name": "ops_k8s_workload_plan",
+    "required": [
+      "connectionId",
+      "manifest",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "22c8b97bc14cba486aa2f13ea3c43f98b0fd35a292f107a8d7badcbe68261ce0",
+    "name": "ops_k8s_workload_apply",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "ea210989cf7a71a2e5b8cbb96ee3166e8076a95d011d041ebf7b88bb3829535e",
+    "name": "ops_k8s_workload_rollback",
+    "required": [
+      "connectionId",
+      "runId",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "31bbe13a74eb9bf3c4369e96b957404f856b605628839286e031d886fb6f4165",
+    "name": "ops_k8s_status",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "c257872f69668a81ba383fc943277614a58600063809d636bc3e257ca1dbaddb",
+    "name": "ops_k8s_events",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "7b4bdac9bc31d51e8b0bc287a4d65ceb7a51b46c7ff274e47ddb3ccb94ce4884",
+    "name": "ops_k8s_logs",
+    "required": [
+      "connectionId",
+      "pod",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "b60942fcee05351fafb126b2fbc0c263d6b543308fbc78f2f9d575df3a9c111e",
+    "name": "ops_k8s_graph_overview",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "1e3ea1ff3a29d93392a1a9025d0f8634a8c2c5ad87d0c2126a017288991d638d",
+    "name": "ops_k8s_graph_cluster",
+    "required": [
+      "connectionId",
+      "clusterId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "5bfc3f4311d792b91384acd23a47f52b1e7377fd97da87a25a997dc0b76df29a",
+    "name": "ops_k8s_graph_node",
+    "required": [
+      "connectionId",
+      "clusterId",
+      "nodeId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "6396a5814d8479a5656da3c55a36885a141d1d5cfeaf8711e82259c796bc2359",
+    "name": "ops_k8s_graph_events",
+    "required": [
+      "connectionId",
+      "clusterId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "76337008e0703f7f53f99acb5c56f75c1b8f163ffcea7031873d4a8a4d52a84f",
+    "name": "ops_k8s_workloads",
+    "required": [
+      "connectionId",
+      "clusterId",
+      "kind",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "b308d936c50fba64a982b56f8de8d4de44d28dba89bc6e187b0a42f229ee7195",
+    "name": "ops_k8s_workload_logs",
+    "required": [
+      "connectionId",
+      "clusterId",
+      "pod",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "7ee7bb6c5dd8c0c941bde00d88d15cb593de6edc8ccce88c236d3c24abdefa51",
+    "name": "ops_k8s_scale_deployment",
+    "required": [
+      "connectionId",
+      "clusterId",
+      "name",
+      "uid",
+      "replicas",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "f0e074415adb5583d68a3ded913f74c5e8492f9bf8512ae44f03c026affa1675",
+    "name": "ops_k8s_update_image",
+    "required": [
+      "connectionId",
+      "clusterId",
+      "name",
+      "uid",
+      "container",
+      "image",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "f61dff5e9484c87dd584fa77fc5b6020ac711f8f4fc1b4b89e8d9117d1566b1f",
+    "name": "ops_k8s_rollback_deployment",
+    "required": [
+      "connectionId",
+      "clusterId",
+      "name",
+      "runId",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "368878d612887b5fa782ca2eefbb456ba0034b28658009dab319a7fbf4404ed3",
+    "name": "ops_project_release_plan",
+    "required": [
+      "connectionId",
+      "targetId",
+      "env",
+      "version",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "02d92998bbcb9e600d7bb88839672a7d530f813dbabcc19c6868121d2a009ae9",
+    "name": "ops_project_release_execute",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "2a489d4a23eb209784ebba45a750b69b68f7f2e5e6c8d6ec37cb140b1d34cc12",
+    "name": "ops_project_release_verify",
+    "required": [
+      "connectionId",
+      "runId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "53e366fb81d29b70ab70a2260731297a00d3f9ece51359832a856a663e5af4fd",
+    "name": "ops_project_release_rollback",
+    "required": [
+      "connectionId",
+      "runId",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "5afdf509ce039b59666bc0e79dc7893ccc62d48c0f7ccf2ccaa4f85a1c203fa8",
+    "name": "ops_ssh_task_guide",
+    "required": [
+      "connectionId",
+      "task",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "caa22ccbbde740cf01423fe1c4bb948bd34128358eb33432f653c50b9b3adc9c",
+    "name": "ops_host_overview",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "681e3894a20615a4b86498b2ce9a0030c46424dc10a4669f1a996bdd664f2b4f",
+    "name": "ops_process_list",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "ae3d497b46de03d13f5859b03f77081e7dc7cda4dc17c08fb31134d23671a95c",
+    "name": "ops_systemd_status",
+    "required": [
+      "connectionId",
+      "unit",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "7826d032f1a9f4d530055e47621e900868c407f66879c31bca48f327db369abd",
+    "name": "ops_network_probe",
+    "required": [
+      "connectionId",
+      "port",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "0bd030206a504a2d686a2101450108ea5ca04a1d38ed8509f5ace230a318da98",
+    "name": "ops_file_read",
+    "required": [
+      "connectionId",
+      "path",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "cd1dd9548609a445fd4c419c1ae795b5f79bd6f48d78ecd7ae65023b0160eef6",
+    "name": "ops_file_search",
+    "required": [
+      "connectionId",
+      "path",
+      "query",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "93f917349b215f20a1a4a41d074464df2ebd06bf58a92d87a3ac6104fb4ee04f",
+    "name": "ops_file_diff",
+    "required": [
+      "connectionId",
+      "path",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "3ed4b208e81ee042a620b1487f20817dbea47fe46c3b32ecd9e21cc130690d89",
+    "name": "ops_file_apply",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "8f310cd9e4e4f86da9c28bc5d045a69348ad7c8edac9aa6006496a4ebdff731b",
+    "name": "ops_file_restore",
+    "required": [
+      "connectionId",
+      "path",
+      "before",
+      "after",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "c4f360d31a5034a9e3cd66975287999a68e09fd7457b4f8973c743e180f05825",
+    "name": "ops_host_change_plan",
+    "required": [
+      "connectionId",
+      "action",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "07b0104f0eac49316b99d64deed416d65a2b8a6e651fba4ff8fa02a18425bfb4",
+    "name": "ops_host_change_apply",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "949c53679b2d96c44abd964fe05770cca065ba486869223ec2c554248a95520d",
+    "name": "ops_module_catalog",
+    "required": [],
+    "write": false,
+  },
+  {
+    "hash": "f084a0b3559f3df63f4ac4debd7ce7dd57744055a932dfadbf8fb0099d8f58c0",
+    "name": "ops_module_open",
+    "required": [
+      "page",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "e34ac6d247afeb43659ba556af0927d3e193b269c6aeb96cff1b8b59877f5e6b",
+    "name": "ops_module_query",
+    "required": [
+      "action",
+      "params",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "ea8ed9f92e6fa15cc24daf7e74b188f693ab7f2c4527457eb60109fda00f20ae",
+    "name": "ops_module_preview",
+    "required": [
+      "action",
+      "params",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "b0a521966e997b026b57866604fe97e9424187884d987fff8721e2fee8510188",
+    "name": "ops_module_apply",
+    "required": [
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "65e68e1f1d8d4c0147edb55e523df58bef695a74cb0224f706c0a79ed51bd6d1",
+    "name": "ops_lb_plan",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "210a7d390abdaf184cf089565bee9f8e68717c61c90ceb65662ac2a3286fdf13",
+    "name": "ops_lb_precheck",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "3d2552e588ff073efbd1073062eea66112b846f558358ffe9d098622155fb2cb",
+    "name": "ops_lb_apply",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "7794803ad04e6d7f6161995f9dd0febca7137aadc84d0d0cd24437d98ccc928c",
+    "name": "ops_lb_status",
+    "required": [
+      "connectionId",
+      "runId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "6dd179a053de0e2e5d1a488e9eb89cdb032069d06fab120557658beb04fc6c5e",
+    "name": "ops_lb_verify",
+    "required": [
+      "connectionId",
+      "runId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "81499dec1f08029413aa7d6d19d572a9bad6b46b4c653f58993617c8ef024ccf",
+    "name": "ops_lb_adjust",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "c647354806b8221eece59693ec903e75e90b3d088f403bfc31d7434d09c0ab3a",
+    "name": "ops_lb_rollback",
+    "required": [
+      "connectionId",
+      "runId",
+    ],
+    "write": true,
   },
 ]
 `;

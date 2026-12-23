@@ -95,6 +95,7 @@ function AuditEntryCard({
           {formatTime(record.at)} · {record.durationMs}ms
         </span>
       </div>
+      {record.taskId && <p className="mt-1 break-all text-[12px] text-muted">任务 {record.taskId}</p>}
       {showSession && (
         <p className="mt-0.5 text-[12px] text-muted">
           会话：{shortSessionId(record.sessionId)}
@@ -188,7 +189,7 @@ export function AiAuditDialog({ mode, onClose }: AiAuditDialogProps) {
   async function exportCsv(): Promise<void> {
     setNotice(null)
     try {
-      const result = await window.api.ai.exportAudit()
+      const result = await window.api.ai.exportAudit(scope==='session'?{sessionId:sessionId??''}:undefined)
       setNotice(result.saved ? `已导出审计：${result.path}` : null)
     } catch (cause) {
       setNotice(messageOf(cause))
@@ -219,7 +220,8 @@ export function AiAuditDialog({ mode, onClose }: AiAuditDialogProps) {
           <button
             type="button"
             onClick={() => void exportCsv()}
-            title="导出 CSV"
+            disabled={scope==='session' && !sessionId}
+            title={scope==='session'?'导出本会话全部记录':'导出全部审计记录'}
             aria-label="导出 CSV"
             className="icon-btn h-6 w-6"
           >

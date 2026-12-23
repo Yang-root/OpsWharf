@@ -192,6 +192,7 @@ import type {
   ReleaseWebhookLogEntry
 } from './releases'
 import type {
+  GovernanceOverview,
   AiAuditRecord,
   AiAuditQueryInput,
   AiStatus,
@@ -203,6 +204,7 @@ import type {
   AiStartResult,
   AiCopilotInput,
   AiPromptInput,
+  AiPromptResult,
   AiSessionInput,
   AiApprovalInput,
   AiMemorySummary,
@@ -211,6 +213,19 @@ import type {
   AiPolicyInput,
   AiEvent
 } from './ai'
+import type {
+  AgentTaskApproveInput,
+  AgentTaskCancelInput,
+  AgentTaskDetail,
+  AgentTaskEvent,
+  AgentTaskEventsInput,
+  AgentTaskEventPush,
+  AgentTaskListInput,
+  AgentTaskQueryInput,
+  AgentTaskRetryInput,
+  AgentTaskSummary,
+  AgentTaskTakeoverInput
+} from './agent-task'
 import type {
   ActivitySummary,
   DashboardState,
@@ -286,6 +301,20 @@ import type { WorkerStatus } from './worker'
 import type { WorkflowInput, WorkflowRun } from './workflow'
 
 export interface DesktopApi {
+  learning: {
+    overview: () => Promise<import('./learning').LearningOverview>
+    change: (input:import('./learning').LearningChange) => Promise<import('./learning').LearningOverview>
+  }
+  agentTask: {
+    list: (input?: AgentTaskListInput) => Promise<AgentTaskSummary[]>
+    get: (input: AgentTaskQueryInput) => Promise<AgentTaskDetail>
+    events: (input: AgentTaskEventsInput) => Promise<AgentTaskEvent[]>
+    cancel: (input: AgentTaskCancelInput) => Promise<AgentTaskDetail>
+    approve: (input: AgentTaskApproveInput) => Promise<AgentTaskDetail>
+    retryStep: (input: AgentTaskRetryInput) => Promise<AgentTaskDetail>
+    takeover: (input: AgentTaskTakeoverInput) => Promise<AgentTaskDetail>
+    onEvent: (listener: (event: AgentTaskEventPush) => void) => () => void
+  }
   taskHistory: import('../task-history').TaskHistoryApi
   activity: {
     summary: () => Promise<ActivitySummary>
@@ -308,7 +337,9 @@ export interface DesktopApi {
   maintenance: import('../maintenance').MaintenanceApi
   insights: import('../insights').InsightsApi
   infra: import('../infra').InfraApi
+  k8sGraph: import('./k8s-graph').GraphApi
   app: {
+    onPreferences: (handler:(request:import('../preferences').PreferenceRequest)=>import('../preferences').Preferences) => () => void
     getInfo: () => Promise<AppInfo>
     /** 同步 Windows 标题栏浮层（系统窗口按钮）的配色，随明暗主题切换 */
     setTitleBarTheme: (input: { theme: 'light' | 'dark' }) => Promise<void>
@@ -364,6 +395,7 @@ export interface DesktopApi {
     exportReport: (input: InspectionExportInput) => Promise<InspectionExportResult>
   }
   handover: {
+    notes: () => Promise<import('./handover').HandoverNote[]>
     generate: (input?: HandoverGenerateInput) => Promise<HandoverReport>
     exportReport: (input: HandoverExportInput) => Promise<HandoverExportResult>
   }
@@ -479,6 +511,7 @@ export interface DesktopApi {
     runDetail: (runId: string) => Promise<RunbookRunDetail>
     review: (runId: string, outcome: 'confirmed' | 'not-applied') => Promise<RunbookRunSummary>
   }
+  projects: import('./project-release').ProjectApi
   releases: {
     applications: () => Promise<ReleaseApplication[]>
     saveApplication: (input: ReleaseApplicationInput) => Promise<ReleaseApplication>
@@ -555,10 +588,11 @@ export interface DesktopApi {
     setActiveModel: (input: AiModelActiveInput) => Promise<AiStatus>
     start: () => Promise<AiStartResult>
     copilot: (input: AiCopilotInput) => Promise<{ accepted: true }>
-    prompt: (input: AiPromptInput) => Promise<{ accepted: true }>
+    prompt: (input: AiPromptInput) => Promise<AiPromptResult>
     approval: (input: AiApprovalInput) => Promise<void>
     cancel: (input: AiSessionInput) => Promise<void>
-    exportAudit: () => Promise<ExportCsvResult>
+    governanceOverview: () => Promise<GovernanceOverview>
+    exportAudit: (input?: AiAuditQueryInput) => Promise<ExportCsvResult>
     audit: (input?: AiAuditQueryInput) => Promise<AiAuditRecord[]>
     usage: () => Promise<AiUsageSummary>
     memory: () => Promise<AiMemorySummary>

@@ -3,6 +3,13 @@ import type { ComposeDeployInput, DeployDetail } from '../../shared/api'
 import type { StoredConnection } from '../models/connection.repository'
 import { saveDeployRecord } from '../models/deploy.repository'
 import { connectSshClient } from '../connectors/ssh.connector'
+import { planCompose, applyDeployment, deploymentLogs, deploymentStatus, verifyDeployment } from './deployment-plan.service'
+import { probeDeployHost } from './deploy-probe.service'
+import { withDeploymentLock } from './deployment-lock'
+
+vi.mock('./deploy-probe.service', () => ({
+  probeDeployHost: vi.fn(async () => ({ blockers: [], ports: [] }))
+}))
 
 const state = vi.hoisted(() => ({
   connection: null as unknown as StoredConnection,
@@ -102,6 +109,7 @@ vi.mock('../connectors/docker.connector', async (importOriginal) => {
     ...actual,
     probeDockerDaemon: vi.fn(async () => '27.3.1'),
     listDockerContainers: vi.fn(async () => []),
+    listLocalDockerContainers: vi.fn(async () => []),
     runComposeConfig: vi.fn(async () => state.configOutput),
     listDockerComposePsRecords: vi.fn(async () => {
       if (state.composeHealthSequence?.length) {
@@ -238,6 +246,161 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+})
+
+describe('106 Compose 统一计划', () => {
+  async function request(rollbackVersion?: number) {
+    const input = deployInput({
+      composeContent: 'services:\n  web:\n    image: nginx:1.28\n',
+      health: { type: 'compose', windowMs: 10000, intervalMs: 1000 }
+    })
+    const plan = await planCompose(input, state.connection.updatedAt, rollbackVersion)
+    return { ...plan, check: vi.fn(), approve: vi.fn(async () => true), signal: new AbortController().signal }
+  }
+
+  it('只读计划无上传，篡改、拒绝与重放均不执行', async () => {
+    const auth = await request()
+    expect(state.writes).toHaveLength(0)
+    await expect(applyDeployment({ ...auth, planHash: 'wrong' })).rejects.toThrow('不匹配')
+    expect(auth.approve).not.toHaveBeenCalled()
+    auth.approve.mockResolvedValue(false)
+    await expect(applyDeployment(auth)).rejects.toThrow('拒绝')
+    await expect(applyDeployment(auth)).rejects.toThrow('计划无效')
+    expect(state.writes).toHaveLength(0)
+    expect(state.upCalls).toBe(0)
+  })
+
+  it('审批期间计划过期、目标变化或撤权均拒绝', async () => {
+    vi.useFakeTimers()
+    const auth = await request()
+    auth.approve.mockImplementation(async () => { vi.advanceTimersByTime(301000); return true })
+    await expect(applyDeployment(auth)).rejects.toThrow('过期')
+    const changed = await request()
+    changed.approve.mockImplementation(async () => { state.connection.host = 'changed'; return true })
+    await expect(applyDeployment(changed)).rejects.toThrow('目标已变化')
+    const denied = await request()
+    denied.approve.mockImplementation(async () => {
+      denied.check.mockImplementation(() => { throw Error('撤权') })
+      return true
+    })
+    await expect(applyDeployment(denied)).rejects.toThrow('撤权')
+    expect(state.writes).toHaveLength(0)
+  })
+
+  it('初始化、工作台与 Agent 对同一连接互斥，不同连接独立', async () => {
+    const auth = await request()
+    const preview = await prepareDeploy(deployInput())
+    await withDeploymentLock(auth.connectionId, async () => {
+      await expect(applyDeployment(auth)).rejects.toThrow('目标正在')
+      await expect(executeDeploy({ previewId: preview.previewId })).rejects.toThrow('目标正在')
+      await expect(withDeploymentLock('other', async () => 1)).resolves.toBe(1)
+    })
+    expect(state.upCalls).toBe(0)
+  })
+
+  it('审批后检查 TCP 冲突，未运行 up', async () => {
+    const auth = await request()
+    vi.mocked(probeDeployHost, { partial: true }).mockResolvedValueOnce({
+      blockers: [], ports: [{ port: 8080, state: 'listening' }]
+    })
+    await expect(applyDeployment(auth)).rejects.toThrow('8080')
+    expect(state.upCalls).toBe(0)
+  })
+
+  it('SSH 中断不重放，返回人工核对，跨主机禁止查询', async () => {
+    state.upResult.exitCode = null
+    const result = await applyDeployment(await request())
+    expect(result).toMatchObject({ status: 'failed', recovery: { status: 'manual_takeover' } })
+    expect(state.upCalls).toBe(1)
+    await expect(deploymentStatus('other', state.saved[0].id, state.connection.updatedAt)).rejects.toThrow('不存在')
+  })
+
+  it('取消终止当前通道，停止后续步骤', async () => {
+    const controller = new AbortController()
+    state.holdUp = true
+    const running = applyDeployment({ ...await request(), signal: controller.signal })
+    await vi.waitFor(() => expect(state.upCalls).toBe(1))
+    controller.abort()
+    expect(await running).toMatchObject({ status: 'cancelled', recovery: { status: 'manual_takeover' } })
+    expect(state.cancelCalls).toBe(1)
+  })
+
+  it('缺失预期服务时不提前成功，保留人工核对和脱敏日志，可按最新记录复验', async () => {
+    vi.useFakeTimers()
+    state.upOutput = 'failed secret_value=abc'
+    state.composeHealth[0].service = 'other'
+    const auth = await request()
+    const running = applyDeployment(auth)
+    await vi.advanceTimersByTimeAsync(2000)
+    const id = state.saved[0].id
+    expect((await getDeployDetail(id)).status).toBe('running')
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(await running).toMatchObject({ status: 'failed', recovery: { status: 'manual_takeover' } })
+    const logs = await deploymentLogs(auth.connectionId, id, auth.revision)
+    expect(logs.errorLines).toBe(1)
+    expect(JSON.stringify(logs)).not.toContain('secret_value')
+    state.nextVersion = 2
+    state.composeHealth[0].service = 'web'
+    const verify = verifyDeployment(auth.connectionId, id, auth.revision, auth.signal)
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(await verify).toMatchObject({ ok: true })
+    expect((await getDeployDetail(id)).status).toBe('failed')
+    state.nextVersion = 3
+    await expect(verifyDeployment(auth.connectionId, id, auth.revision, auth.signal)).rejects.toThrow('新部署')
+  })
+
+  it('手动回滚仅使用已验活归档，拒绝环境漂移，单独审批后关联原失败记录', async () => {
+    vi.useFakeTimers()
+    const input = deployInput({ health: { type: 'compose', windowMs: 10000, intervalMs: 1000 } })
+    const preview = await prepareDeploy(input)
+    const first = await executeDeploy({ previewId: preview.previewId })
+    await vi.advanceTimersByTimeAsync(2000)
+    state.saved = [await getDeployDetail(first.deployId)]
+    state.nextVersion = 2
+    state.composeHealth[0].health = 'unhealthy'
+    const auth = await request()
+    const pending = applyDeployment(auth)
+    await vi.advanceTimersByTimeAsync(11000)
+    await pending
+    const id = state.saved.find(r => r.version === 2)!.id
+    state.nextVersion = 3
+    await expect(planCompose({ ...input, env: [] }, auth.revision, 1, id)).rejects.toThrow('不匹配')
+    const plan = await planCompose(input, auth.revision, 1, id)
+    expect(plan.rollback).toContain(id)
+    state.composeHealth[0].health = 'healthy'
+    const recovery = applyDeployment({ ...auth, ...plan })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(await recovery).toMatchObject({ status: 'succeeded', rollbackOf: id })
+    expect(auth.approve).toHaveBeenCalledTimes(2)
+    expect((await getDeployDetail(id)).recovery?.status).toBe('rolled_back')
+    await expect(planCompose(input, auth.revision, 1, id)).rejects.toThrow('尚未恢复')
+  })
+
+  it.each(['healthy','unhealthy'] as const)('明确不健康后仅恢复一次，恢复验证 %s', async outcome => {
+    vi.useFakeTimers()
+    const original = await prepareDeploy(deployInput({ health: { type: 'compose', windowMs: 10000, intervalMs: 1000 } }))
+    const first = await executeDeploy({ previewId: original.previewId })
+    await vi.advanceTimersByTimeAsync(2000)
+    await waitForDeploy(first.deployId)
+    state.saved = [await getDeployDetail(first.deployId)]
+    state.nextVersion = 2
+    const auth = await request(1)
+    state.composeHealth[0].health = 'unhealthy'
+    const running = applyDeployment(auth)
+    await vi.advanceTimersByTimeAsync(9000)
+    state.nextVersion = 3
+    await vi.advanceTimersByTimeAsync(1100)
+    state.composeHealth[0].health = outcome
+    await vi.advanceTimersByTimeAsync(11000)
+    const result = await running
+    expect(result).toMatchObject({ status: 'failed', recovery: {
+      status: outcome === 'healthy' ? 'rolled_back' : 'manual_takeover', deployId: expect.any(String)
+    } })
+    expect(state.upCalls).toBe(3)
+    expect(state.archived[2].content).toBe(original.composeContent)
+    expect(state.saved.find(row => row.version === 3)?.rollbackOf).toBe(state.saved.find(row => row.version === 2)?.id)
+    expect(auth.approve).toHaveBeenCalledOnce()
+  })
 })
 
 describe('Compose 部署预览', () => {

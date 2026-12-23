@@ -30,6 +30,8 @@ import {
   scriptContentHash
 } from '../models/script.repository'
 import { appendScriptRun, readScriptRun, readScriptRuns } from '../models/script-run.repository'
+import { archiveAgentCommand } from '../models/ssh-command-audit'
+import { sshEvidence, assertAgentScript } from './ssh-evidence'
 import { resolveSshTarget } from './ssh.service'
 import {
   assertScriptInput,
@@ -38,6 +40,8 @@ import {
 } from './script.validation'
 
 interface PendingPreview {
+  genericAgent: boolean
+  revision: string
   preview: ReturnType<typeof buildPreview>
   origin: 'ui' | 'agent'
   definition: ScriptInput
@@ -96,14 +100,15 @@ function statusLabel(status: ScriptRunSummary['status']): string {
 function buildAuditEntry(
   detail: ScriptRunDetail,
   definition: ScriptInput,
-  origin: 'ui' | 'agent'
+  origin: 'ui' | 'agent',
+  genericAgent: boolean
 ): Parameters<typeof appendAiAudit>[0] {
-  const ok = detail.status === 'succeeded' && detail.verifyStatus !== 'failed'
+  const ok = detail.status === 'succeeded' && (genericAgent ? detail.verifyStatus === 'passed' : detail.verifyStatus !== 'failed')
   const error = ok
     ? undefined
     : detail.status !== 'succeeded'
       ? `${statusLabel(detail.status)}${detail.exitCode !== null ? `（退出码 ${detail.exitCode}）` : ''}`
-      : '验证脚本未通过'
+      : '验证脚本未通过或未提供'
 
   return {
     at: detail.finishedAt ?? new Date().toISOString(),
@@ -115,11 +120,12 @@ function buildAuditEntry(
     // 只记元数据，不写脚本内容与参数值，避免凭据进入审计
     args: JSON.stringify({
       runId: detail.id,
+      approvalId: detail.approvalId,
       scriptId: definition.id ?? null,
       scriptName: definition.name,
       connectionName: detail.connectionName,
       env: detail.env,
-      contentHash: detail.contentHash.slice(0, 12),
+      contentHash: detail.contentHash,
       interpreter: definition.interpreter,
       argc: definition.args.length,
       workdir: definition.workdir,
@@ -200,7 +206,7 @@ export async function deleteScriptDefinition(id: string): Promise<void> {
  * 生成一次性预览。此阶段只校验并返回全文，不写远程文件、不执行。
  * 预览 60 秒过期；执行成功后立即失效。
  */
-export async function prepareScriptRun(input: ScriptPrepareInput): Promise<PendingPreview['preview']> {
+export async function prepareScriptRun(input: ScriptPrepareInput, scope?: { connectionId: string; revision: string; storageCleanup?: boolean }): Promise<PendingPreview['preview']> {
   if (!input || typeof input !== 'object') throw new Error('执行参数无效')
   if (input.origin !== 'ui' && input.origin !== 'agent') throw new Error('执行来源无效')
   const sourceCount = (input.scriptId ? 1 : 0) + (input.definition ? 1 : 0)
@@ -233,8 +239,12 @@ export async function prepareScriptRun(input: ScriptPrepareInput): Promise<Pendi
 
   const verify = input.verify ? assertScriptVerify(input.verify) : undefined
 
+  if (scope && scope.connectionId !== definition.connectionId) throw Error('该脚本不属于指定连接')
+  const genericAgent = input.origin === 'agent' && !scope?.storageCleanup
+  if (genericAgent)
+    assertAgentScript([definition.name, definition.content, definition.workdir, ...definition.args, verify?.content ?? ''])
   // resolveSshTarget 同时校验连接存在、类型为 SSH、且已保存凭据
-  const { connection } = await resolveSshTarget(definition.connectionId)
+  const { connection } = await resolveSshTarget(definition.connectionId, scope?.revision)
   const contentHash = bound?.contentHash ?? scriptContentHash(definition)
   const previewId = randomUUID()
   const expiresAtMs = Date.now() + SCRIPT_PREVIEW_TTL_MS
@@ -249,6 +259,7 @@ export async function prepareScriptRun(input: ScriptPrepareInput): Promise<Pendi
 
   prunePreviews()
   previews.set(previewId, {
+    revision: connection.updatedAt, genericAgent,
     preview,
     origin: input.origin,
     definition,
@@ -266,7 +277,7 @@ export async function prepareScriptRun(input: ScriptPrepareInput): Promise<Pendi
  * 复核预览后启动后台执行，立即返回 runId；输出与状态经 script 事件推送。
  * 所有安全校验都在这里再做一次，不信任渲染层传来的确认标志。
  */
-export async function executeScriptRun(input: ScriptExecuteInput): Promise<ScriptExecuteResult> {
+export async function executeScriptRun(input: ScriptExecuteInput, beforeSubmit?: () => void): Promise<ScriptExecuteResult> {
   if (!input || typeof input !== 'object' || typeof input.previewId !== 'string') {
     throw new Error('执行参数无效')
   }
@@ -284,7 +295,7 @@ export async function executeScriptRun(input: ScriptExecuteInput): Promise<Scrip
     throw new Error('Agent 执行缺少审批标识')
   }
 
-  const { connection, target } = await resolveSshTarget(pending.definition.connectionId)
+  const { connection, target } = await resolveSshTarget(pending.definition.connectionId, pending.revision)
   if (connection.name !== pending.connectionName || connection.env !== pending.env) {
     throw new Error('连接信息已变更，请重新预览')
   }
@@ -300,10 +311,18 @@ export async function executeScriptRun(input: ScriptExecuteInput): Promise<Scrip
     }
   }
 
+  beforeSubmit?.()
   const runId = randomUUID()
+  if (pending.genericAgent) {
+    await archiveAgentCommand(runId, input.approvalId!, pending.preview).catch(() => {
+      throw Error('无法安全归档经审批的脚本，请检查系统加密和本地存储，已取消执行')
+    })
+    beforeSubmit?.()
+    if (pending.expiresAtMs <= Date.now()) throw Error('预览已过期，请重新确认')
+  }
   // 先占位，保证脚本上传期间调用取消不会误判为「运行不存在」
   activeRuns.set(runId, { cancel: () => pendingCancels.add(runId) })
-  const task = runInBackground(runId, pending, target, connection, input.approvalId ?? null).catch(
+  const task = runInBackground(runId, pending, target, connection, input.approvalId ?? null, beforeSubmit).catch(
     (error) => {
       console.error('脚本后台执行异常', errorMessage(error))
     }
@@ -322,17 +341,22 @@ async function runVerify(
   runId: string,
   target: SshTarget,
   definition: ScriptInput,
-  verify: ScriptVerifyInput
+  verify: ScriptVerifyInput,
+  agent: boolean,
+  beforeSubmit?: () => void
 ): Promise<{ status: ScriptVerifyStatus; output: string }> {
   let output = ''
   let prepared: PreparedSshScript | null = null
   try {
     prepared = await prepareSshScript(target, {
       runId: `${runId}-verify`,
+      requireUnprivileged: agent,
       interpreter: verify.interpreter,
       content: verify.content,
       workdir: definition.workdir
     })
+    if (pendingCancels.has(runId)) throw Error('已取消')
+    beforeSubmit?.()
     const handle = startSshScript(prepared.client, {
       command: buildSshScriptCommand({
         interpreter: verify.interpreter,
@@ -343,9 +367,10 @@ async function runVerify(
       timeoutMs: verify.timeoutMs,
       onOutput: (_stream, chunk) => {
         output = tail(output, chunk)
-        emit({ runId, type: 'output', stream: 'verify', chunk })
+        if (!agent) emit({ runId, type: 'output', stream: 'verify', chunk })
       }
     })
+    activeRuns.set(runId, { cancel: () => { pendingCancels.add(runId); handle.cancel() } })
     const result = await handle.done
     const passed = result.exitCode === 0 && !result.timedOut && !result.cancelled
     return { status: passed ? 'passed' : 'failed', output }
@@ -364,7 +389,8 @@ async function runInBackground(
   pending: PendingPreview,
   target: SshTarget,
   connection: StoredConnection,
-  approvalId: string | null
+  approvalId: string | null,
+  beforeSubmit?: () => void
 ): Promise<void> {
   const startedAt = new Date().toISOString()
   const summary: ScriptRunSummary = {
@@ -395,9 +421,12 @@ async function runInBackground(
     prepared = await prepareSshScript(target, {
       runId,
       interpreter: pending.definition.interpreter,
+      requireUnprivileged: pending.genericAgent,
       content: pending.definition.content,
       workdir: pending.definition.workdir
     })
+    if (pendingCancels.has(runId)) throw Error('已取消')
+    beforeSubmit?.()
     const handle = startSshScript(prepared.client, {
       command: buildSshScriptCommand({
         interpreter: pending.definition.interpreter,
@@ -409,7 +438,7 @@ async function runInBackground(
       onOutput: (stream, chunk) => {
         if (stream === 'stdout') runtime.stdout = tail(runtime.stdout, chunk)
         else runtime.stderr = tail(runtime.stderr, chunk)
-        emit({ runId, type: 'output', stream, chunk })
+        if (pending.origin !== 'agent') emit({ runId, type: 'output', stream, chunk })
       }
     })
     activeRuns.set(runId, { cancel: handle.cancel })
@@ -428,7 +457,8 @@ async function runInBackground(
     if (result.signal) runtime.stderr = tail(runtime.stderr, `\n[进程收到信号 ${result.signal}]`)
 
     if (pending.verify && runtime.summary.status === 'succeeded') {
-      const verify = await runVerify(runId, target, pending.definition, pending.verify)
+      activeRuns.set(runId, { cancel: () => pendingCancels.add(runId) })
+      const verify = await runVerify(runId, target, pending.definition, pending.verify, pending.origin === 'agent', beforeSubmit)
       runtime.summary.verifyStatus = verify.status
       runtime.verifyOutput = verify.output
     }
@@ -440,7 +470,13 @@ async function runInBackground(
       runtime.cleanupWarning = await prepared.cleanup()
       prepared.client.end()
     }
-    pendingCancels.delete(runId)
+    if (pendingCancels.delete(runId)) runtime.summary.status = 'cancelled'
+    if (pending.genericAgent) {
+      runtime.stdout = sshEvidence(runtime.stdout).text
+      runtime.stderr = sshEvidence(runtime.stderr).text
+      runtime.verifyOutput = sshEvidence(runtime.verifyOutput).text
+      if (runtime.cleanupWarning) runtime.cleanupWarning = '清理未确认'
+    }
     activeRuns.delete(runId)
     runtime.summary.finishedAt = new Date().toISOString()
     runtime.summary.durationMs = Math.max(
@@ -460,7 +496,7 @@ async function runInBackground(
     } catch (error) {
       console.error('脚本运行历史写入失败', errorMessage(error))
     }
-    await appendAiAudit(buildAuditEntry(detail, pending.definition, pending.origin))
+    await appendAiAudit(buildAuditEntry(detail, pending.definition, pending.origin, pending.genericAgent))
     emit({ runId, type: 'update', status: runtime.summary.status, exitCode: runtime.summary.exitCode })
   }
 }
@@ -488,9 +524,9 @@ export function getScriptRunDetail(runId: string): ScriptRunDetail | null {
   if (!runtime) return null
   return {
     ...runtime.summary,
-    stdout: runtime.stdout,
-    stderr: runtime.stderr,
-    verifyOutput: runtime.verifyOutput,
+    stdout: runtime.summary.origin === 'agent' && !runtime.summary.finishedAt ? '' : runtime.stdout,
+    stderr: runtime.summary.origin === 'agent' && !runtime.summary.finishedAt ? '' : runtime.stderr,
+    verifyOutput: runtime.summary.origin === 'agent' && !runtime.summary.finishedAt ? '' : runtime.verifyOutput,
     cleanupWarning: runtime.cleanupWarning
   }
 }

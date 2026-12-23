@@ -393,7 +393,7 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
                 </div>
 
                 <div className="col-span-2">
-                  <Field label={editing ? '密码（留空保持不变）' : '密码（可选）'}>
+                  <Field label={form.rotateCredentials ? '新密码' : editing ? '密码（留空保持不变）' : '密码（可选）'}>
                     <input
                       className="field"
                       type={showPassword ? "text" : "password"}
@@ -437,7 +437,7 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
 
                 <Field
                   label={
-                    form.type === 'redis'
+                    form.rotateCredentials ? '新密码' : form.type === 'redis'
                       ? '密码（可选）'
                       : editing
                         ? '密码（留空保持不变）'
@@ -526,7 +526,7 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
                 <div className="col-span-2">
                   <Field
                     label={
-                      editing?.hasPrivateKey
+                      form.rotateCredentials ? '新私钥（留空清除旧私钥）' : editing?.hasPrivateKey
                         ? '私钥（已保存，留空保持不变）'
                         : '私钥（PEM，可选；不填则用密码登录）'
                     }
@@ -590,6 +590,16 @@ export function ConnectionDialog({ open, editing, onClose }: ConnectionDialogPro
             )}
           </div>
 
+          {editing && form.type!=='sqlite' && (
+            <label className="mt-3 flex items-start gap-2.5 rounded-xl border border-line bg-panel-soft px-3 py-2.5 text-[12px]">
+              <input type="checkbox" className="mt-0.5" checked={!!form.rotateCredentials}
+                disabled={busy || testing} onChange={event=>patch({rotateCredentials:event.target.checked})} />
+              <span>
+                <span className="block font-medium text-ink">轮换本机凭据</span>
+                <span className="text-muted">上次整组保存 {editing.credentialRotatedAt?new Date(editing.credentialRotatedAt).toLocaleDateString():'时间未知'}。勾选后测试仅使用新凭据，保存时清除未填写的旧密码、私钥和口令。远端账号保持原样。</span>
+              </span>
+            </label>
+          )}
           <label className="mt-4 flex items-start gap-2.5 rounded-xl border border-line bg-panel-soft px-3 py-2.5">
             <input
               type="checkbox"

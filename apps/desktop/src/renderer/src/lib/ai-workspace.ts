@@ -1,12 +1,13 @@
 import type { AiWorkspaceAction } from '@shared/api'
 import { useConnectionStore } from '../stores/connection.store'
 import { useDiagnosisStore } from '../stores/diagnosis.store'
+import { useLayoutStore } from '../stores/layout.store'
 import { useUiStore } from '../stores/ui.store'
 import { useWorkspaceStore } from '../stores/workspace.store'
 
 /** AI 工具结果在聊天中展示的工作区引用。 */
 export interface AiWorkspaceRef {
-  kind: 'sql' | 'chart' | 'redis' | 'ssh' | 'diagnosis' | 'mongo'
+  kind: 'module' | 'sql' | 'chart' | 'redis' | 'ssh' | 'diagnosis' | 'mongo'
   label: string
   detail?: string
   error?: string
@@ -27,6 +28,32 @@ const CHART_TYPE_LABEL = {
 export async function applyAiWorkspaceAction(
   action: AiWorkspaceAction
 ): Promise<AiWorkspaceRef | null> {
+  if (action.kind === 'module') {
+    const { page, id, policy } = action
+    const ui = useUiStore.getState()
+    if (page === 'connections') {
+      await useConnectionStore.getState().load()
+      useLayoutStore.getState().setExplorerHidden(false)
+      ui.navigate({ view: 'workbench', section: 'connections', editId: id })
+    } else if (page === 'dependencies') ui.navigate({ view: 'insights', section: 'links' })
+    else if (page === 'topology') ui.navigate({ view: 'alerts', section: 'topology' })
+    else if (page === 'workflow' || page === 'runbooks')
+      ui.navigate({ view: 'runbooks', section: page === 'workflow' ? 'workflow' : 'manual', id })
+    else if (page === 'storage' && policy) ui.navigate({ view: 'storage', section: 'policy', policy })
+    else if (page === 'dashboard' && id) ui.navigate({view:'dashboard',section:'sshCluster',connectionId:id})
+    else if (page === 'trends' && action.trend) ui.navigate({view:'trends',section:'scope',...action.trend})
+    else if (page === 'alerts' && id) {
+      useUiStore.setState({alertPosition:{filter:'all',page:1,trace:{notificationId:id,section:'trace'}}})
+      ui.navigate({view:'alerts',section:'module',id,key:crypto.randomUUID()})
+    } else if (page === 'knowledge' || page === 'handover' || page === 'fault' || page === 'alerts' || page === 'settings')
+      ui.navigate({view:page,section:'module',id,key:crypto.randomUUID()})
+    else ui.setView(page)
+    const labels = { connections:'连接管理', dependencies:'资源依赖', topology:'服务拓扑', storage:'存储治理',
+      workflow:'任务编排', runbooks:'处理手册', scheduled:'定时任务', inspection:'巡检中心', releases:'发布中心',
+      maintenance:'专项运维', infra:'基础设施', dashboard:'资源图谱',trends:'趋势',insights:'运维分析',
+      alerts:'告警与通知',diagnosis:'诊断剧本',fault:'故障处理',handover:'交接班',knowledge:'知识库',settings:'设置' }
+    return { kind:'module', label: labels[page], detail: policy ? '已预填扫描策略，尚未清理' : id }
+  }
   if (action.kind === 'diagnosis') {
     useUiStore.getState().setView('diagnosis')
     useDiagnosisStore.getState().applyReport(action.report)

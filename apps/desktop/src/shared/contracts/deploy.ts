@@ -6,6 +6,52 @@ export type DeployHealthStatus = 'skipped' | 'passed' | 'failed'
 export type DeployHealthType = 'compose' | 'http'
 export type DeployOrigin = 'ui' | 'agent'
 
+export interface DeploymentPlan {
+  planId: string
+  planHash: string
+  kind: 'docker-init' | 'compose'
+  connectionId: string
+  connectionName: string
+  revision: string
+  env: Environment
+  expiresAt: number
+  steps: string[]
+  changes: string[]
+  rollback: string
+  project?: string
+  version?: number
+}
+
+export interface DeployProbeInput {
+  connectionId: string
+  ports?: number[]
+}
+
+export interface DeployProbeReport {
+  connectionId: string
+  revision: string
+  checkedAt: string
+  os: string | null
+  version: string | null
+  arch: string | null
+  kernel: string | null
+  cpuCount: number | null
+  memoryAvailableKiB: number | null
+  homeFreeKiB: number | null
+  homeWritable: boolean | null
+  root: boolean | null
+  dockerInstalled: boolean | null
+  daemonVersion: string | null
+  composeVersion: string | null
+  kubectlInstalled: boolean | null
+  selinux: 'Enforcing' | 'Permissive' | 'Disabled' | null
+  firewalld: 'active' | 'inactive' | 'failed' | null
+  ports: Array<{ port: number; state: 'listening' | 'not_listening' | 'unknown' }>
+  blockers: string[]
+  warnings: string[]
+  summary: string
+}
+
 export interface DeployEnvVar {
   key: string
   value: string
@@ -61,6 +107,12 @@ export interface DeployStep {
 }
 
 export interface DeploySummary {
+  expectedServices?: string[]
+  targetRevision?: string
+  healthFailureConfirmed?: boolean
+  planHash?: string
+  rollbackOf?: string
+  recovery?: { status: 'rolled_back' | 'manual_takeover'; deployId?: string; reason: string }
   id: string
   connectionId: string
   connectionName: string

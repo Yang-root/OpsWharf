@@ -1,13 +1,8 @@
 import type { AiGovernancePolicy } from '../../shared/api'
 
-/** 允许被本地策略禁用的写工具；新增写工具时需同步此白名单。 */
-export const DENIABLE_WRITE_TOOLS = [
-  'ops_create_inspection_plan',
-  'ops_mysql_write',
-  'ops_postgres_write',
-  'ops_redis_write',
-  'ops_sftp_write'
-] as const
+import { WRITE_TOOLS } from '../../shared/contracts/write-tools'
+
+export const DENIABLE_WRITE_TOOLS = WRITE_TOOLS.map(tool => tool.name)
 
 export const GOVERNANCE_VERSION = 1
 

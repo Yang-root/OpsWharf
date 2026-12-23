@@ -123,6 +123,7 @@ export interface ScheduledRunQueryInput {
 }
 
 export interface ScheduledRunAccepted {
+  runId?: string
   accepted: boolean
   message?: string
 }

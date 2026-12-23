@@ -128,9 +128,9 @@ async function appendActionAudit(
   })
 }
 
-export async function getDockerOverview(input: DockerOverviewInput): Promise<DockerOverview> {
+export async function getDockerOverview(input: DockerOverviewInput, expectedRevision?:string): Promise<DockerOverview> {
   const connectionId = assertConnectionId(input?.connectionId)
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId,expectedRevision)
   const client = await connectSshClient(target)
   try {
     return await readDockerOverview(client)

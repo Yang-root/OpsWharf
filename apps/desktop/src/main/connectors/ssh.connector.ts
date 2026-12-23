@@ -710,12 +710,13 @@ export interface SshScriptHandle {
   cancel: () => void
 }
 
-/** 在独立 exec 通道执行脚本；不使用 PTY，不读取 stdin。 */
+/** 独立 exec 通道，不使用 PTY。仅主进程可提供一次性标准输入。 */
 export function startSshScript(
   client: Client,
   options: {
     command: string
     timeoutMs: number
+    stdin?: string
     onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
   }
 ): SshScriptHandle {
@@ -810,6 +811,7 @@ export function startSshScript(
         finish()
       })
       stream.on('error', (streamError: Error) => finish(new Error(toFriendlySshMessage(streamError))))
+      if (options.stdin !== undefined) stream.end(options.stdin)
     })
   })
 
@@ -843,12 +845,16 @@ function sftpWriteFile(sftp: SFTPWrapper, path: string, content: string): Promis
 /** 建立独立连接、创建受管目录并上传脚本；调用方负责 close 与 cleanup。 */
 export async function prepareSshScript(
   target: SshTarget,
-  input: { runId: string; interpreter: ScriptInterpreter; content: string; workdir: string }
+  input: { runId: string; interpreter: ScriptInterpreter; content: string; workdir: string; requireUnprivileged?: boolean }
 ): Promise<PreparedSshScript> {
   if (!/^[a-zA-Z0-9-]+$/.test(input.runId)) throw new Error('运行标识非法')
 
   const client = await connectSshClient(target)
   try {
+    if (input.requireUnprivileged) {
+      const uid = (await execCommand(client, '/usr/bin/id -u', 5000, '核对执行用户超时')).trim()
+      if (!/^[1-9]\d*$/.test(uid)) throw Error('Agent 通用脚本仅允许非特权账户执行')
+    }
     const sftp = await openSftp(client)
     if (!sftp) throw new Error('SFTP 不可用，无法上传脚本')
 

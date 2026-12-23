@@ -292,6 +292,7 @@ export async function prepareStorageCleanup(
 }
 
 export interface StorageCleanupExecuteOptions {
+  guard?: { revision: string; check: () => void }
   deps?: Partial<StorageDeps>
 }
 
@@ -354,7 +355,14 @@ export async function executeStorageCleanup(
   let executionError: string | undefined
 
   try {
-    const scriptPreview = await deps.prepareScript({
+    options.guard?.check()
+    const guard = options.guard
+    const prepare = guard ? (request: Parameters<typeof deps.prepareScript>[0]) =>
+      deps.prepareScript(request, { connectionId: preview.connectionId, revision: guard.revision, storageCleanup: true })
+      : deps.prepareScript
+    const execute = guard ? (request: Parameters<typeof deps.executeScript>[0]) =>
+      deps.executeScript(request, guard.check) : deps.executeScript
+    const scriptPreview = await prepare({
       origin,
       definition: {
         name: '存储治理清理',
@@ -366,7 +374,7 @@ export async function executeStorageCleanup(
         timeoutMs: CLEANUP_TIMEOUT_MS
       }
     })
-    const accepted = await deps.executeScript({
+    const accepted = await execute({
       previewId: scriptPreview.previewId,
       ...(input.approvalId ? { approvalId: input.approvalId } : {}),
       ...(input.confirmedName ? { confirmedName: input.confirmedName } : {})

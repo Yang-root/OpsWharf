@@ -2,6 +2,7 @@
 
 const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gi
 const CREDENTIAL_URL = /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^@\s/]+)@/gi
+const SECRET_LITERAL = /(["']?\b(?:(?:[a-z0-9]+[_-]){0,5}(?:password|passwd|pwd|secret|token|api[_-]?key))["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s",';}]+)/gi
 const SECRET_FIELD =
   /\b(password|passwd|pwd|secret|token|api[_-]?key)\b(\s*[:=]\s*)(["']?)([^\s"',;]+)/gi
 /** JSON/Mongo filter 中的带引号敏感字段，如 `"password": "xxx"`。 */
@@ -30,6 +31,10 @@ export function maskSensitive(text: string): string {
 
   return text
     .replace(PRIVATE_KEY, '[已脱敏私钥]')
+    .replace(SECRET_LITERAL, (match, prefix: string) => {
+      const quote = match[prefix.length]
+      return prefix + (quote === '"' || quote === "'" ? quote + '***' + quote : '***')
+    })
     .replace(CREDENTIAL_URL, '$1$2:***@')
     .replace(
       QUOTED_SECRET_FIELD,

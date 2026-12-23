@@ -52,7 +52,7 @@ export function pickHintedTables(
 ): SqlObjectTable[] {
   const text = hint.toLowerCase()
   if (!text.trim()) return []
-  return tables.filter((table) => {
+  const direct = tables.filter((table) => {
     const name = table.name.toLowerCase()
     if (name.length >= 3 && text.includes(name)) return true
     const shortName = stripTableNamePrefix(table.name).toLowerCase()
@@ -62,12 +62,38 @@ export function pickHintedTables(
     const shortComment = stripTableCommentSuffix(comment)
     return shortComment.length >= 2 && shortComment !== comment && text.includes(shortComment)
   })
+  // These terms select metadata to inspect, never identifiers to invent in SQL.
+  const concepts: [RegExp, RegExp][] = [
+    [/订单/, /(?:^|_)orders?(?:_|$)/i],
+    [/用户|客户|公司/, /(?:^|_)(?:users?|customers?)(?:_|$)/i],
+    [/公司|企业/, /(?:^|_)(?:companies|company|enterprise)(?:_|$)/i],
+    [/广告/, /(?:^|_)(?:ads?|advertisers?)(?:_|$)/i],
+    [/商品|产品/, /(?:^|_)(?:goods|products?)(?:_|$)/i]
+  ]
+  const relevant = concepts.filter(([term]) => term.test(text))
+  const matches = relevant.map(([,pattern]) => tables.filter(table => pattern.test(table.name))
+    .sort((a,b) => a.name.length - b.name.length))
+  const explicit = direct.filter(table => text.includes(table.name.toLowerCase()))
+  return [...new Set([...explicit,...matches.flatMap(list => list.slice(0,1)),...direct,...matches.flat()])]
 }
 
 function tableLabel(table: SqlObjectTable): string {
   const comment = (table.comment ?? '').trim()
   const suffix = table.type === 'view' ? '视图' : comment
   return suffix ? `${table.name}（${suffix}）` : table.name
+}
+
+/** Evidence is collected from catalog columns, never from model output. */
+export function schemaRelations(columns: ReadonlyMap<string, readonly SqlObjectColumn[]>): string[] {
+  const links = new Set<string>()
+  for (const [table, fields] of columns) for (const field of fields) {
+    const documented = field.comment?.trim().match(/^(?:关联|外键|引用|references)\s*[:：]?\s*(\w+)\.(\w+)[。.]?$/i)
+    const target = field.references ?? (documented && {table:documented[1],column:documented[2]})
+    if (target && columns.get(target.table)?.some(item => item.name === target.column)) {
+      links.add(table + '.' + field.name + '=' + target.table + '.' + target.column)
+    }
+  }
+  return [...links]
 }
 
 function columnLine(column: SqlObjectColumn): string {
@@ -101,6 +127,8 @@ export function formatSchemaBlock(input: {
     `- 共 ${input.total} 个表/视图；字段来自系统目录，权限不足时可能缺项`
   ]
   const listed = input.tables.slice(0, MAX_TABLE_LINES).map(tableLabel)
+  // Reserve room for the actual columns, even with verbose table comments.
+  while (listed.length > 1 && listed.join('、').length > 650) listed.pop()
   if (listed.length) lines.push(`- 表：${listed.join('、')}`)
   if (input.total > listed.length) lines.push(`- 其余 ${input.total - listed.length} 个表未展示`)
 
@@ -127,8 +155,20 @@ export function formatSchemaBlock(input: {
   if (failed.length > 0) {
     lines.push(`- 以下表字段读取失败或为空，禁止猜测字段（需先查询表结构）：${failed.join('、')}`)
   }
+  const links = schemaRelations(input.columns)
+  if (loadedTables.length > 1) lines.push(links.length
+    ? '可核对的关联 ' + links.join('、').slice(0,420)
+    : '未获得外键或明确关联说明。涉及多表时先询问关联字段，不得默认 user_id 对应 id。')
   for (const { table, columns } of loadedTables) {
     lines.push(`### ${tableLabel(table)}`)
+    // Put a compact list for every candidate before the optional type and comment details.
+    const names = columns.slice(0, MAX_COLUMNS_PER_TABLE).map(column => column.name)
+    const limit = Math.floor(1400 / loadedTables.length)
+    while (names.length && names.join('、').length > limit) names.pop()
+    lines.push('字段 ' + names.join('、') + (names.length < columns.length ? '（部分字段未展示）' : ''))
+  }
+  for (const { table, columns } of loadedTables) {
+    lines.push('字段说明 ' + table.name)
     for (const column of columns.slice(0, MAX_COLUMNS_PER_TABLE)) lines.push(columnLine(column))
     if (columns.length > MAX_COLUMNS_PER_TABLE) {
       lines.push(`- （其余 ${columns.length - MAX_COLUMNS_PER_TABLE} 个字段未展示）`)
@@ -148,7 +188,8 @@ export interface SchemaSource {
 export async function collectSchemaBlock(
   source: SchemaSource,
   label: string,
-  hint: string
+  hint: string,
+  onRelations?: (links:string[]) => void
 ): Promise<string | null> {
   const namespaces = await source.namespaces()
   const current = namespaces.find((item) => item.isCurrent) ?? namespaces[0]
@@ -167,6 +208,7 @@ export async function collectSchemaBlock(
     }
   }
 
+  onRelations?.(schemaRelations(columns))
   return formatSchemaBlock({ label, tables, total: tables.length, hinted, columns })
 }
 
@@ -177,7 +219,9 @@ export async function collectSchemaBlock(
 export async function buildCopilotSchema(
   connectionId: string,
   label: string,
-  hint: string
+  hint: string,
+  refresh = false,
+  onRelations?: (links:string[]) => void
 ): Promise<string | null> {
   const now = Date.now()
   const source: SchemaSource = {
@@ -185,7 +229,7 @@ export async function buildCopilotSchema(
     tables: async (namespace) => {
       const key = `${connectionId}|${namespace}`
       const hit = tableCache.get(key)
-      if (cached(hit, now)) return hit.value
+      if (!refresh && cached(hit, now)) return hit.value
       const value = await listSqlObjectTables({ connectionId, namespace })
       tableCache.set(key, { at: now, value })
       return value
@@ -193,7 +237,7 @@ export async function buildCopilotSchema(
     columns: async (namespace, table) => {
       const key = `${connectionId}|${namespace}|${table}`
       const hit = columnCache.get(key)
-      if (cached(hit, now)) return hit.value
+      if (!refresh && cached(hit, now)) return hit.value
       const value = await listSqlObjectColumns({ connectionId, namespace, table })
       columnCache.set(key, { at: now, value })
       return value
@@ -201,7 +245,7 @@ export async function buildCopilotSchema(
   }
 
   try {
-    return await collectSchemaBlock(source, label, hint)
+    return await collectSchemaBlock(source, label, hint, onRelations)
   } catch {
     return null
   }

@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { maskSensitive } from './mask'
 
 describe('maskSensitive', () => {
+  it('完整遮盖带空格的凭据与环境变量', () => {
+    expect(maskSensitive('DB_PASSWORD="two words"')).toBe('DB_PASSWORD="***"')
+    expect(maskSensitive('{"access_token":"sensitive value"}')).toBe('{"access_token":"***"}')
+  })
   it('脱敏密码字段', () => {
     expect(maskSensitive('password=abc123, host=db')).toBe('password=***, host=db')
     expect(maskSensitive('api_key: "sk-123456"')).toBe('api_key: "***"')

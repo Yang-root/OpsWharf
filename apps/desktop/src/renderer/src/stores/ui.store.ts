@@ -36,8 +36,24 @@ export type AppView =
   | 'maintenance'
   | 'knowledge'
 
+export type GraphView = 'dashboard' | 'infra' | 'alerts' | 'fault' | 'diagnosis' | 'knowledge' | 'handover' | 'trends'
+export interface GraphEvidence {
+  clusterId: string
+  nodeId?: string
+  connectionId?: string
+  name: string
+  pod?: string
+  observedAt: number
+  summary: string
+}
 export type Destination =
-  | { view: 'workbench'; section: 'connections' }
+  | {view:'knowledge';section:'learning';taskId?:string}
+  | {view:'trends';section:'scope';connectionIds:string[];days:7|14|30}
+  | {view:'knowledge'|'handover'|'fault'|'alerts'|'settings';section:'module';id?:string;key:string}
+  | { view: 'dashboard'; section: 'sshCluster'; connectionId: string }
+  | { view: GraphView; section: 'k8s'; evidence: GraphEvidence }
+  | { view: 'workbench'; section: 'connections'; editId?: string }
+  | { view: 'storage'; section: 'policy'; policy: import('@shared/api').StorageScanInput }
   | { view: 'runbooks'; section: 'workflow' | 'manual'; id?: string }
   | { view: 'alerts'; section: 'topology' }
   | { view: 'insights'; section: 'links' }

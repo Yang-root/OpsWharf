@@ -234,8 +234,18 @@ export async function listMysqlColumns(
   try {
     const [rows] = await connection.execute(
       `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS columnType, IS_NULLABLE AS nullable,
-              COLUMN_KEY AS columnKey, COLUMN_COMMENT AS columnComment
-       FROM information_schema.COLUMNS
+              COLUMN_KEY AS columnKey, COLUMN_COMMENT AS columnComment,
+              (SELECT MIN(CONCAT(k.REFERENCED_TABLE_NAME, '.', k.REFERENCED_COLUMN_NAME))
+               FROM information_schema.KEY_COLUMN_USAGE k
+               WHERE k.TABLE_SCHEMA = c.TABLE_SCHEMA AND k.TABLE_NAME = c.TABLE_NAME
+                 AND k.COLUMN_NAME = c.COLUMN_NAME AND k.REFERENCED_TABLE_SCHEMA = c.TABLE_SCHEMA
+                 AND NOT EXISTS (
+                   SELECT 1 FROM information_schema.KEY_COLUMN_USAGE other_key
+                   WHERE other_key.TABLE_SCHEMA = k.TABLE_SCHEMA AND other_key.TABLE_NAME = k.TABLE_NAME
+                     AND other_key.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND other_key.COLUMN_NAME <> k.COLUMN_NAME
+                 )
+               HAVING COUNT(*) = 1) AS referenceName
+       FROM information_schema.COLUMNS c
        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
        ORDER BY ORDINAL_POSITION
        LIMIT 500`,
@@ -245,6 +255,8 @@ export async function listMysqlColumns(
       name: String(row.name ?? ''),
       type: String(row.columnType ?? ''),
       nullable: String(row.nullable ?? '').toUpperCase() === 'YES',
+      ...(typeof row.referenceName === 'string' && /^\w+\.\w+$/.test(row.referenceName)
+        ? { references: { table: row.referenceName.split('.')[0], column: row.referenceName.split('.')[1] } } : {}),
       primaryKey: String(row.columnKey ?? '').toUpperCase() === 'PRI',
       comment: String(row.columnComment ?? '').trim() || undefined
     }))
