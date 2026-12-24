@@ -1032,7 +1032,7 @@ exports[`保持拆分前的工具顺序、名称、读写标记、说明与完�
     "write": true,
   },
   {
-    "hash": "e6a8ca3bc77a76ee3449b87923d2c709f33ba82c8cb4af8865dc65d42f427504",
+    "hash": "c6c2724b7676171feaeddeabf9dca44cccd07e2766a6367a775b4cb8d6476976",
     "name": "ops_llm_probe",
     "required": [
       "connectionId",

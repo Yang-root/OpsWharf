@@ -142,7 +142,16 @@ export function assertSafeAbsolutePath(value: unknown, label: string, maxLen = 2
 
 export function assertModelCacheRoot(value: unknown): string {
   if (value === undefined || value === DEFAULT_CACHE_ROOT) return DEFAULT_CACHE_ROOT
-  return assertSafeAbsolutePath(value, '模型缓存根目录')
+  if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
+    throw new Error('模型缓存根目录必须是非空路径（上限 256 字符）')
+  }
+  if (value.includes('..') || /[\s\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error('模型缓存根目录包含非法字符或路径穿越')
+  }
+  if (/^\$HOME(?:\/[a-zA-Z0-9._-]+)+$/.test(value)) return value
+  if (/^~(?:\/[a-zA-Z0-9._-]+)+$/.test(value)) return `$HOME${value.slice(1)}`
+  if (/^\/home\/[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+)+$/.test(value)) return value
+  throw new Error('模型缓存根目录必须位于目标主机登录用户 $HOME 目录内（如 $HOME/.opswharf-llm）')
 }
 
 export function assertHostTokenFile(value: unknown): string | undefined {
@@ -297,7 +306,8 @@ export function validateProbeParams(input: unknown): LlmProbeParams {
       'minDiskGiB',
       'minVramMiB',
       'tensorParallelSize',
-      'hfMirror'
+      'hfMirror',
+      'hostTokenFile'
     ],
     '大模型预检参数'
   )
@@ -321,6 +331,7 @@ export function validateProbeParams(input: unknown): LlmProbeParams {
     throw new Error('tensorParallelSize 仅适用于 vLLM')
   }
   const hfMirror = assertHfMirror(raw.hfMirror)
+  const hostTokenFile = assertHostTokenFile(raw.hostTokenFile)
   return {
     connectionId,
     framework,
@@ -332,7 +343,8 @@ export function validateProbeParams(input: unknown): LlmProbeParams {
     minDiskGiB,
     ...(minVramMiB !== undefined ? { minVramMiB } : {}),
     ...(tensorParallelSize !== undefined ? { tensorParallelSize } : {}),
-    ...(hfMirror ? { hfMirror } : {})
+    ...(hfMirror ? { hfMirror } : {}),
+    ...(hostTokenFile ? { hostTokenFile } : {})
   }
 }
 
@@ -524,6 +536,10 @@ export function assessLlmProbe(
     }
   } else if (facts.network.checked && facts.network.reachable === false) {
     blockers.push(`无法连通模型来源端点 ${facts.network.endpoint ?? ''}，无外网时请改用 offline 离线目录或白名单镜像站`)
+  }
+
+  if (params.hostTokenFile && facts.tokenFile?.checked && facts.tokenFile.valid !== true) {
+    blockers.push(`私有仓库 Token 文件预检未通过：${facts.tokenFile.reason ?? '文件不存在、权限非 0600 或存在符号链接'}`)
   }
 
   if (params.framework === 'ollama') {

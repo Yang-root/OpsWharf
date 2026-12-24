@@ -7,13 +7,12 @@ import platform
 import re
 import shutil
 import signal
-import socket
 import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
-import urllib.parse
 
 MAX_STDOUT_BYTES = 32 * 1024
 MAX_TOKEN_BYTES = 4096
@@ -46,7 +45,7 @@ def home_dir():
 
 
 def run_quiet(argv, timeout=60, env=None):
-    """Run subprocess suppressing stdout so large pull progress never overflows SSH 256 KiB buffer."""
+    """Run subprocess suppressing stdout, draining stderr in a daemon thread so timeout strictly enforces proc.kill()."""
     proc = subprocess.Popen(
         argv,
         shell=False,
@@ -56,29 +55,41 @@ def run_quiet(argv, timeout=60, env=None):
         env=env
     )
     tail = bytearray()
-    try:
+
+    def drain_stderr():
         assert proc.stderr is not None
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                proc.kill()
-                proc.wait()
-                raise TimeoutError('subprocess timeout')
-            chunk = proc.stderr.read(4096)
-            if not chunk:
-                break
-            tail.extend(chunk)
-            if len(tail) > 2048:
-                del tail[:-2048]
-        code = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+        try:
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                tail.extend(chunk)
+                if len(tail) > 2048:
+                    del tail[:-2048]
+        except Exception:
+            pass
+
+    reader = threading.Thread(target=drain_stderr, daemon=True)
+    reader.start()
+    try:
+        code = proc.wait(timeout=max(1.0, float(timeout)))
+        reader.join(timeout=2.0)
         return code, tail.decode('utf-8', errors='replace')
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        except Exception:
+            pass
+        reader.join(timeout=2.0)
+        raise TimeoutError('subprocess timeout')
     except Exception:
         try:
             proc.kill()
-            proc.wait(timeout=2)
+            proc.wait(timeout=2.0)
         except Exception:
             pass
+        reader.join(timeout=1.0)
         raise
 
 
@@ -131,7 +142,12 @@ def safe_dir_path(raw, allow_create=False):
 
 def service_cache_dir(cache_root_raw, service_name, allow_create=False):
     require(isinstance(service_name, str) and SERVICE_RE.match(service_name), 'service')
-    root = safe_dir_path(cache_root_raw or '$HOME/.opswharf-llm', allow_create=allow_create)
+    home = home_dir()
+    root = safe_dir_path(cache_root_raw or '$HOME/.opswharf-llm', allow_create=False)
+    root_resolved = root.resolve()
+    require(root_resolved == home or home in root_resolved.parents, 'cache_scope')
+    if allow_create:
+        root.mkdir(parents=True, exist_ok=True, mode=0o750)
     services = root / 'services'
     if allow_create:
         services.mkdir(parents=True, exist_ok=True, mode=0o750)
@@ -176,7 +192,12 @@ def validate_host_token_file(raw):
     else:
         path = Path(raw)
     require(path.is_absolute(), 'token_path')
+    require(not path.is_symlink(), 'token_symlink')
+    for parent in path.parents:
+        if parent.exists() and parent.is_symlink():
+            raise ValueError('token_symlink')
     resolved = path.resolve()
+    require(resolved == path, 'token_symlink')
     require(home in resolved.parents, 'token_scope')
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
     fd = os.open(str(path), flags)
@@ -190,6 +211,16 @@ def validate_host_token_file(raw):
     finally:
         os.close(fd)
     return str(resolved)
+
+
+def probe_token_file(raw):
+    if not raw:
+        return dict(checked=False, path=None, valid=None, reason=None)
+    try:
+        resolved = validate_host_token_file(raw)
+        return dict(checked=True, path=resolved, valid=True, reason=None)
+    except Exception as exc:
+        return dict(checked=True, path=str(raw), valid=False, reason=f'Token 文件校验失败（{exc}）')
 
 
 def read_os_release():
@@ -223,24 +254,22 @@ def read_mem_available_kib():
 
 
 def check_port_listening(port):
-    if shutil.which('ss'):
-        code, out, _ = run_capture(['ss', '-H', '-ltn'], timeout=10)
-        if code == 0:
-            listening = set()
-            for line in out.splitlines():
-                parts = line.split()
-                if len(parts) >= 4:
-                    addr = parts[3]
-                    tail = addr.rsplit(':', 1)[-1]
-                    if tail.isdigit():
-                        listening.add(int(tail))
-            return 'listening' if port in listening else 'not_listening'
-    # Fallback socket probe on loopback
-    try:
-        with socket.create_connection(('127.0.0.1', port), timeout=1.0):
-            return 'listening'
-    except OSError:
-        return 'not_listening'
+    """Strictly check listening TCP ports via ss; return 'unknown' if ss is unavailable or fails."""
+    ss_bin = shutil.which('ss')
+    if not ss_bin:
+        return 'unknown'
+    code, out, _ = run_capture([ss_bin, '-H', '-ltn'], timeout=10)
+    if code != 0:
+        return 'unknown'
+    listening = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 4:
+            addr = parts[3]
+            tail = addr.rsplit(':', 1)[-1]
+            if tail.isdigit():
+                listening.add(int(tail))
+    return 'listening' if port in listening else 'not_listening'
 
 
 def probe_gpu():
@@ -375,6 +404,22 @@ def redact_preview(text, limit=128):
     return clean[:limit]
 
 
+def wait_for_ollama_ready(container_name, port, timeout_sec):
+    deadline = time.monotonic() + max(5, min(60, timeout_sec))
+    while time.monotonic() < deadline:
+        info = inspect_container(container_name)
+        if not is_container_running(info):
+            raise RuntimeError('ollama_container_exited')
+        try:
+            st, _ = http_json(port, 'GET', '/api/version', timeout=5)
+            if st == 200:
+                return
+        except Exception:
+            pass
+        time.sleep(min(1.0, max(0.2, deadline - time.monotonic())))
+    raise RuntimeError('ollama_daemon_not_ready')
+
+
 def check_health_once(port, expected_model, api_key=None):
     status, data = http_json(port, 'GET', '/v1/models', api_key=api_key, timeout=10)
     if status != 200 or not isinstance(data, dict):
@@ -444,12 +489,19 @@ def action_probe(spec):
     os_id, os_ver = read_os_release()
     home = home_dir()
     cache_raw = spec.get('modelCacheRoot') or '$HOME/.opswharf-llm'
-    cache_path = Path(cache_raw.replace('$HOME', str(home), 1) if cache_raw.startswith('$HOME') else cache_raw)
+    cache_expanded = cache_raw.replace('$HOME', str(home), 1) if cache_raw.startswith('$HOME') else cache_raw
+    cache_path = Path(cache_expanded)
+    in_home = False
+    try:
+        resolved_cache = cache_path.resolve()
+        in_home = (resolved_cache == home or home in resolved_cache.parents)
+    except Exception:
+        in_home = False
     disk_target = cache_path if cache_path.exists() else home
     try:
         usage = shutil.disk_usage(str(disk_target))
         free_kib = usage.free // 1024
-        writable = os.access(str(disk_target), os.W_OK | os.X_OK)
+        writable = in_home and os.access(str(disk_target), os.W_OK | os.X_OK)
     except OSError:
         free_kib = None
         writable = False
@@ -461,6 +513,7 @@ def action_probe(spec):
         cinfo = inspect_container(f'opswharf-llm-{service_name}')
         owned = verify_managed_labels(cinfo, service_name)
     offline_info = validate_offline_dir(spec.get('offlineModelDir'), framework)
+    token_info = probe_token_file(spec.get('hostTokenFile'))
     return dict(
         host=dict(
             os=os_id,
@@ -484,7 +537,8 @@ def action_probe(spec):
             exists=offline_info['exists'],
             valid=offline_info['valid'],
             reason=offline_info['reason']
-        )
+        ),
+        tokenFile=token_info
     )
 
 
@@ -504,8 +558,8 @@ def prepull_vllm_weights(spec, cache_dir, token_path, timeout):
             argv.extend(['-e', f'HF_ENDPOINT={spec["hfMirror"]}'])
         if token_path:
             argv.extend(['-v', f'{token_path}:/run/secrets/hf_token:ro', '-e', 'HF_TOKEN_PATH=/run/secrets/hf_token'])
-        py = 'from huggingface_hub import snapshot_download; import sys; snapshot_download(repo_id=sys.argv[1])'
-        argv.extend([image, 'python3', '-c', py, model])
+        py = 'from huggingface_hub import snapshot_download; import sys; snapshot_download(repo_id=sys.argv[1], local_dir="/root/.cache/model")'
+        argv.extend(['--entrypoint', 'python3', image, '-c', py, model])
     elif source == 'modelscope':
         if token_path:
             argv.extend(['-v', f'{token_path}:/run/secrets/ms_token:ro'])
@@ -514,16 +568,49 @@ def prepull_vllm_weights(spec, cache_dir, token_path, timeout):
                 'from modelscope.hub.api import HubApi; '
                 'from modelscope import snapshot_download; '
                 'HubApi().login(pathlib.Path("/run/secrets/ms_token").read_text().strip()); '
-                'snapshot_download(sys.argv[1])'
+                'snapshot_download(sys.argv[1], local_dir="/root/.cache/model")'
             )
         else:
-            py = 'import sys; from modelscope import snapshot_download; snapshot_download(sys.argv[1])'
-        argv.extend([image, 'python3', '-c', py, model])
+            py = 'import sys; from modelscope import snapshot_download; snapshot_download(sys.argv[1], local_dir="/root/.cache/model")'
+        argv.extend(['--entrypoint', 'python3', image, '-c', py, model])
     else:
         return
     code, err = run_quiet(argv, timeout=timeout, env=docker_env())
     if code != 0:
         raise RuntimeError('model_pull_failed:' + redact_preview(err, 160))
+
+
+def prepull_ollama_modelscope(spec, service_dir, token_path, timeout):
+    """Download ModelScope GGUF into service-isolated subdir using short-lived --rm container with :ro token mount."""
+    ms_dir = service_dir / 'ms-gguf'
+    ms_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
+    model = spec['model']
+    argv = docker_cmd(
+        'run', '--rm',
+        '--security-opt', 'no-new-privileges:true',
+        '-v', f'{ms_dir}:/ms_out'
+    )
+    if token_path:
+        argv.extend(['-v', f'{token_path}:/run/secrets/ms_token:ro'])
+        py = (
+            'import pathlib, sys; '
+            'from modelscope.hub.api import HubApi; '
+            'from modelscope import snapshot_download; '
+            'HubApi().login(pathlib.Path("/run/secrets/ms_token").read_text().strip()); '
+            'snapshot_download(sys.argv[1], allow_patterns=["*.gguf"], local_dir="/ms_out")'
+        )
+    else:
+        py = 'import sys; from modelscope import snapshot_download; snapshot_download(sys.argv[1], allow_patterns=["*.gguf"], local_dir="/ms_out")'
+    argv.extend(['--entrypoint', 'python3', spec['image'], '-c', py, model])
+    code, err = run_quiet(argv, timeout=timeout, env=docker_env())
+    if code != 0:
+        raise RuntimeError('ollama_modelscope_pull_failed:' + redact_preview(err, 160))
+    ggufs = [
+        p for p in sorted(ms_dir.iterdir())
+        if p.is_file() and not p.is_symlink() and GGUF_NAME_RE.match(p.name)
+    ]
+    require(len(ggufs) > 0, 'modelscope_gguf_missing')
+    return ms_dir, ggufs[0].name
 
 
 def build_run_args(spec, deploy_id, version, service_dir, container_name):
@@ -556,6 +643,9 @@ def build_run_args(spec, deploy_id, version, service_dir, container_name):
         if spec['modelSource'] == 'offline':
             offline_path = safe_dir_path(spec['offlineModelDir'], allow_create=False)
             argv.extend(['-v', f'{offline_path}:/offline:ro'])
+        elif spec['modelSource'] == 'modelscope':
+            ms_dir = service_dir / 'ms-gguf'
+            argv.extend(['-v', f'{ms_dir}:/ms_gguf:ro'])
         if params.get('keepAlive') is not None:
             argv.extend(['-e', f'OLLAMA_KEEP_ALIVE={params["keepAlive"]}'])
         if params.get('numParallel') is not None:
@@ -581,7 +671,7 @@ def build_run_args(spec, deploy_id, version, service_dir, container_name):
         argv.extend(['-e', 'HF_HUB_OFFLINE=1'])
         if spec['modelSource'] == 'modelscope':
             argv.extend(['-e', 'VLLM_USE_MODELSCOPE=true'])
-        model_arg = spec['model']
+        model_arg = '/root/.cache/model'
 
     argv.append(spec['image'])
     argv.extend(['--model', model_arg, '--host', '0.0.0.0', '--port', '8000', '--served-model-name', spec['servedModelName']])
@@ -598,14 +688,19 @@ def build_run_args(spec, deploy_id, version, service_dir, container_name):
     return argv
 
 
-def prepare_ollama_model(spec, container_name, timeout):
+def prepare_ollama_model(spec, container_name, timeout, ms_gguf_name=None):
     source = spec['modelSource']
     model = spec['model']
     params = spec.get('params') or {}
-    if source == 'offline':
-        offline_info = validate_offline_dir(spec.get('offlineModelDir'), 'ollama')
-        require(offline_info.get('valid') and offline_info.get('gguf'), 'offline_gguf')
-        lines = [f'FROM /offline/{offline_info["gguf"]}']
+    if source == 'offline' or source == 'modelscope':
+        if source == 'offline':
+            offline_info = validate_offline_dir(spec.get('offlineModelDir'), 'ollama')
+            require(offline_info.get('valid') and offline_info.get('gguf'), 'offline_gguf')
+            gguf_path = f'/offline/{offline_info["gguf"]}'
+        else:
+            require(ms_gguf_name and GGUF_NAME_RE.match(ms_gguf_name), 'modelscope_gguf')
+            gguf_path = f'/ms_gguf/{ms_gguf_name}'
+        lines = [f'FROM {gguf_path}']
         if params.get('numCtx'):
             lines.append(f'PARAMETER num_ctx {int(params["numCtx"])}')
         modelfile = ('\n'.join(lines) + '\n').encode('utf-8')
@@ -626,6 +721,17 @@ def prepare_ollama_model(spec, container_name, timeout):
         raise RuntimeError('ollama_pull_failed:' + redact_preview(err, 160))
 
 
+def cleanup_stale_prev(prev_name, service_name):
+    """Safely clean up a non-running managed -prev container for the same service."""
+    prev_info = inspect_container(prev_name)
+    if prev_info is None:
+        return
+    require(verify_managed_labels(prev_info, service_name), 'conflict_prev_container')
+    require(not is_container_running(prev_info), 'conflict_prev_running')
+    rc_rm, _ = run_quiet(docker_cmd('rm', '-f', prev_name), timeout=15, env=docker_env())
+    require(rc_rm == 0, 'cleanup_prev_failed')
+
+
 def action_pull_and_start(req):
     spec = req['spec']
     deploy_id = req['deployId']
@@ -643,23 +749,8 @@ def action_pull_and_start(req):
     existing = inspect_container(container_name)
     if existing is not None:
         require(verify_managed_labels(existing, service_name), 'conflict_container')
-    prev_info = inspect_container(prev_name)
-    if prev_info is not None:
-        require(verify_managed_labels(prev_info, service_name), 'conflict_prev_container')
-        rollback_ver = req.get('rollbackVersion')
-        if rollback_ver is not None:
-            prev_labels = (prev_info.get('Config') or {}).get('Labels') or {}
-            prev_ver_raw = prev_labels.get('opswharf.llm.version', '')
-            prev_ver = int(prev_ver_raw) if str(prev_ver_raw).isdigit() else None
-            # 跨版本回滚：核对 -prev 版本标签；若 rollbackVersion 早于 -prev（或版本不一致），清理 -prev 后按已校验归档重建并复验
-            if prev_ver is None or int(rollback_ver) < prev_ver or int(rollback_ver) != prev_ver:
-                rc_rm, _ = run_quiet(docker_cmd('rm', '-f', prev_name), timeout=15, env=docker_env())
-                require(rc_rm == 0, 'cleanup_prev_failed')
-            else:
-                rc_rm, _ = run_quiet(docker_cmd('rm', '-f', prev_name), timeout=15, env=docker_env())
-                require(rc_rm == 0, 'cleanup_prev_failed')
-        else:
-            raise ValueError('conflict_prev_container')
+    # 核对并安全清理本服务非运行态残留 -prev（兼容跨版本回滚与升级失败后二次升级，防 -prev 死锁）
+    cleanup_stale_prev(prev_name, service_name)
 
     # 1. Pull image before touching existing container
     code, err = run_quiet(docker_cmd('pull', spec['image']), timeout=max(30, int(deadline - time.monotonic())), env=docker_env())
@@ -667,7 +758,8 @@ def action_pull_and_start(req):
         return dict(status='failed', healthStatus='skipped', healthFailureConfirmed=True, phase='pull_image',
                     error='镜像拉取失败：' + redact_preview(err, 160))
 
-    # 2. Pre-pull weights for vLLM using ephemeral --rm container (isolating :ro token)
+    # 2. Pre-pull weights using ephemeral --rm container (isolating :ro token)
+    ms_gguf_name = None
     if spec['framework'] == 'vllm' and spec['modelSource'] != 'offline':
         cache_dir = service_dir / 'cache'
         cache_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
@@ -676,6 +768,12 @@ def action_pull_and_start(req):
         except Exception as exc:
             return dict(status='failed', healthStatus='skipped', healthFailureConfirmed=True, phase='pull_model',
                         error='模型权重拉取失败：' + redact_preview(str(exc), 160))
+    elif spec['framework'] == 'ollama' and spec['modelSource'] == 'modelscope':
+        try:
+            _, ms_gguf_name = prepull_ollama_modelscope(spec, service_dir, token_path, timeout=max(30, int(deadline - time.monotonic())))
+        except Exception as exc:
+            return dict(status='failed', healthStatus='skipped', healthFailureConfirmed=True, phase='pull_model',
+                        error='Ollama ModelScope GGUF 拉取失败：' + redact_preview(str(exc), 160))
 
     # 3. Stop & rename previous managed container to free port & VRAM
     had_prev = False
@@ -687,7 +785,7 @@ def action_pull_and_start(req):
                         error='旧受管容器重命名失败，请人工核对容器状态')
         had_prev = True
 
-    # 4. Start new managed container (vLLM key passed strictly via child env, never argv)
+    # 4. Start new managed container (vLLM key passed strictly via -e VLLM_API_KEY + child env, never argv)
     run_args = build_run_args(spec, deploy_id, version, service_dir, container_name)
     env_extra = {'VLLM_API_KEY': api_key} if (spec['framework'] == 'vllm' and api_key) else None
     rc, start_err = run_quiet(run_args, timeout=60, env=docker_env(env_extra))
@@ -699,10 +797,11 @@ def action_pull_and_start(req):
         return dict(status='failed', healthStatus='failed', healthFailureConfirmed=True, phase='start',
                     restoredPrev=restored, error='容器启动失败：' + redact_preview(start_err, 160))
 
-    # 5. For Ollama, wait for daemon then pull/create model inside container
+    # 5. For Ollama, wait for daemon /api/version readiness then pull/create model inside container
     if spec['framework'] == 'ollama':
         try:
-            prepare_ollama_model(spec, container_name, timeout=max(30, int(deadline - time.monotonic())))
+            wait_for_ollama_ready(container_name, int(spec['port']), max(5, int(deadline - time.monotonic())))
+            prepare_ollama_model(spec, container_name, timeout=max(30, int(deadline - time.monotonic())), ms_gguf_name=ms_gguf_name)
         except Exception as exc:
             run_quiet(docker_cmd('rm', '-f', container_name), timeout=15, env=docker_env())
             restored = False
@@ -850,11 +949,15 @@ def action_uninstall(req):
     deploy_id = req.get('expectedDeployId')
     purge = bool(req.get('purgeWeights'))
     container_name = f'opswharf-llm-{service_name}'
+    prev_name = f'{container_name}-prev'
     info = inspect_container(container_name)
     require(verify_managed_labels(info, service_name, deploy_id), 'container_mismatch')
     rc, _ = run_quiet(docker_cmd('rm', '-f', container_name), timeout=30, env=docker_env())
     if rc != 0 or inspect_container(container_name) is not None:
         return dict(status='manual_takeover', verified=False, containerRemoved=False, weightsPurged=False)
+
+    # 同步安全清理本服务非运行态残留 -prev
+    cleanup_stale_prev(prev_name, service_name)
 
     purged = False
     if purge:

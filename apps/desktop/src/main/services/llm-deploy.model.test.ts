@@ -160,4 +160,29 @@ describe('117 大模型纯模型校验与支持矩阵', () => {
     expect(llmSpecHash(spec, 'rev-a')).toBe(llmSpecHash(spec, 'rev-a'))
     expect(llmSpecHash(spec, 'rev-a')).not.toBe(llmSpecHash(spec, 'rev-b'))
   })
+
+  it('modelCacheRoot 严格限定在 $HOME 内，probe 前置阻断非法 hostTokenFile', () => {
+    expect(() =>
+      validateProbeParams({ connectionId: 'ssh-1', framework: 'ollama', modelCacheRoot: '/tmp/llm-cache' })
+    ).toThrow('$HOME')
+    expect(() =>
+      validateProbeParams({ connectionId: 'ssh-1', framework: 'ollama', modelCacheRoot: '/var/lib/llm' })
+    ).toThrow('$HOME')
+    expect(
+      validateProbeParams({ connectionId: 'ssh-1', framework: 'ollama', modelCacheRoot: '$HOME/.opswharf-llm' }).modelCacheRoot
+    ).toBe('$HOME/.opswharf-llm')
+
+    const tokenBad = assessLlmProbe(
+      healthyFacts({
+        tokenFile: { checked: true, path: '/home/ops/.hf_token', valid: false, reason: 'Token 文件校验失败（token_mode）' }
+      }),
+      validateProbeParams({
+        connectionId: 'ssh-1',
+        framework: 'vllm',
+        modelSource: 'huggingface',
+        hostTokenFile: '~/.hf_token'
+      })
+    )
+    expect(tokenBad.blockers.some((b) => b.includes('token_mode'))).toBe(true)
+  })
 })

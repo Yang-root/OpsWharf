@@ -48,6 +48,7 @@ export interface LlmProbeParams {
   minVramMiB?: number
   tensorParallelSize?: number
   hfMirror?: string
+  hostTokenFile?: string
 }
 
 export interface LlmProbeReport {
@@ -99,6 +100,12 @@ export interface LlmProbeReport {
     checked: boolean
     path: string | null
     exists: boolean | null
+    valid: boolean | null
+    reason: string | null
+  }
+  tokenFile?: {
+    checked: boolean
+    path: string | null
     valid: boolean | null
     reason: string | null
   }

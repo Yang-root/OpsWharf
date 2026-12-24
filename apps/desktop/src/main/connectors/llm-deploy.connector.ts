@@ -1,8 +1,7 @@
 import { sshDeploymentExecutor, type DeploymentExecutor } from './deployment-executor'
-import { connectSshClient } from './ssh.connector'
+import { connectSshClient, type SshTarget } from './ssh.connector'
 import program from './llm-deploy.py?raw'
-import { resolveSshTarget } from '../services/ssh.service'
-import { sshEvidence } from '../services/ssh-evidence'
+import { maskSensitive } from '../ai/mask'
 
 export const MAX_LLM_RECEIPT_BYTES = 32 * 1024
 
@@ -27,35 +26,29 @@ export interface LlmTemplateRequest {
   runtimeSecret?: { vllmApiKey?: string }
 }
 
-function sanitizeParsed(value: unknown, depth = 0): { data: unknown; suspicious: boolean } {
-  if (typeof value === 'string') {
-    const clean = sshEvidence(value, 2048)
-    return { data: clean.text, suspicious: clean.suspicious }
-  }
+function maskErrorFields(value: unknown, depth = 0): unknown {
   if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) {
-    return { data: value, suspicious: false }
+    return value
   }
-  if (depth > 6) return { data: null, suspicious: false }
+  if (typeof value === 'string') return value
+  if (depth > 6) return null
   if (Array.isArray(value)) {
-    let suspicious = false
-    const items = value.slice(0, 64).map((item) => {
-      const res = sanitizeParsed(item, depth + 1)
-      suspicious ||= res.suspicious
-      return res.data
-    })
-    return { data: items, suspicious }
+    return value.slice(0, 64).map((item) => maskErrorFields(item, depth + 1))
   }
   if (typeof value === 'object') {
-    let suspicious = false
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 64)) {
-      const res = sanitizeParsed(v, depth + 1)
-      suspicious ||= res.suspicious
-      out[k] = res.data
+      // 仅对错误摘要做凭据脱敏，不误伤合法路径（如 /home/ops_admin/.opswharf-llm）或状态码（如 token_mode）；
+      // 远端自由文本（tailSummary / sampleOutputPreview）由 Service 层定点经 sshEvidence() 隔离。
+      if (k === 'error' && typeof v === 'string') {
+        out[k] = maskSensitive(v).slice(0, 512)
+      } else {
+        out[k] = maskErrorFields(v, depth + 1)
+      }
     }
-    return { data: out, suspicious }
+    return out
   }
-  return { data: null, suspicious: false }
+  return null
 }
 
 /** 固定通过 `/usr/bin/python3 -I -c` 与 stdin JSON 执行模板，绝不拼接 shell 或经 argv 传密钥。 */
@@ -64,7 +57,7 @@ export async function runLlmTemplate(
   request: LlmTemplateRequest,
   timeoutMs: number,
   signal: AbortSignal
-): Promise<{ data: Record<string, unknown>; suspicious: boolean }> {
+): Promise<Record<string, unknown>> {
   const result = await executor.run(
     '/usr/bin/python3',
     ['-I', '-c', program],
@@ -94,23 +87,21 @@ export async function runLlmTemplate(
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('大模型部署模板回执结构无效')
   }
-  const sanitized = sanitizeParsed(parsed)
-  const data = sanitized.data as Record<string, unknown>
+  const data = maskErrorFields(parsed) as Record<string, unknown>
   if (result.exitCode !== 0 && !data.status) {
     throw new Error('大模型部署模板执行失败，请核对目标主机环境与权限')
   }
-  return { data, suspicious: sanitized.suspicious }
+  return data
 }
 
+/** Connector 层严格单向依赖：仅接收 Service 层已解析并核验过修订的 SshTarget。 */
 export async function invokeLlmHostTemplate(
-  connectionId: string,
-  revision: string,
+  target: SshTarget,
   request: LlmTemplateRequest,
   timeoutMs: number,
   signal: AbortSignal
-): Promise<{ data: Record<string, unknown>; suspicious: boolean }> {
+): Promise<Record<string, unknown>> {
   signal.throwIfAborted()
-  const { target } = await resolveSshTarget(connectionId, revision)
   const client = await connectSshClient(target).catch(() => {
     throw new Error('SSH 连接失败，请核对连接管理中的目标、主机密钥与凭据')
   })

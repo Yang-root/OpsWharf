@@ -106,7 +106,8 @@ export function createLlmDeployTools({
           minDiskGiB: { type: 'integer', minimum: 1, maximum: 10000 },
           minVramMiB: { type: 'integer', minimum: 512, maximum: 1048576 },
           tensorParallelSize: { type: 'integer', minimum: 1, maximum: 16, description: '仅 vLLM，核对不超过实测 GPU 数量' },
-          hfMirror: { type: 'string', description: '仅允许内置白名单 HTTPS 镜像站点（如 https://hf-mirror.com）' }
+          hfMirror: { type: 'string', description: '仅允许内置白名单 HTTPS 镜像站点（如 https://hf-mirror.com）' },
+          hostTokenFile: { type: 'string', description: '可选前置校验远端 $HOME 内既有 0600 私有仓库 token 文件' }
         }
       },
       handler: guarded('ops_llm_probe', async (input) => {

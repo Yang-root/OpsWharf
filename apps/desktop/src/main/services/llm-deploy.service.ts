@@ -16,6 +16,7 @@ import type {
   LlmVerifySummary
 } from '../../shared/api'
 import { invokeLlmHostTemplate } from '../connectors/llm-deploy.connector'
+import type { SshTarget } from '../connectors/ssh.connector'
 import {
   archiveLlmSpecVersion,
   getLlmDeployRecord,
@@ -51,6 +52,7 @@ import {
   validateProbeParams,
   type ProbeFacts
 } from './llm-deploy.model'
+import { sshEvidence } from './ssh-evidence'
 import { resolveSshTarget } from './ssh.service'
 import { closeManagedTunnel, isManagedTunnelActive, openManagedTunnel } from './tunnel.service'
 
@@ -97,22 +99,33 @@ function storePlan(entry: Omit<StoredLlmPlan, 'plan'> & { plan: Omit<LlmDeployPl
 
 async function resolveTarget(connectionId: string, revision: string) {
   if (!revision) throw new Error('缺少授权连接修订，请重新选择 SSH 任务范围')
-  const { connection } = await resolveSshTarget(connectionId, revision)
+  const { connection, target } = await resolveSshTarget(connectionId, revision)
   return {
     connection,
+    target,
     targetRev: deployTargetRevision(connection)
   }
 }
 
-function parseVerifySummary(data: Record<string, unknown>): LlmVerifySummary {
+function parseVerifySummary(data: Record<string, unknown>): { summary: LlmVerifySummary; suspicious: boolean } {
   const raw = (data.verify && typeof data.verify === 'object' ? data.verify : data) as Record<string, unknown>
+  let preview: string | null = null
+  let suspicious = false
+  if (typeof raw.sampleOutputPreview === 'string' && raw.sampleOutputPreview) {
+    const clean = sshEvidence(raw.sampleOutputPreview, 128)
+    preview = clean.text || null
+    suspicious = clean.suspicious
+  }
   return {
-    containerRunning: raw.containerRunning === true,
-    modelsEndpointOk: raw.modelsEndpointOk === true,
-    expectedModelPresent: raw.expectedModelPresent === true,
-    inferenceOk: raw.inferenceOk === true,
-    latencyMs: typeof raw.latencyMs === 'number' && Number.isFinite(raw.latencyMs) ? raw.latencyMs : null,
-    sampleOutputPreview: typeof raw.sampleOutputPreview === 'string' && raw.sampleOutputPreview ? raw.sampleOutputPreview : null
+    suspicious,
+    summary: {
+      containerRunning: raw.containerRunning === true,
+      modelsEndpointOk: raw.modelsEndpointOk === true,
+      expectedModelPresent: raw.expectedModelPresent === true,
+      inferenceOk: raw.inferenceOk === true,
+      latencyMs: typeof raw.latencyMs === 'number' && Number.isFinite(raw.latencyMs) ? raw.latencyMs : null,
+      sampleOutputPreview: preview
+    }
   }
 }
 
@@ -125,6 +138,7 @@ function asProbeFacts(data: Record<string, unknown>): ProbeFacts {
   const port = (data.port ?? {}) as Record<string, unknown>
   const network = (data.network ?? {}) as Record<string, unknown>
   const offlineDir = (data.offlineDir ?? {}) as Record<string, unknown>
+  const tokenFile = (data.tokenFile ?? {}) as Record<string, unknown>
   const devices = Array.isArray(gpu.devices)
     ? gpu.devices
         .filter((d): d is Record<string, unknown> => Boolean(d) && typeof d === 'object')
@@ -183,7 +197,17 @@ function asProbeFacts(data: Record<string, unknown>): ProbeFacts {
       exists: typeof offlineDir.exists === 'boolean' ? offlineDir.exists : null,
       valid: typeof offlineDir.valid === 'boolean' ? offlineDir.valid : null,
       reason: typeof offlineDir.reason === 'string' ? offlineDir.reason : null
-    }
+    },
+    ...(tokenFile.checked === true
+      ? {
+          tokenFile: {
+            checked: true,
+            path: typeof tokenFile.path === 'string' ? tokenFile.path : null,
+            valid: typeof tokenFile.valid === 'boolean' ? tokenFile.valid : null,
+            reason: typeof tokenFile.reason === 'string' ? tokenFile.reason : null
+          }
+        }
+      : {})
   }
 }
 
@@ -194,10 +218,9 @@ export async function probeLlmHost(
   serviceNameForPortOwnership?: string
 ): Promise<LlmProbeReport> {
   const params = validateProbeParams(rawInput)
-  await resolveTarget(params.connectionId, revision)
-  const { data } = await invokeLlmHostTemplate(
-    params.connectionId,
-    revision,
+  const { target } = await resolveTarget(params.connectionId, revision)
+  const data = await invokeLlmHostTemplate(
+    target,
     {
       action: 'probe',
       spec: {
@@ -207,6 +230,7 @@ export async function probeLlmHost(
         offlineModelDir: params.offlineModelDir,
         modelCacheRoot: params.modelCacheRoot,
         hfMirror: params.hfMirror,
+        ...(params.hostTokenFile ? { hostTokenFile: params.hostTokenFile } : {}),
         ...(serviceNameForPortOwnership ? { serviceName: serviceNameForPortOwnership } : {})
       }
     },
@@ -242,7 +266,7 @@ async function resolveVerifiedRollbackSpec(
       row.serviceName === serviceName &&
       row.version === rollbackVersion
   )
-  if (!prior || prior.deployStatus !== 'succeeded' || prior.healthStatus !== 'passed') {
+  if (!prior || prior.healthStatus !== 'passed' || !['succeeded', 'stopped'].includes(prior.deployStatus)) {
     throw new Error('指定的回滚版本缺少已通过健康验收的历史成功记录')
   }
   const archived = await readLlmSpecVersion(connectionId, serviceName, rollbackVersion)
@@ -254,6 +278,48 @@ async function resolveVerifiedRollbackSpec(
     throw new Error('回滚归档与历史回执或当前目标修订不匹配，拒绝恢复')
   }
   return archived.spec
+}
+
+async function assertLatestServiceRecord(
+  connectionId: string,
+  serviceName: string,
+  record: LlmDeployRecord,
+  actionLabel: string
+): Promise<void> {
+  const sameService = (await listLlmDeployRecords(200)).filter(
+    (row) => row.connectionId === connectionId && row.serviceName === serviceName
+  )
+  const newer = sameService.find((row) => row.version > record.version)
+  if (newer) {
+    throw new Error(
+      `仅允许对服务最新部署执行${actionLabel}，当前记录 v${record.version} 已非最新（最新为 v${newer.version}，deployId=${newer.id}）`
+    )
+  }
+}
+
+async function supersedeOlderDeployments(
+  connectionId: string,
+  serviceName: string,
+  activeDeployId: string,
+  activeVersion: number
+): Promise<void> {
+  const older = (await listLlmDeployRecords(200)).filter(
+    (row) =>
+      row.connectionId === connectionId &&
+      row.serviceName === serviceName &&
+      row.id !== activeDeployId &&
+      row.deployStatus === 'succeeded'
+  )
+  for (const row of older) {
+    if (row.managedTunnelId) {
+      await closeManagedTunnel(row.managedTunnelId).catch(() => {})
+    }
+    row.deployStatus = 'stopped'
+    row.managedTunnelId = undefined
+    row.managedTunnelPort = undefined
+    row.summary = `已被同服务新版本 v${activeVersion} 替代，旧托管隧道已回收`
+    await saveLlmDeployRecord(row)
+  }
 }
 
 export async function planLlmDeploy(
@@ -275,7 +341,8 @@ export async function planLlmDeploy(
       ...(input.framework === 'vllm' && input.params.tensorParallelSize
         ? { tensorParallelSize: input.params.tensorParallelSize }
         : {}),
-      ...(input.hfMirror ? { hfMirror: input.hfMirror } : {})
+      ...(input.hfMirror ? { hfMirror: input.hfMirror } : {}),
+      ...(input.hostTokenFile ? { hostTokenFile: input.hostTokenFile } : {})
     },
     revision,
     signal,
@@ -387,7 +454,7 @@ async function runSingleDeployInLock(args: {
   connectionId: string
   connectionName: string
   env: Environment
-  revision: string
+  target: SshTarget
   targetRev: string
   version: number
   planId: string
@@ -442,9 +509,8 @@ async function runSingleDeployInLock(args: {
 
   const evidenceRef = `llm:${randomUUID()}`
   try {
-    const { data } = await invokeLlmHostTemplate(
-      args.connectionId,
-      args.revision,
+    const data = await invokeLlmHostTemplate(
+      args.target,
       {
         action: 'pull_and_start',
         deployId,
@@ -460,7 +526,7 @@ async function runSingleDeployInLock(args: {
 
     const finishedAt = new Date().toISOString()
     const durationMs = Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt))
-    const verify = parseVerifySummary(data)
+    const { summary: verify } = parseVerifySummary(data)
 
     if (data.status === 'succeeded' && data.healthStatus === 'passed' && data.verified === true) {
       await archiveLlmSpecVersion(args.connectionId, args.spec.serviceName, {
@@ -476,6 +542,8 @@ async function runSingleDeployInLock(args: {
       record.durationMs = durationMs
       record.summary = `服务 ${args.spec.serviceName} v${args.version} 启动并通过 /v1/models 与测试推理验证（延迟 ${verify.latencyMs ?? '—'} ms）`
       await saveLlmDeployRecord(record)
+      // 新版本部署成功：回收同服务历史成功记录的旧托管隧道并置为历史 stopped 状态
+      await supersedeOlderDeployments(args.connectionId, args.spec.serviceName, deployId, args.version)
       return {
         record,
         restoredPrev: false,
@@ -670,7 +738,7 @@ export async function applyLlmDeploy(auth: LlmApplyAuthorization): Promise<LlmDe
       connectionId: entry.plan.connectionId,
       connectionName: entry.plan.connectionName,
       env: entry.plan.env,
-      revision: entry.plan.revision,
+      target: current.target,
       targetRev: entry.targetRev,
       version: entry.plan.version,
       planId: entry.plan.planId,
@@ -693,7 +761,7 @@ export async function applyLlmDeploy(auth: LlmApplyAuthorization): Promise<LlmDe
         connectionId: entry.plan.connectionId,
         connectionName: entry.plan.connectionName,
         env: entry.plan.env,
-        revision: entry.plan.revision,
+        target: current.target,
         targetRev: entry.targetRev,
         version: rollbackVersion,
         planId: entry.plan.planId,
@@ -727,12 +795,12 @@ export async function applyLlmDeploy(auth: LlmApplyAuthorization): Promise<LlmDe
 }
 
 async function loadScopedRecord(connectionId: string, deployId: string, revision: string) {
-  const { connection, targetRev } = await resolveTarget(connectionId, revision)
+  const { connection, target, targetRev } = await resolveTarget(connectionId, revision)
   const record = await getLlmDeployRecord(deployId)
   if (!record || record.connectionId !== connectionId || record.targetRevision !== targetRev) {
     throw new Error('部署记录不存在或目标连接修订已变化')
   }
-  return { connection, targetRev, record }
+  return { connection, target, targetRev, record }
 }
 
 export async function getLlmStatus(
@@ -794,14 +862,13 @@ export async function verifyLlmDeploy(
   revision: string,
   signal: AbortSignal
 ): Promise<LlmVerifyResult> {
-  const { record } = await loadScopedRecord(connectionId, deployId, revision)
+  const { target, record } = await loadScopedRecord(connectionId, deployId, revision)
   const vllmApiKey =
     record.spec.framework === 'vllm'
       ? (await getSecret(llmSecretId(deployId))) ?? undefined
       : undefined
-  const { data, suspicious } = await invokeLlmHostTemplate(
-    connectionId,
-    revision,
+  const data = await invokeLlmHostTemplate(
+    target,
     {
       action: 'verify',
       expectedDeployId: deployId,
@@ -811,7 +878,7 @@ export async function verifyLlmDeploy(
     45_000,
     signal
   )
-  const summaryInfo = parseVerifySummary(data)
+  const { summary: summaryInfo, suspicious } = parseVerifySummary(data)
   const ok =
     data.ok === true &&
     summaryInfo.containerRunning &&
@@ -840,10 +907,9 @@ export async function getLlmLogs(
   tail = 100
 ): Promise<LlmLogsSummary> {
   const boundedTail = assertPositiveInt(tail, 'tail', 20, 500) ?? 100
-  const { record } = await loadScopedRecord(connectionId, deployId, revision)
-  const { data, suspicious } = await invokeLlmHostTemplate(
-    connectionId,
-    revision,
+  const { target, record } = await loadScopedRecord(connectionId, deployId, revision)
+  const data = await invokeLlmHostTemplate(
+    target,
     {
       action: 'logs',
       expectedDeployId: deployId,
@@ -853,16 +919,18 @@ export async function getLlmLogs(
     20_000,
     signal
   )
+  const rawTail = typeof data.tailSummary === 'string' ? data.tailSummary : ''
+  const clean = sshEvidence(rawTail, 2048)
   return {
     deployId,
     serviceName: record.serviceName,
     lineCount: typeof data.lineCount === 'number' ? data.lineCount : 0,
     errorLines: typeof data.errorLines === 'number' ? data.errorLines : 0,
     oomDetected: data.oomDetected === true,
-    tailSummary: typeof data.tailSummary === 'string' ? data.tailSummary : '',
+    tailSummary: clean.text,
     evidenceRef: `llm:${randomUUID()}`,
     untrusted: true,
-    suspicious
+    suspicious: clean.suspicious
   }
 }
 
@@ -886,6 +954,7 @@ export async function stopLlmDeploy(
 ): Promise<LlmStopReceipt> {
   auth.check()
   const { connection, targetRev, record } = await loadScopedRecord(auth.connectionId, deployId, auth.revision)
+  await assertLatestServiceRecord(auth.connectionId, record.serviceName, record, '停止')
   if (record.deployStatus !== 'succeeded') {
     throw new Error(`当前部署状态为 ${record.deployStatus}，仅运行中的已成功部署允许停止`)
   }
@@ -916,6 +985,7 @@ export async function stopLlmDeploy(
 
   return withDeploymentLock(auth.connectionId, async () => {
     const current = await loadScopedRecord(auth.connectionId, deployId, auth.revision)
+    await assertLatestServiceRecord(auth.connectionId, current.record.serviceName, current.record, '停止')
     if (
       current.targetRev !== targetRev ||
       current.record.specHash !== record.specHash ||
@@ -930,9 +1000,8 @@ export async function stopLlmDeploy(
       tunnelClosed = await closeManagedTunnel(current.record.managedTunnelId).catch(() => false)
     }
     try {
-      const { data } = await invokeLlmHostTemplate(
-        auth.connectionId,
-        auth.revision,
+      const data = await invokeLlmHostTemplate(
+        current.target,
         {
           action: 'stop',
           expectedDeployId: deployId,
@@ -1056,7 +1125,7 @@ export async function rollbackLlmDeploy(
       connectionId: auth.connectionId,
       connectionName: connection.name,
       env: connection.env,
-      revision: auth.revision,
+      target: current.target,
       targetRev,
       version: lockedNextVersion,
       planId,
@@ -1076,9 +1145,12 @@ export async function rollbackLlmDeploy(
         ? `手动恢复至 v${rollbackVersion} 并重新验活通过`
         : '手动回滚未确认通过健康验收，请人工接管'
     }
+    // recovery 仅记录在原失败部署记录上；恢复部署成功时新回执不附带 recovery（满足 acp-outcome 强校验）
     current.record.recovery = recovery
     await saveLlmDeployRecord(current.record)
-    outcome.receipt.recovery = recovery
+    if (!passed) {
+      outcome.receipt.recovery = recovery
+    }
     return outcome.receipt
   })
 }
@@ -1090,6 +1162,7 @@ export async function uninstallLlmDeploy(
 ): Promise<LlmUninstallReceipt> {
   auth.check()
   const { connection, targetRev, record } = await loadScopedRecord(auth.connectionId, deployId, auth.revision)
+  await assertLatestServiceRecord(auth.connectionId, record.serviceName, record, '卸载')
   if (record.deployStatus === 'uninstalled') {
     throw new Error('该部署记录已处于已卸载状态')
   }
@@ -1123,6 +1196,7 @@ export async function uninstallLlmDeploy(
 
   return withDeploymentLock(auth.connectionId, async () => {
     const current = await loadScopedRecord(auth.connectionId, deployId, auth.revision)
+    await assertLatestServiceRecord(auth.connectionId, current.record.serviceName, current.record, '卸载')
     if (
       current.targetRev !== targetRev ||
       current.record.specHash !== record.specHash ||
@@ -1137,9 +1211,8 @@ export async function uninstallLlmDeploy(
       tunnelClosed = await closeManagedTunnel(current.record.managedTunnelId).catch(() => false)
     }
     try {
-      const { data } = await invokeLlmHostTemplate(
-        auth.connectionId,
-        auth.revision,
+      const data = await invokeLlmHostTemplate(
+        current.target,
         {
           action: 'uninstall',
           expectedDeployId: deployId,
@@ -1246,6 +1319,7 @@ export async function registerLlmProvider(
   }
 
   const { connection, targetRev, record } = await loadScopedRecord(auth.connectionId, deployId, auth.revision)
+  await assertLatestServiceRecord(auth.connectionId, record.serviceName, record, '接入 059')
   if (record.deployStatus !== 'succeeded' || record.healthStatus !== 'passed') {
     throw new Error('仅允许将已运行且通过健康验收的大模型部署接入 059 多模型配置')
   }
@@ -1306,6 +1380,7 @@ export async function registerLlmProvider(
 
   return withDeploymentLock(auth.connectionId, async () => {
     const current = await loadScopedRecord(auth.connectionId, deployId, auth.revision)
+    await assertLatestServiceRecord(auth.connectionId, current.record.serviceName, current.record, '接入 059')
     if (
       current.targetRev !== targetRev ||
       current.record.specHash !== record.specHash ||
@@ -1337,8 +1412,9 @@ export async function registerLlmProvider(
     })
 
     const baseURL = `http://127.0.0.1:${tunnel.localPort}/v1`
+    let saved: { updatedAt: string }
     try {
-      const saved = await aiModelSettingsService.saveManagedProvider(
+      saved = await aiModelSettingsService.saveManagedProvider(
         {
           providerId,
           label,
@@ -1359,16 +1435,27 @@ export async function registerLlmProvider(
           check: auth.check
         }
       )
+    } catch (err) {
+      await closeManagedTunnel(tunnel.id).catch(() => {})
+      throw err
+    }
 
-      if (activate) {
+    if (activate) {
+      try {
         await aiModelSettingsService.activate(
           { providerId, modelId: current.record.spec.servedModelName },
           { revision: saved.updatedAt, check: auth.check }
         )
+      } catch (err) {
+        await closeManagedTunnel(tunnel.id).catch(() => {})
+        current.record.linkedProviderId = providerId
+        current.record.managedTunnelId = undefined
+        current.record.managedTunnelPort = undefined
+        await saveLlmDeployRecord(current.record)
+        throw new Error(
+          `提供商「${providerId}」已写入配置但未激活、托管隧道已关闭，请重新接入或在设置页核对（${err instanceof Error ? err.message : String(err)}）`
+        )
       }
-    } catch (err) {
-      await closeManagedTunnel(tunnel.id).catch(() => {})
-      throw err
     }
 
     current.record.linkedProviderId = providerId
