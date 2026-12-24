@@ -332,6 +332,9 @@ export function validateProbeParams(input: unknown): LlmProbeParams {
   }
   const hfMirror = assertHfMirror(raw.hfMirror)
   const hostTokenFile = assertHostTokenFile(raw.hostTokenFile)
+  if (hostTokenFile && framework === 'ollama') {
+    throw new Error('Ollama 私有权重不支持传入 hostTokenFile，请改用 offline 离线目录')
+  }
   return {
     connectionId,
     framework,
@@ -404,6 +407,9 @@ export function validatePlanInput(input: unknown): Omit<LlmPlanInput, 'bindHost'
   const bindHost = assertBindHost(raw.bindHost)
   const hfMirror = assertHfMirror(raw.hfMirror)
   const hostTokenFile = assertHostTokenFile(raw.hostTokenFile)
+  if (hostTokenFile && framework === 'ollama') {
+    throw new Error('Ollama 私有权重不支持传入 hostTokenFile，请改用 offline 离线目录')
+  }
   if (hostTokenFile && modelSource !== 'huggingface' && modelSource !== 'modelscope') {
     throw new Error('hostTokenFile 仅适用于 huggingface 或 modelscope 模型来源')
   }

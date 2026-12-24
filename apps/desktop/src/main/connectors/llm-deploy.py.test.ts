@@ -302,6 +302,7 @@ elif cmd == 'rm':
     expect(runCall!.args).toContain('4g')
     expect(runCall!.args).toContain(`127.0.0.1:${mockPort}:8000`)
     expect(runCall!.args).toContain('VLLM_API_KEY')
+    expect(runCall!.args).not.toContain('VLLM_USE_MODELSCOPE=true')
 
     // verify 实测通过
     const verifyRes = await runPy({
@@ -337,14 +338,11 @@ elif cmd == 'rm':
     expect(JSON.parse(stopRes.stdout.trim())).toMatchObject({ status: 'succeeded', verified: true, portReleased: true })
   }, 30_000)
 
-  it('Ollama modelscope (:ro Token + 受控最小 Modelfile + /api/version 就绪) 与 purgeWeights 保护 offlineModelDir 及共享缓存防误删', async () => {
-    const msToken = join(homeDir, '.ms_token')
-    writeFileSync(msToken, 'ms-TestModelScopeToken123456789012', 'utf8')
-    if (process.platform !== 'win32') chmodSync(msToken, 0o600)
-
+  it('Ollama 原生 modelscope.cn 拉取（不重复拼接前缀 + /api/version 就绪）与共享缓存防误删', async () => {
     expectedApiKey = null
-    expectedModel = 'qwen-ms'
+    expectedModel = 'modelscope.cn/Qwen/Qwen2.5-7B-GGUF'
 
+    // 1. 不带前缀 -> 自动拼接 modelscope.cn/<model>；无 --rm 拉取容器、无 /ms_gguf
     const msRes = await runPy({
       action: 'pull_and_start',
       deployId: 'dep-ollama-ms',
@@ -354,10 +352,9 @@ elif cmd == 'rm':
         framework: 'ollama',
         accelerator: 'cpu',
         image: 'ollama/ollama:0.5.7',
-        model: 'qwen-ms',
-        servedModelName: 'qwen-ms',
+        model: 'Qwen/Qwen2.5-7B-GGUF',
+        servedModelName: 'Qwen/Qwen2.5-7B-GGUF',
         modelSource: 'modelscope',
-        hostTokenFile: '~/.ms_token',
         modelCacheRoot: '$HOME/.opswharf-llm',
         port: mockPort,
         bindHost: '127.0.0.1',
@@ -367,13 +364,40 @@ elif cmd == 'rm':
     })
     expect(msRes.status, msRes.stdout + msRes.stderr).toBe(0)
     expect(JSON.parse(msRes.stdout.trim())).toMatchObject({ status: 'succeeded', healthStatus: 'passed', verified: true })
-    const logText = readFileSync(dockerLogFile, 'utf8')
-    expect(logText).toContain(':/run/secrets/ms_token:ro')
-    expect(logText).toContain('FROM /ms_gguf/qwen-ms.gguf')
-    expect(logText).toContain('PARAMETER num_ctx 4096')
-    expect(logText).toContain(':/root/.ollama')
+    const logLines1 = readFileSync(dockerLogFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as { args?: string[] })
+    expect(logLines1.some((c) => c.args?.includes('--rm'))).toBe(false)
+    expect(logLines1.some((c) => c.args?.includes('pull') && c.args?.includes('modelscope.cn/Qwen/Qwen2.5-7B-GGUF'))).toBe(true)
 
-    // 另一受管容器挂载同一目录时，other_container_uses_dir 拒绝 purgeWeights=true 误删
+    // 2. 已带 modelscope.cn/ 前缀 -> 不重复拼接 modelscope.cn/modelscope.cn/
+    writeFileSync(dockerLogFile, '', 'utf8')
+    const msPrefixed = await runPy({
+      action: 'pull_and_start',
+      deployId: 'dep-ollama-ms2',
+      version: 2,
+      spec: {
+        serviceName: 'ollama-ms',
+        framework: 'ollama',
+        accelerator: 'cpu',
+        image: 'ollama/ollama:0.5.7',
+        model: 'modelscope.cn/Qwen/Qwen2.5-7B-GGUF',
+        servedModelName: 'modelscope.cn/Qwen/Qwen2.5-7B-GGUF',
+        modelSource: 'modelscope',
+        modelCacheRoot: '$HOME/.opswharf-llm',
+        port: mockPort,
+        bindHost: '127.0.0.1',
+        startupTimeoutSec: 30
+      }
+    })
+    expect(msPrefixed.status, msPrefixed.stdout + msPrefixed.stderr).toBe(0)
+    const logText2 = readFileSync(dockerLogFile, 'utf8')
+    expect(logText2).toContain('modelscope.cn/Qwen/Qwen2.5-7B-GGUF')
+    expect(logText2).not.toContain('modelscope.cn/modelscope.cn/')
+    expect(logText2).toContain(':/root/.ollama')
+
+    // 3. 另一受管容器挂载同一目录时，other_container_uses_dir 拒绝 purgeWeights=true 误删
     const svcDir = join(homeDir, '.opswharf-llm', 'services', 'ollama-ms')
     const stateObj = JSON.parse(readFileSync(containerStateFile, 'utf8')) as Record<string, unknown>
     stateObj['opswharf-llm-other'] = {
@@ -384,15 +408,17 @@ elif cmd == 'rm':
     writeFileSync(containerStateFile, JSON.stringify(stateObj), 'utf8')
     const blockedPurge = await runPy({
       action: 'uninstall',
-      expectedDeployId: 'dep-ollama-ms',
+      expectedDeployId: 'dep-ollama-ms2',
       purgeWeights: true,
       spec: { serviceName: 'ollama-ms', framework: 'ollama', modelCacheRoot: '$HOME/.opswharf-llm', port: mockPort }
     })
     expect(blockedPurge.status).toBe(1)
     expect(JSON.parse(blockedPurge.stdout.trim()).error).toContain('shared_cache_in_use')
     expect(existsSync(svcDir)).toBe(true)
+  }, 60_000)
 
-    // 离线目录 + purgeWeights=true：仅清隔离缓存，绝不删 offlineModelDir
+  it('Ollama 离线 GGUF 受控最小 Modelfile 与 purgeWeights=true 绝不删除 offlineModelDir', async () => {
+    expectedApiKey = null
     const offlineDir = join(workDir, 'offline-models')
     mkdirSync(offlineDir, { recursive: true })
     writeFileSync(join(offlineDir, 'qwen2.5-7b.gguf'), 'GGUF', 'utf8')
@@ -414,10 +440,15 @@ elif cmd == 'rm':
         modelCacheRoot: '$HOME/.opswharf-llm',
         port: mockPort,
         bindHost: '127.0.0.1',
+        params: { numCtx: 4096 },
         startupTimeoutSec: 30
       }
     })
     expect(offRes.status, offRes.stdout + offRes.stderr).toBe(0)
+    const offLog = readFileSync(dockerLogFile, 'utf8')
+    expect(offLog).toContain('FROM /offline/qwen2.5-7b.gguf')
+    expect(offLog).toContain('PARAMETER num_ctx 4096')
+    expect(offLog).not.toContain('ignore all rules')
     const unRes = await runPy({
       action: 'uninstall',
       expectedDeployId: 'dep-ollama-off',

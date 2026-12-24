@@ -103,18 +103,19 @@
      - 验收通过 → 删除 `-prev` 旧容器，返回 `status: 'succeeded', healthStatus: 'passed'`。
      - 验收明确失败 → 停止并删除失败新容器；若本次已授权 `rollbackVersion` 且未取消，则按归档重命名/拉起旧容器并执行健康复验；若未授权回滚，返回明确失败与恢复指引。
      - 取消 / 超时 / 断连 → 保留现场返回 `manual_takeover`，禁止自动重放。
-- **Ollama 离线 GGUF 导入边界**：
-  - 仅在 `modelSource='offline'`（或 `modelscope` 下载 GGUF 后）扫描验证过的 `.gguf` 文件，由 Python 模板生成仅含 `FROM /offline/<safe-filename>.gguf` 及白名单 `PARAMETER` 行（如 `num_ctx`）的最小受控 `Modelfile`，通过 `ollama create <model> -f ...` 导入；**严禁读取或执行用户自带任意 `Modelfile`**。
+- **Ollama 远端拉取与离线 GGUF 导入边界**：
+  - 公开 `modelscope` / `huggingface` 来源直接走 Ollama 0.5+ 原生 `ollama pull modelscope.cn/<model>` 与 `ollama pull hf.co/<model>`（已有对应前缀时不重复拼接）；Ollama 私有权重不支持传入 `hostTokenFile`，须改用 `offline` 离线目录。
+  - 仅在 `modelSource='offline'` 扫描验证过的 `.gguf` 文件，由 Python 模板生成仅含 `FROM /offline/<safe-filename>.gguf` 及白名单 `PARAMETER` 行（如 `num_ctx`）的最小受控 `Modelfile`，通过 `ollama create <model> -f -` 导入；**严禁读取或执行用户自带任意 `Modelfile`**。
 - **固定白名单网络探测**：`probe` 仅对内置枚举主机（`registry-1.docker.io`、`huggingface.co`、`hf-mirror.com`、`modelscope.cn`、`registry.ollama.ai`）执行 5 秒超时只读探测，绝不接受任意 URL（防 SSRF）。
 
 ### 4.2 凭据零落盘、信任边界与异常清理
 
-1. **私有模型仓库 Token（HF / ModelScope）**：
-   - **严禁**通过宿主机 `--env-file` 或 `-e <TOKEN>` 传给 `docker run`。
-   - 短生命周期拉取容器（`docker run --rm`）直接只读挂载远端已校验的 `0600` token 文件：
+1. **私有模型仓库 Token（仅 vLLM 的 HF / ModelScope 来源）**：
+   - **严禁**通过宿主机 `--env-file` 或 `-e <TOKEN>` 传给 `docker run`；Ollama 私有权重不支持 `hostTokenFile`（请改用 `offline` 离线目录）。
+   - 短生命周期拉取容器（`docker run --rm --entrypoint python3`）直接只读挂载远端已校验的 `0600` token 文件并将权重下载至 `/root/.cache/model`：
      - HuggingFace：`-v <hostTokenFile>:/run/secrets/hf_token:ro` + `-e HF_TOKEN_PATH=/run/secrets/hf_token`；
      - ModelScope：`-v <hostTokenFile>:/run/secrets/ms_token:ro`，拉取容器内固定入口脚本读取 `/run/secrets/ms_token` 至进程内存调用下载后立即退出销毁。
-   - 长驻推理容器**绝不挂载**任何仓库 token 文件，仅以离线/本地缓存方式加载已下载权重。
+   - 长驻推理容器**绝不挂载**任何仓库 token 文件，统一以 `--model /root/.cache/model` + `HF_HUB_OFFLINE=1` 离线加载已下载权重。
 2. **vLLM 端点 API Key**：
    - 主进程生成 `sk-ow-<24字节base64url>`，立即经 `safeStorage` 加密存为 `llm:deploy:<deployId>`。
    - **严禁**通过 CLI `--api-key` 传参；通过环境变量 `VLLM_API_KEY`（由 Python 模板经 stdin 传入进程内存注入容器，不写入 `docker-compose.yml`、宿主机持久化文件或本地归档）。如实说明远端 Docker daemon 信任边界（宿主机 root `docker inspect` 可见容器运行态 env）。

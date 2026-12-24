@@ -184,5 +184,29 @@ describe('117 大模型纯模型校验与支持矩阵', () => {
       })
     )
     expect(tokenBad.blockers.some((b) => b.includes('token_mode'))).toBe(true)
+
+    // Ollama 私有权重不支持传入 hostTokenFile（无论 huggingface 或 modelscope）
+    expect(() =>
+      validatePlanInput({
+        connectionId: 'ssh-1',
+        serviceName: 'ollama-priv',
+        framework: 'ollama',
+        model: 'Qwen/Qwen2.5-7B-GGUF',
+        modelSource: 'modelscope',
+        port: 11434,
+        hostTokenFile: '~/.ms_token'
+      })
+    ).toThrow('Ollama 私有权重不支持传入 hostTokenFile')
+    expect(() =>
+      validatePlanInput({
+        connectionId: 'ssh-1',
+        serviceName: 'ollama-priv-hf',
+        framework: 'ollama',
+        model: 'Qwen/Qwen2.5-7B-GGUF',
+        modelSource: 'huggingface',
+        port: 11434,
+        hostTokenFile: '~/.hf_token'
+      })
+    ).toThrow('Ollama 私有权重不支持传入 hostTokenFile')
   })
 })

@@ -91,6 +91,12 @@ def run_quiet(argv, timeout=60, env=None):
             pass
         reader.join(timeout=1.0)
         raise
+    finally:
+        if proc.stderr is not None:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
 
 
 def run_capture(argv, timeout=20, env=None, stdin_bytes=None):
@@ -426,8 +432,12 @@ def check_health_once(port, expected_model, api_key=None):
         return dict(modelsEndpointOk=False, expectedModelPresent=False, inferenceOk=False, latencyMs=None, sampleOutputPreview=None)
     items = data.get('data') if isinstance(data.get('data'), list) else []
     model_ids = [str(item.get('id', '')) for item in items if isinstance(item, dict)]
-    matched = any(mid == expected_model or mid.startswith(expected_model + ':') for mid in model_ids)
-    if not matched:
+    candidates = [expected_model, f'hf.co/{expected_model}', f'modelscope.cn/{expected_model}']
+    matched_id = next(
+        (mid for mid in model_ids if any(mid == c or mid.startswith(c + ':') for c in candidates)),
+        None
+    )
+    if not matched_id:
         return dict(modelsEndpointOk=True, expectedModelPresent=False, inferenceOk=False, latencyMs=None, sampleOutputPreview=None)
     start = time.monotonic()
     st2, res2 = http_json(
@@ -435,7 +445,7 @@ def check_health_once(port, expected_model, api_key=None):
         'POST',
         '/v1/chat/completions',
         body={
-            'model': expected_model,
+            'model': matched_id,
             'messages': [{'role': 'user', 'content': 'Reply with OK.'}],
             'max_tokens': 8,
             'temperature': 0,
@@ -580,39 +590,6 @@ def prepull_vllm_weights(spec, cache_dir, token_path, timeout):
         raise RuntimeError('model_pull_failed:' + redact_preview(err, 160))
 
 
-def prepull_ollama_modelscope(spec, service_dir, token_path, timeout):
-    """Download ModelScope GGUF into service-isolated subdir using short-lived --rm container with :ro token mount."""
-    ms_dir = service_dir / 'ms-gguf'
-    ms_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
-    model = spec['model']
-    argv = docker_cmd(
-        'run', '--rm',
-        '--security-opt', 'no-new-privileges:true',
-        '-v', f'{ms_dir}:/ms_out'
-    )
-    if token_path:
-        argv.extend(['-v', f'{token_path}:/run/secrets/ms_token:ro'])
-        py = (
-            'import pathlib, sys; '
-            'from modelscope.hub.api import HubApi; '
-            'from modelscope import snapshot_download; '
-            'HubApi().login(pathlib.Path("/run/secrets/ms_token").read_text().strip()); '
-            'snapshot_download(sys.argv[1], allow_patterns=["*.gguf"], local_dir="/ms_out")'
-        )
-    else:
-        py = 'import sys; from modelscope import snapshot_download; snapshot_download(sys.argv[1], allow_patterns=["*.gguf"], local_dir="/ms_out")'
-    argv.extend(['--entrypoint', 'python3', spec['image'], '-c', py, model])
-    code, err = run_quiet(argv, timeout=timeout, env=docker_env())
-    if code != 0:
-        raise RuntimeError('ollama_modelscope_pull_failed:' + redact_preview(err, 160))
-    ggufs = [
-        p for p in sorted(ms_dir.iterdir())
-        if p.is_file() and not p.is_symlink() and GGUF_NAME_RE.match(p.name)
-    ]
-    require(len(ggufs) > 0, 'modelscope_gguf_missing')
-    return ms_dir, ggufs[0].name
-
-
 def build_run_args(spec, deploy_id, version, service_dir, container_name):
     framework = spec['framework']
     service_name = spec['serviceName']
@@ -643,9 +620,6 @@ def build_run_args(spec, deploy_id, version, service_dir, container_name):
         if spec['modelSource'] == 'offline':
             offline_path = safe_dir_path(spec['offlineModelDir'], allow_create=False)
             argv.extend(['-v', f'{offline_path}:/offline:ro'])
-        elif spec['modelSource'] == 'modelscope':
-            ms_dir = service_dir / 'ms-gguf'
-            argv.extend(['-v', f'{ms_dir}:/ms_gguf:ro'])
         if params.get('keepAlive') is not None:
             argv.extend(['-e', f'OLLAMA_KEEP_ALIVE={params["keepAlive"]}'])
         if params.get('numParallel') is not None:
@@ -669,8 +643,6 @@ def build_run_args(spec, deploy_id, version, service_dir, container_name):
         model_arg = '/offline'
     else:
         argv.extend(['-e', 'HF_HUB_OFFLINE=1'])
-        if spec['modelSource'] == 'modelscope':
-            argv.extend(['-e', 'VLLM_USE_MODELSCOPE=true'])
         model_arg = '/root/.cache/model'
 
     argv.append(spec['image'])
@@ -688,19 +660,14 @@ def build_run_args(spec, deploy_id, version, service_dir, container_name):
     return argv
 
 
-def prepare_ollama_model(spec, container_name, timeout, ms_gguf_name=None):
+def prepare_ollama_model(spec, container_name, timeout):
     source = spec['modelSource']
     model = spec['model']
     params = spec.get('params') or {}
-    if source == 'offline' or source == 'modelscope':
-        if source == 'offline':
-            offline_info = validate_offline_dir(spec.get('offlineModelDir'), 'ollama')
-            require(offline_info.get('valid') and offline_info.get('gguf'), 'offline_gguf')
-            gguf_path = f'/offline/{offline_info["gguf"]}'
-        else:
-            require(ms_gguf_name and GGUF_NAME_RE.match(ms_gguf_name), 'modelscope_gguf')
-            gguf_path = f'/ms_gguf/{ms_gguf_name}'
-        lines = [f'FROM {gguf_path}']
+    if source == 'offline':
+        offline_info = validate_offline_dir(spec.get('offlineModelDir'), 'ollama')
+        require(offline_info.get('valid') and offline_info.get('gguf'), 'offline_gguf')
+        lines = [f'FROM /offline/{offline_info["gguf"]}']
         if params.get('numCtx'):
             lines.append(f'PARAMETER num_ctx {int(params["numCtx"])}')
         modelfile = ('\n'.join(lines) + '\n').encode('utf-8')
@@ -713,9 +680,12 @@ def prepare_ollama_model(spec, container_name, timeout, ms_gguf_name=None):
         if code != 0:
             raise RuntimeError('ollama_create_failed:' + redact_preview(err, 160))
         return
-    target_ref = model
-    if source == 'huggingface' and not model.startswith('hf.co/'):
-        target_ref = f'hf.co/{model}'
+    if source == 'modelscope':
+        target_ref = model if model.startswith('modelscope.cn/') else f'modelscope.cn/{model}'
+    elif source == 'huggingface':
+        target_ref = model if model.startswith('hf.co/') else f'hf.co/{model}'
+    else:
+        target_ref = model
     code, err = run_quiet(docker_cmd('exec', container_name, 'ollama', 'pull', target_ref), timeout=timeout, env=docker_env())
     if code != 0:
         raise RuntimeError('ollama_pull_failed:' + redact_preview(err, 160))
@@ -758,8 +728,7 @@ def action_pull_and_start(req):
         return dict(status='failed', healthStatus='skipped', healthFailureConfirmed=True, phase='pull_image',
                     error='镜像拉取失败：' + redact_preview(err, 160))
 
-    # 2. Pre-pull weights using ephemeral --rm container (isolating :ro token)
-    ms_gguf_name = None
+    # 2. Pre-pull weights for vLLM using ephemeral --rm container (isolating :ro token)
     if spec['framework'] == 'vllm' and spec['modelSource'] != 'offline':
         cache_dir = service_dir / 'cache'
         cache_dir.mkdir(parents=True, exist_ok=True, mode=0o750)
@@ -768,12 +737,6 @@ def action_pull_and_start(req):
         except Exception as exc:
             return dict(status='failed', healthStatus='skipped', healthFailureConfirmed=True, phase='pull_model',
                         error='模型权重拉取失败：' + redact_preview(str(exc), 160))
-    elif spec['framework'] == 'ollama' and spec['modelSource'] == 'modelscope':
-        try:
-            _, ms_gguf_name = prepull_ollama_modelscope(spec, service_dir, token_path, timeout=max(30, int(deadline - time.monotonic())))
-        except Exception as exc:
-            return dict(status='failed', healthStatus='skipped', healthFailureConfirmed=True, phase='pull_model',
-                        error='Ollama ModelScope GGUF 拉取失败：' + redact_preview(str(exc), 160))
 
     # 3. Stop & rename previous managed container to free port & VRAM
     had_prev = False
@@ -801,7 +764,7 @@ def action_pull_and_start(req):
     if spec['framework'] == 'ollama':
         try:
             wait_for_ollama_ready(container_name, int(spec['port']), max(5, int(deadline - time.monotonic())))
-            prepare_ollama_model(spec, container_name, timeout=max(30, int(deadline - time.monotonic())), ms_gguf_name=ms_gguf_name)
+            prepare_ollama_model(spec, container_name, timeout=max(30, int(deadline - time.monotonic())))
         except Exception as exc:
             run_quiet(docker_cmd('rm', '-f', container_name), timeout=15, env=docker_env())
             restored = False
