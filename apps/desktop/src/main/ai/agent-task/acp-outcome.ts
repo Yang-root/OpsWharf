@@ -9,7 +9,8 @@ const deploymentActions = new Set([
   'ops_k8s_scale_deployment', 'ops_k8s_update_image', 'ops_k8s_rollback_deployment',
   'ops_env_init_apply', 'ops_deploy_execute', 'ops_deploy_rollback',
   'ops_docker_deploy', 'ops_release_deploy', 'ops_release_promote',
-  'ops_release_rollback', 'ops_release_batch'
+  'ops_release_rollback', 'ops_release_batch',
+  'ops_llm_apply', 'ops_llm_stop', 'ops_llm_rollback', 'ops_llm_uninstall', 'ops_llm_register_provider'
 ])
 
 /** Summarize actual item receipts by input position. Never echo remote messages or names. */
@@ -49,8 +50,11 @@ export function acpToolFailure(name: string, result: unknown): string | undefine
   }
   if (['ops_file_apply','ops_sftp_write','ops_file_restore'].includes(name) && !fileReceipt(name,result))
     return '文件缺少写后回读校验值，需核对原目标和备份'
-  if (name === 'ops_deploy_verify' && data.ok !== true) return '缺少部署复验成功回执'
-  if (['ops_docker_deploy','ops_deploy_execute','ops_deploy_rollback'].includes(name) &&
+  if ((name === 'ops_deploy_verify' || name === 'ops_llm_verify') && data.ok !== true) return '缺少部署复验成功回执'
+  if (['ops_llm_stop', 'ops_llm_uninstall', 'ops_llm_register_provider'].includes(name) &&
+      (data.status !== 'succeeded' || data.verified !== true))
+    return '大模型受控变更未确认完成或缺少核验回执'
+  if (['ops_docker_deploy','ops_deploy_execute','ops_deploy_rollback','ops_llm_apply','ops_llm_rollback'].includes(name) &&
       (data.healthStatus !== 'passed' || data.recovery))
     return '部署健康检查未通过或已进入恢复流程，不能确认本次发布成功'
   if (name === 'ops_runbook_run' && data.status !== 'succeeded') return '手册尚未验证成功，请核对步骤回执'

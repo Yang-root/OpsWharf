@@ -64,6 +64,7 @@ describe('工具聚合注册', () => {
       maintenance: 13,
       modules: 5,
       loadBalancing: 7,
+      llmDeploy: 10,
       docker: 15,
       kubernetes: 9,
       k8sGraph: 9,
@@ -89,7 +90,7 @@ describe('工具聚合注册', () => {
     const names = tools.map((tool) => tool.name)
     expect(names).toEqual([...EXPECTED_TOOL_ORDER])
     expect(new Set(names).size).toBe(names.length)
-    expect(names.length).toBe(115)
+    expect(names.length).toBe(125)
     expect(tools.filter(t=>t.write).map(t=>t.name).sort()).toEqual([...DENIABLE_WRITE_TOOLS].sort())
   })
 })

@@ -7,6 +7,29 @@ it('Kubernetes 计划不开放写入，明确纳管时仍要求审批', () => {
   expect(buildAgentTaskContract({ text:'查看 k8s 状态' }).promptBlock).toContain('禁止读取 kubeconfig')
 })
 
+it('大模型部署意图正确路由，计划与禁止卸载/接入保持只读', () => {
+  for (const text of [
+    '请生成 Ollama 部署计划',
+    '只要 vLLM 大模型部署预览',
+    '检查一下大模型状态，不要卸载',
+    '查看推理服务，不要接入模型'
+  ]) {
+    expect(analyzeAgentIntent(text).readOnlyLocked).toBe(true)
+  }
+  for (const text of [
+    '请部署 vLLM 大模型',
+    '请卸载 Ollama 推理服务',
+    '将已部署的 Ollama 大模型接入模型设置'
+  ]) {
+    const intent = analyzeAgentIntent(text)
+    expect(intent.domain).toBe('release')
+    expect(intent.mode).toBe('change')
+  }
+  const block = buildAgentTaskContract({ text: '帮我部署 Ollama 大模型并接入模型设置' }).promptBlock
+  expect(block).toContain('ops_llm_probe')
+  expect(block).toContain('ops_llm_register_provider')
+})
+
 it('生成部署计划时禁止写入，明确安装或执行时仍需审批', () => {
   for (const text of ['请生成 Docker 部署计划', '只要 Compose 部署预览', '给我 Docker 初始化计划，先不安装', '配置 Docker，不执行']) {
     expect(analyzeAgentIntent(text).readOnlyLocked).toBe(true)

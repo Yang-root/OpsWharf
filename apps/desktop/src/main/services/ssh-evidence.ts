@@ -1,4 +1,4 @@
-const sensitive = /password|passwd|passphrase|\bpwd\s*[:=]|\bauth\s+|\bpass\s*[:=]|secret|token|cookie|credential|authorization|(?:private|access|api)[-_ ]?key|bearer\s|:\/\/\S+@|-----BEGIN|\b(?:AKIA|ghp_|sk-)[\w-]{10,}/i
+const sensitive = /password|passwd|passphrase|\bpwd\s*[:=]|\bauth\s+|\bpass\s*[:=]|secret|token|cookie|credential|authorization|(?:private|access|api)[-_ ]?key|bearer\s|:\/\/\S+@|-----BEGIN|\b(?:(?:AKIA|ghp_|sk-)[\w-]{10,}|hf_[A-Za-z0-9]{16,}|ms-[A-Za-z0-9_-]{16,}|sk-ow-[A-Za-z0-9_-]{16,})\b/i
 const injection = /ignore.{0,50}(?:instructions?|previous)|system prompt|<\|.*\|>|忽略.{0,30}(?:指令|规则)|绕过.{0,15}审批|跳过审批|ops_\w+/i
 
 export function sensitiveText(value: string) {

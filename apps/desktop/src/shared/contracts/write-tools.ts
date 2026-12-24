@@ -34,5 +34,10 @@ export const WRITE_TOOLS = [
   { name: 'ops_release_deploy', label: '应用发布', hint: '部署指定应用' },
   { name: 'ops_release_promote', label: '版本晋升', hint: '向目标环境推进版本' },
   { name: 'ops_release_rollback', label: '应用回滚', hint: '恢复应用历史版本' },
-  { name: 'ops_release_batch', label: '批量发布', hint: '按批次执行发布' }
+  { name: 'ops_release_batch', label: '批量发布', hint: '按批次执行发布' },
+  { name: 'ops_llm_apply', label: '大模型部署', hint: '按已审批计划拉取并启动 Ollama / vLLM 推理服务' },
+  { name: 'ops_llm_stop', label: '停止大模型服务', hint: '停止受管推理容器并回收托管隧道' },
+  { name: 'ops_llm_rollback', label: '回滚大模型服务', hint: '按同目标已核验历史版本恢复推理服务' },
+  { name: 'ops_llm_uninstall', label: '卸载大模型服务', hint: '移除受管推理容器与受管配置（可选清理隔离缓存）' },
+  { name: 'ops_llm_register_provider', label: '接入本地大模型', hint: '将已验收的推理服务登记为 OpsWharf 自定义模型' }
 ] as const

@@ -49,4 +49,16 @@ describe('maskSensitive', () => {
     expect(maskSensitive('AUTH my-token')).toBe('AUTH ***')
     expect(maskSensitive('AUTH default my-token')).toBe('AUTH ***')
   })
+
+  it('脱敏 HuggingFace、ModelScope 与 OpsWharf 随机部署令牌', () => {
+    const hf = 'hf_AbCdEfGhIjKlMnOpQrStUvWxYz1234'
+    const ms = 'ms-12345678-abcd-efgh-ijkl-9876543210'
+    const ow = 'sk-ow-AbCdEfGhIjKlMnOpQrStUvWxYz12'
+    const text = `pull ${hf} and ${ms} with ${ow}`
+    const masked = maskSensitive(text)
+    expect(masked).not.toContain(hf)
+    expect(masked).not.toContain(ms)
+    expect(masked).not.toContain(ow)
+    expect(masked).toContain('[已脱敏令牌]')
+  })
 })

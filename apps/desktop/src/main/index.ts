@@ -1,4 +1,5 @@
 import { recoverRunbooks } from './models/runbook.repository'
+import { recoverInterruptedLlmDeployments } from './models/llm-deploy.repository'
 import { configureScheduledAnalysis } from './services/scheduled-analysis'
 import { mkdirSync } from 'node:fs'
 import { supportsNode, recordNode } from './models/inspection-node.repository'
@@ -185,6 +186,7 @@ else void app.whenReady().then(async () => {
   registerWorkflowController(ipc)
   registerTaskHistoryController(ipc)
   await recoverRunbooks().catch(() => console.error('手册历史恢复失败，请检查本地记录'))
+  await recoverInterruptedLlmDeployments().catch(() => console.error('大模型部署历史恢复失败，请检查本地记录'))
   registerRunbookController(ipc)
   registerReleaseController(ipc)
   registerDockerController(ipc)

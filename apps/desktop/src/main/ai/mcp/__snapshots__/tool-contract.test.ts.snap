@@ -1031,5 +1031,101 @@ exports[`保持拆分前的工具顺序、名称、读写标记、说明与完�
     ],
     "write": true,
   },
+  {
+    "hash": "e6a8ca3bc77a76ee3449b87923d2c709f33ba82c8cb4af8865dc65d42f427504",
+    "name": "ops_llm_probe",
+    "required": [
+      "connectionId",
+      "framework",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "928ece39260a91b84e7e9205f7216e0e83512e2c4852c4d24f31a02c608e4bb6",
+    "name": "ops_llm_plan",
+    "required": [
+      "connectionId",
+      "serviceName",
+      "framework",
+      "model",
+      "modelSource",
+      "port",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "d7d7adf38119aa3bd10f69c21611cf461e3653899f499f5867197aad2d6a7f4f",
+    "name": "ops_llm_apply",
+    "required": [
+      "connectionId",
+      "planId",
+      "planHash",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "fa6729397244d263caa449263eea5a01bcc0a12c4aac1510ca3a3c345ca3a989",
+    "name": "ops_llm_status",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "f16c8e8df080a37adf21eb4bfbcef81191def9afbdb0ae3fe379412bee26a01d",
+    "name": "ops_llm_verify",
+    "required": [
+      "connectionId",
+      "deployId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "b08393a1959bb9d6c39b1e34a46f79514c3d3265b74fdbe41bbad3dcc571b743",
+    "name": "ops_llm_logs",
+    "required": [
+      "connectionId",
+      "deployId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "e4ca43b358b6572c9c6333dcf79f28a8830c5993df44cc80c5ec92b4c5078677",
+    "name": "ops_llm_stop",
+    "required": [
+      "connectionId",
+      "deployId",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "92a72951f138cc00fefbf8ab3f79630c7c2cb2f31ea0484003210c78c38f7c52",
+    "name": "ops_llm_rollback",
+    "required": [
+      "connectionId",
+      "deployId",
+      "rollbackVersion",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "abad918a1229296e0910ebf279448fdda598d2a0282e0b3767a5a3f04db622bd",
+    "name": "ops_llm_uninstall",
+    "required": [
+      "connectionId",
+      "deployId",
+    ],
+    "write": true,
+  },
+  {
+    "hash": "e5c1e95a2e65d3f9a27eacaf956c163b5c7102fb22d4d789a113fd67a3fe8fb4",
+    "name": "ops_llm_register_provider",
+    "required": [
+      "connectionId",
+      "deployId",
+      "providerId",
+    ],
+    "write": true,
+  },
 ]
 `;
