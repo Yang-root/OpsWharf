@@ -11,6 +11,7 @@ const QUOTED_SECRET_FIELD =
 /** Redis AUTH 等命令参数脱敏。 */
 const AUTH_COMMAND = /\b(AUTH)\s+\S+(?:\s+\S+)?/gi
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi
+const LLM_TOKEN = /\b(?:hf_[A-Za-z0-9]{16,}|ms-[A-Za-z0-9_-]{16,}|sk-ow-[A-Za-z0-9_-]{16,})\b/g
 const PHONE = /(?<!\d)(1[3-9]\d{9})(?!\d)/g
 const ID_CARD = /(?<![\dXx])(\d{17}[\dXx])(?![\dXx])/g
 
@@ -46,6 +47,7 @@ export function maskSensitive(text: string): string {
     )
     .replace(AUTH_COMMAND, '$1 ***')
     .replace(BEARER, 'Bearer ***')
+    .replace(LLM_TOKEN, '[已脱敏令牌]')
     .replace(PHONE, (value) => maskPhone(value))
     .replace(ID_CARD, (value) => maskIdCard(value))
 }

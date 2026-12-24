@@ -16,7 +16,7 @@ describe('统一权限清单',()=>{
     const tools=createOpsTools({audit,requestApproval,scope:()=>null,taskId:()=>'task-114',
       getPolicy:()=>normalizePolicy({deniedWriteTools:DENIABLE_WRITE_TOOLS})})
     const writes=tools.filter(t=>t.write)
-    expect(writes).toHaveLength(35)
+    expect(writes).toHaveLength(40)
     for(const tool of writes) await expect(tool.handler({})).rejects.toThrow(/禁用/)
     expect(audit).toHaveBeenCalledTimes(writes.length)
     for(const [entry] of audit.mock.calls) expect(entry).toMatchObject({approval:'denied',status:'error',taskId:'task-114'})

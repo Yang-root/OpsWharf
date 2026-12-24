@@ -53,10 +53,11 @@ const DRAFT_PATTERN =
   /(草稿|草案|(?:给|出|写|生成|整理|规划).{0,12}(?:方案|建议|计划|报告)|(?:方案|建议|草稿)(?:即可|就行|一下)|仅(?:给|提供|生成).{0,8}(?:方案|建议)|不要执行|先别执行)/i
 
 const ACTION_VERB =
-  '(?:做负载均衡|调权|摘除后端|标记已读|确认告警|确认交接|静默|解除静默|测试飞书|切换模型|切换到.{0,24}模型|备份偏好|停用|撤销|取消|续跑|编辑|新建连接|导出连接|导入连接|撤回工单|预填|冻结|解冻|立即巡检|创建|新建|启用|保存|修改|更新|删除|清理|重启|停止|启动|恢复|回滚|晋升|发布|部署|上线|升级|执行|运行|配置|调整|批准|驳回|撤回|关闭|开启|新增|添加|导入)'
+  '(?:做负载均衡|调权|摘除后端|标记已读|确认告警|确认交接|静默|解除静默|测试飞书|切换模型|切换到.{0,24}模型|备份偏好|停用|撤销|取消|续跑|编辑|新建连接|导出连接|导入连接|撤回工单|预填|冻结|解冻|立即巡检|创建|新建|启用|保存|修改|更新|删除|卸载|清理|重启|停止|启动|恢复|回滚|晋升|发布|部署|上线|升级|执行|运行|配置|调整|批准|驳回|撤回|关闭|开启|新增|添加|导入)'
 
 const EXPLICIT_ACTION_PATTERNS = [
     /(?:^|[，,。\s])(?:请|帮我)?自动(?:做|配置|实施|调整)负载均衡/,
+  /^(?:请|帮我|现在|开始)?\s*(?:部署|安装|启动|停止|回滚|卸载|接入)\s*(?:本地)?\s*(?:Ollama|vLLM|大模型|推理服务)/i,
   /^(?:请|帮我|现在|开始)?\s*(?:安装\s*(?:jq|tree|unzip)\b|重载\s*nginx|刷新\s*DNS\s*缓存|写入文件|应用补丁)/i,
   /^(?:请|帮我|现在|开始)?\s*(?:扩缩容|扩容|缩容|更新镜像|更换镜像|调整副本)/i,
   /^(?:请|帮我|现在|开始)?\s*(?:安装|初始化|纳管|接入|应用)\s*(?:现有|已有)?\s*(?:Kubernetes|K8s|k3s|集群|Deployment)/i,
@@ -71,7 +72,7 @@ const EXPLICIT_ACTION_PATTERNS = [
 const INSPECTION_PLAN_PATTERN =
   /(巡检计划|巡检任务|定时巡检|创建.{0,10}巡检|新建.{0,10}巡检|配置.{0,10}巡检)/
 
-const RELEASE_PATTERN = /(发布|部署|回滚|晋升|上线|升级|镜像|版本|安装.*docker|初始化.*docker|kubernetes|k8s|k3s|扩缩容|扩容|缩容|调整副本|工作负载|纳管.*集群)/i
+const RELEASE_PATTERN = /(发布|部署|回滚|晋升|上线|升级|镜像|版本|安装.*docker|初始化.*docker|kubernetes|k8s|k3s|扩缩容|扩容|缩容|调整副本|工作负载|纳管.*集群|ollama|vllm|大模型|推理服务)/i
 
 const INCIDENT_PATTERN =
   /(告警|事件|故障|根因|为什么|为何|变慢|变快|卡顿|卡住|报错|错误|异常|宕机|不可用|失败|排查|恢复)/
@@ -113,12 +114,12 @@ function detectDeliveryChannels(text: string): string[] {
 
 export function analyzeAgentIntent(text: string): AgentIntent {
   const normalized = text.trim()
-  const planOnly = /(?:给|生成|拟定|写|提供|只要|仅要|预览).{0,36}(?:上线|发布|部署|初始化|安装|Docker|Compose|Kubernetes|k8s|k3s|集群|工作负载|负载均衡|调权|反向代理).{0,12}(?:计划|方案|预览)/i.test(normalized)
+  const planOnly = /(?:给|生成|拟定|写|提供|只要|仅要|预览).{0,36}(?:上线|发布|部署|初始化|安装|Docker|Compose|Kubernetes|k8s|k3s|集群|工作负载|负载均衡|调权|反向代理|Ollama|vLLM|大模型).{0,12}(?:计划|方案|预览)/i.test(normalized)
     && !/(?:计划|方案|预览).{0,12}(?:并|然后|再|后)\s*(?:执行|安装|部署|初始化)/.test(normalized)
   const adviceOnly = isConceptQuestion(normalized) || !!imageBuildQuestion(normalized) || /怎么|如何|怎样|在哪|哪里|教我|操作步骤|教程|只列步骤|给我.{0,18}命令|(?:重启|部署|发布|执行|删除).{0,15}(?:命令是什么|有哪些风险|需要什么|有什么影响)|分步说明|继续讲|(?:只|仅)(?:给|写|要|需|提供|审核|审阅|看|出)|模拟|审稿|是否|吗[？?。]?$|(?:计划|方案|预览|草稿)(?:给我|让我|先)?(?:审核|审阅)|先.{0,8}(?:给我看|审核|审阅)|(?:解释|说明).{0,12}(?:命令|步骤|操作)|how (?:to|do i)/i.test(normalized)
   const readOnlyLocked = adviceOnly || LOCK_PATTERN.test(normalized) || planOnly ||
-    /(?:只|仅)(?:需|要)?(?:预览|草拟|生成草稿)|(?:不要|暂不|先不|禁止)(?:静默|确认|切换|测试|发布|修改|保存|提交|导入|导出|启用|停用|删除|创建|更改)/.test(normalized) ||
-    /(?:不要|先不|暂不|禁止|别|不)(?:安装|初始化|部署|执行|纳管|发布|创建集群|调权|摘除|调整|配置负载均衡|做负载均衡)/.test(normalized)
+    /(?:只|仅)(?:需|要)?(?:预览|草拟|生成草稿)|(?:不要|暂不|先不|禁止)(?:静默|确认|切换|测试|发布|修改|保存|提交|导入|导出|启用|停用|删除|卸载|接入|创建|更改)/.test(normalized) ||
+    /(?:不要|先不|暂不|禁止|别|不)(?:安装|初始化|部署|执行|纳管|发布|创建集群|调权|摘除|调整|配置负载均衡|做负载均衡|卸载|接入)/.test(normalized)
   const scheduledRequest = SCHEDULE_PATTERN.test(normalized) && INSPECT_PATTERN.test(normalized)
   const draftRequested = DRAFT_PATTERN.test(normalized)
   // 定时巡检计划为用户明确表达的计划意图；锁定只读与草稿表达优先降级
@@ -136,6 +137,7 @@ export function analyzeAgentIntent(text: string): AgentIntent {
   let domain: AgentTaskDomain = 'general'
   if (scheduledRequest || INSPECTION_PLAN_PATTERN.test(normalized)) domain = 'inspection_plan'
   else if (HANDOVER_PATTERN.test(normalized)) domain = 'handover'
+  else if (/(?:ollama|vllm|大模型|推理服务)/i.test(normalized) && /(?:部署|安装|启动|停止|回滚|卸载|预检|接入|验证|日志)/i.test(normalized)) domain = 'release'
   else if (/知识库|知识文档|发布手册|模型设置|偏好设置/.test(normalized)) domain = 'general'
   else if (RELEASE_PATTERN.test(normalized)) domain = 'release'
   else if (INCIDENT_PATTERN.test(normalized)) domain = 'incident'
@@ -252,6 +254,7 @@ export function buildAgentTaskContract(input: BuildTaskContractInput): AgentTask
       '- 项目上线使用 ops_project_release_plan 生成计划，先查真实应用或集群编号，明确环境和版本，用户只要求计划时停止。仅用原计划编号与哈希申请 execute。verify 按 runId 查看观察与恢复证据，回滚需用户指定原运行编号并重新审批。恢复成功仍要说明本次发布失败。',
       '- Kubernetes 仅使用授权 SSH 的 ops_k8s_* 或项目发布工具，禁止读取 kubeconfig 内容。纳管默认只读。创建或发布先生成计划，仅要求计划时停止。失败先查询状态、事件和日志，禁止重放，恢复必须由用户明确指定原发布编号。',
       '- 明确要求 Docker 初始化时使用 ops_env_init_plan；Compose 使用 ops_deploy_plan。只要求计划时在此停止。执行必须传入刚生成的 planId 与 planHash，经 ops_env_init_apply 或 ops_deploy_execute 单次审批。没有明确授权不得设置 rollbackVersion。中断后用 ops_deploy_status 查询，严禁重放。ops_deploy_logs 仅提供日志摘要，ops_deploy_verify 仅复验当前容器。用户明确指定失败部署和恢复版本后方可申请 ops_deploy_rollback 审批。',
+      '- SSH 主机大模型部署先用 ops_llm_probe 做只读预检（vLLM 仅限 NVIDIA GPU，无 GPU 或多卡超限直接阻断），再调用 ops_llm_plan 生成计划；只要求方案时在此停止。执行必须凭刚生成的 planId 与 planHash 走 ops_llm_apply 单次审批，一期仅绑定 127.0.0.1 且严禁传入明文 Token 或 API Key。ops_llm_status 为历史记录，实时健康用 ops_llm_verify（含 /v1/models 与测试推理），ops_llm_logs 仅返回脱敏摘要。停止、回滚、卸载与接入 059 须分别走 ops_llm_stop、ops_llm_rollback、ops_llm_uninstall、ops_llm_register_provider 单独高危审批，结果未知转人工接管且严禁重放。',
       '- 发布变更约束：先核对应用、环境、连接和版本，并使用统一预览；未确认前不得提交变更。部署中断、超时、断连或结果不明时，先按发布/任务/运行编号查询原记录与回执，禁止自动重试或再次部署；只有成功记录的应用、连接、项目和版本全部匹配时，才进入健康检查。健康检查失败的依据与是否需要回滚必须说明并等待确认，不得默认回滚；最终分别报告发布动作、健康检查、业务验证与回滚状态，未执行的验证明确标注“未执行”。'
     )
   }

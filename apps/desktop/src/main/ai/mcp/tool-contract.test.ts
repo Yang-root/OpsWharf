@@ -13,5 +13,18 @@ it('保持拆分前的工具顺序、名称、读写标记、说明与完整参�
     const hash = createHash('sha256').update(JSON.stringify([description,inputSchema])).digest('hex')
     return { name, write: !!write, required: inputSchema.required ?? [], hash }
   })
+  expect(manifest).toHaveLength(125)
+  expect(manifest.slice(115).map((item) => item.name)).toEqual([
+    'ops_llm_probe',
+    'ops_llm_plan',
+    'ops_llm_apply',
+    'ops_llm_status',
+    'ops_llm_verify',
+    'ops_llm_logs',
+    'ops_llm_stop',
+    'ops_llm_rollback',
+    'ops_llm_uninstall',
+    'ops_llm_register_provider'
+  ])
   expect(manifest).toMatchSnapshot()
 })
