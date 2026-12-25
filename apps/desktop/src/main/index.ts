@@ -44,7 +44,12 @@ import { registerReleaseController } from './controllers/release.controller'
 import { registerSqlObjectsController } from './controllers/sql-objects.controller'
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
+import { registerServerHealthController } from './controllers/server-health.controller'
 import { registerStorageController } from './controllers/storage.controller'
+import {
+  cancelAllServerHealth,
+  cancelServerHealthByOwner
+} from './services/server-health.service'
 import { prepareAttachments } from './services/attachment.service'
 import { startScheduler, drainScheduler, saveScheduledTask } from './services/scheduler.service'
 import {
@@ -92,10 +97,11 @@ function createWindow(): void {
   applyNavigationGuards(win, APP_ORIGINS)
   win.once('ready-to-show', () => win.show())
 
-  // 窗口销毁时释放该窗口创建的隧道，避免端口残留
+  // 窗口销毁时释放该窗口创建的隧道与在途服务器健康采集，避免端口与连接残留
   const ownerId = win.webContents.id
   win.on('closed', () => {
     void closeTunnelsByOwner(ownerId)
+    cancelServerHealthByOwner(`win:${ownerId}`)
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -180,6 +186,7 @@ else void app.whenReady().then(async () => {
   registerRedisController(ipc)
   registerMongodbController(ipc)
   registerSshController(ipc)
+  registerServerHealthController(ipc)
   registerStorageController(ipc)
   registerScriptController(ipc)
   registerServiceController(ipc)
@@ -227,6 +234,7 @@ app.on('before-quit', (event) => {
   stopWorker()
   stopIncidents()
   shutdownFaultController()
+  cancelAllServerHealth()
   void Promise.allSettled([drainScheduler(), aiEngine.stop(), closeAllTunnels()]).then(async ([drain]) => {
     if (!headless && await handoffEnabled()) {
       if (drain.status !== 'fulfilled' || !drain.value) await recordNode('drainTimeout').catch(() => {})

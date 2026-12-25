@@ -103,6 +103,9 @@ import type {
   ServiceActionPrepareInput,
   ServiceLogsInput,
   ServiceStatusInput,
+  ServerHealthCancelInput,
+  ServerHealthHistoryInput,
+  ServerHealthSnapshotInput,
   SshCloseEvent,
   SshConnectInput,
   SshDataEvent,
@@ -217,6 +220,11 @@ const api: DesktopApi = {
     choose: local => invoke('k8sGraph:choose', local),
     add: input => invoke('k8sGraph:add', input),
     remove: id => invoke('k8sGraph:remove', id)
+  },
+  serverHealth: {
+    snapshot: (input: ServerHealthSnapshotInput) => invoke('serverHealth:snapshot', input),
+    history: (input: ServerHealthHistoryInput) => invoke('serverHealth:history', input),
+    cancel: (input: ServerHealthCancelInput) => invoke('serverHealth:cancel', input)
   },
   attachments: {
     pick: (input?: AttachmentPickInput) => invoke('attachments:pick', input),

@@ -18,6 +18,7 @@ import { createFaultTools } from './tools/fault.tools'
 import { createReleaseTools } from './tools/release.tools'
 import { createKnowledgeTools } from './tools/knowledge.tools'
 import { createLlmDeployTools } from './tools/llm-deploy.tools'
+import { createServerHealthTools } from './tools/server-health.tools'
 
 /** 拆分前的固定工具顺序；聚合结果必须严格按此顺序输出。 */
 export const EXPECTED_TOOL_ORDER = [
@@ -101,7 +102,8 @@ export const EXPECTED_TOOL_ORDER = [
   'ops_host_change_plan', 'ops_host_change_apply',
   'ops_module_catalog', 'ops_module_open', 'ops_module_query', 'ops_module_preview', 'ops_module_apply',
   'ops_lb_plan','ops_lb_precheck','ops_lb_apply','ops_lb_status','ops_lb_verify','ops_lb_adjust','ops_lb_rollback',
-  'ops_llm_probe','ops_llm_plan','ops_llm_apply','ops_llm_status','ops_llm_verify','ops_llm_logs','ops_llm_stop','ops_llm_rollback','ops_llm_uninstall','ops_llm_register_provider'
+  'ops_llm_probe','ops_llm_plan','ops_llm_apply','ops_llm_status','ops_llm_verify','ops_llm_logs','ops_llm_stop','ops_llm_rollback','ops_llm_uninstall','ops_llm_register_provider',
+  'ops_server_health','ops_server_health_trend'
 ] as const
 
 export interface DomainToolFactory {
@@ -126,7 +128,8 @@ export const DOMAIN_FACTORIES: readonly DomainToolFactory[] = [
   { domain: 'release', create: createReleaseTools },
   { domain: 'knowledge', create: createKnowledgeTools },
   { domain: 'loadBalancing', create: createLbTools },
-  { domain: 'llmDeploy', create: createLlmDeployTools }
+  { domain: 'llmDeploy', create: createLlmDeployTools },
+  { domain: 'serverHealth', create: createServerHealthTools }
 ]
 
 export function createDomainToolLists(context: OpsToolContext): McpToolDefinition[][] {

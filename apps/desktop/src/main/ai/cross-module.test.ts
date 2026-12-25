@@ -30,6 +30,24 @@ it('大模型部署意图正确路由，计划与禁止卸载/接入保持只读
   expect(block).toContain('ops_llm_register_provider')
 })
 
+it('服务器状态监测关键词命中只读监测提示段，且不破坏概念问答 explainOnly', () => {
+  for (const text of [
+    '检查这台服务器的 GPU 显存和温度',
+    '看看显卡 nvidia 状态有没有报错',
+    '排查线上主机 OOM 和 inode 占用',
+    '查看网卡流量和系统负载监测',
+    '帮我做一次服务器健康状态检查'
+  ]) {
+    const contract = buildAgentTaskContract({ text, authorizedCount: 1 })
+    expect(contract.mode).toBe('read_only')
+    expect(contract.promptBlock).toContain('ops_server_health')
+    expect(contract.promptBlock).toContain('ops_server_health_trend')
+  }
+  const concept = buildAgentTaskContract({ text: '什么叫 inode？' })
+  expect(concept.promptBlock).toContain('仅提供说明')
+  expect(concept.promptBlock).not.toContain('ops_server_health')
+})
+
 it('生成部署计划时禁止写入，明确安装或执行时仍需审批', () => {
   for (const text of ['请生成 Docker 部署计划', '只要 Compose 部署预览', '给我 Docker 初始化计划，先不安装', '配置 Docker，不执行']) {
     expect(analyzeAgentIntent(text).readOnlyLocked).toBe(true)

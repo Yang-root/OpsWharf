@@ -252,24 +252,58 @@ export async function testSshConnection(target: SshTarget): Promise<void> {
   })
 }
 
-/** 建立不带 shell 的连接，供隧道与 SFTP 短连接使用。 */
-export function connectSshClient(target: SshTarget): Promise<Client> {
+/** 建立不带 shell 的连接，供隧道、SFTP 短连接与只读探针使用；支持可选 AbortSignal 立即销毁连接。 */
+export function connectSshClient(target: SshTarget, signal?: AbortSignal): Promise<Client> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('SSH 连接已取消'))
+  }
   return new Promise((resolve, reject) => {
     const client = new Client()
     let settled = false
 
+    const cleanup = (): void => {
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    const destroyClient = (): void => {
+      try {
+        client.destroy()
+      } catch {
+        // 忽略销毁异常
+      }
+      try {
+        client.end()
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+
     const fail = (error: unknown): void => {
       if (settled) return
       settled = true
-      client.end()
+      cleanup()
+      destroyClient()
       reject(toSshError(client, error))
     }
 
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      destroyClient()
+      reject(new Error('SSH 连接已取消'))
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
     client.on('error', fail)
     attachKeyboard(client, target)
     client.on('ready', () => {
-      if (settled) return
+      if (settled) {
+        destroyClient()
+        return
+      }
       settled = true
+      cleanup()
       client.removeListener('error', fail)
       // 隧道关闭后仍可能有错误事件，保持静默避免进程退出
       client.on('error', () => {})

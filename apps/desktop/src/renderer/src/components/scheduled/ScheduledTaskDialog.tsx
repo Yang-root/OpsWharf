@@ -5,6 +5,7 @@ import type { InspectionType, ScheduledCronPreview, ScheduledTask, ScheduledTask
 import { useConnectionStore } from '../../stores/connection.store'
 import { useInspectionStore } from '../../stores/inspection.store'
 import { useScheduledStore } from '../../stores/scheduled.store'
+import type { ScheduledPrefill } from '../../stores/ui.store'
 import { buildSchedule, parseSchedule, type ScheduleForm } from '../../lib/schedule-form'
 import { Select, type SelectOption } from '../ui/Select'
 import { Switch } from '../ui/Switch'
@@ -49,6 +50,7 @@ const EMPTY_FORM: ScheduledTaskInput = {
 interface ScheduledTaskDialogProps {
   open: boolean
   editing: ScheduledTask | null
+  initialPrefill?: ScheduledPrefill | null
   onClose: () => void
 }
 
@@ -98,7 +100,12 @@ function OptionRow({
   )
 }
 
-export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDialogProps) {
+export function ScheduledTaskDialog({
+  open,
+  editing,
+  initialPrefill,
+  onClose
+}: ScheduledTaskDialogProps) {
   const templates = useInspectionStore((s) => s.templates)
   const loadTemplates = useInspectionStore((s) => s.loadTemplates)
   const connections = useConnectionStore((s) => s.items)
@@ -117,7 +124,8 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
     if (!open) return
     setError(null)
     setPreview(null)
-    setSchedule(parseSchedule(editing?.cron ?? EMPTY_FORM.cron))
+    const cronValue = editing?.cron ?? initialPrefill?.cron ?? EMPTY_FORM.cron
+    setSchedule(parseSchedule(cronValue))
     if (editing) {
       setForm({
         id: editing.id,
@@ -132,12 +140,20 @@ export function ScheduledTaskDialog({ open, editing, onClose }: ScheduledTaskDia
         catchUp: editing.catchUp === true,
         autoFault: editing.autoFault
       })
+    } else if (initialPrefill) {
+      setForm({
+        ...EMPTY_FORM,
+        name: initialPrefill.name.slice(0, 40),
+        templateId: initialPrefill.templateId,
+        connectionIds: [...initialPrefill.connectionIds],
+        cron: cronValue
+      })
     } else {
       setForm({ ...EMPTY_FORM, connectionIds: [] })
     }
     void loadTemplates()
     void loadConnections()
-  }, [open, editing, loadTemplates, loadConnections])
+  }, [open, editing, initialPrefill, loadTemplates, loadConnections])
 
   useEffect(() => {
     if (!open || editing || form.templateId) return

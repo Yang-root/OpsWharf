@@ -133,6 +133,9 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
       return keys ? `扫描到 ${keys} 个键` : undefined
     }
     if (name === 'ops_ssh_metrics') return hostSummary(data)
+    if (name === 'ops_server_health' || name === 'ops_server_health_trend') {
+      return text('summary') ?? undefined
+    }
     if (name === 'ops_mysql_write') {
       const affected = numberText('affectedRows')
       return affected ? `影响 ${affected} 行` : undefined
@@ -196,7 +199,7 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
         // 未通过白名单校验的输入可能包含日志、SQL 或凭据，不得写入审计。
         validate?.(input)
         base.connectionId = typeof input.connectionId === 'string' ? input.connectionId : undefined
-        base.args = /^ops_(?:lb_|llm_|module_|file_|host_|network_|ssh_|systemd_|process_|service_)/.test(name) || name === 'ops_deploy_plan' || name === 'ops_env_init_plan' || name.startsWith('ops_k8s_') || name.startsWith('ops_project_release_') ? '{}' : summarizeAuditArgs(input)
+        base.args = /^ops_(?:lb_|llm_|server_|module_|file_|host_|network_|ssh_|systemd_|process_|service_)/.test(name) || name === 'ops_deploy_plan' || name === 'ops_env_init_plan' || name.startsWith('ops_k8s_') || name.startsWith('ops_project_release_') ? '{}' : summarizeAuditArgs(input)
         if (base.connectionId) assertInScope(options.scope(), base.connectionId)
         const result = await handler(input)
         if (name === 'ops_module_preview' && result && typeof result === 'object') {
@@ -208,7 +211,7 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
           base.args = summarizeAuditArgs({ planId, planHash })
         }
         const outcome = result && typeof result === 'object' ? result as Record<string, unknown> : undefined
-        const failedProbe = (name.startsWith('ops_lb_') || name === 'ops_llm_verify' || name === 'ops_network_probe' || name === 'ops_module_query') && outcome?.ok === false
+        const failedProbe = (name.startsWith('ops_lb_') || name === 'ops_llm_verify' || name === 'ops_server_health' || name === 'ops_network_probe' || name === 'ops_module_query') && outcome?.ok === false
         if (base.args === '{}' && typeof outcome?.evidenceRef === 'string' && /^\w+:[a-f0-9-]{36}$/.test(outcome.evidenceRef))
           base.args = summarizeAuditArgs({ evidenceRef: outcome.evidenceRef, ...(name === 'ops_module_query' && { action:outcome.action }) })
         void options.audit({ ...base, status: failedProbe ? 'error' : 'ok', durationMs: Date.now() - started })
