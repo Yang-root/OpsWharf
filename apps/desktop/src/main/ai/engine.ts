@@ -1250,12 +1250,13 @@ class AiEngine {
       const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
       // 隐藏的内部待办工具及其完成回执不进入用户可见工具列表
       if (toolCallId && this.acpHiddenToolCalls.has(toolCallId)) return
+      const incomingTitle = typeof update.title === 'string' && update.title.trim() ? update.title.trim() : ''
+      const toolKind = typeof update.kind === 'string' && update.kind && update.kind !== 'other' ? update.kind : ''
       const title =
-        typeof update.title === 'string' && update.title
-          ? update.title
-          : typeof update.kind === 'string'
-            ? update.kind
-            : '工具调用'
+        incomingTitle ||
+        (toolCallId ? this.acpToolTitles.get(toolCallId) : undefined) ||
+        toolKind ||
+        '工具调用'
       const todoItems = kind === 'tool_call' ? extractTodoItems(update.rawInput) : null
       if (kind === 'tool_call' && (isTodoWriteTool(title) || todoItems)) {
         if (toolCallId) this.acpHiddenToolCalls.add(toolCallId)
@@ -1276,13 +1277,15 @@ class AiEngine {
       })
       if (mode === 'agent' && this.agentTaskId) {
         const key = toolCallId || title
-        if (this.acpToolTitles.get(key) !== title) {
+        if (this.acpToolTitles.get(key) === undefined) {
           this.acpToolTitles.set(key, title)
           agentTaskService.recordAcpToolCall(this.agentTaskId, {
             ...(toolCallId ? { toolCallId } : {}),
             title
           })
         }
+      } else if (toolCallId && incomingTitle && !this.acpToolTitles.has(toolCallId)) {
+        this.acpToolTitles.set(toolCallId, incomingTitle)
       }
     }
   }

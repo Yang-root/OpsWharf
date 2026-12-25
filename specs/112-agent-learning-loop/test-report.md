@@ -55,8 +55,31 @@ node scripts/smoke-learning-loop.cjs "$cache/build-final"
 git -c core.safecrlf=false diff --check -- src scripts ../../docs/规格验收索引.md ../../docs/架构调整方案.md
 ```
 
+## 全自动学习调整验收（2026-12-24）
+
+按产品反馈调整为默认全自动学习，保留人工管理入口与关闭开关后的人工审核兼容路径：
+
+- 任务收口后由主进程自动提交校验与离线评测，通过即生效，无需人工点击“提交审核”“离线评测”“审核并发布”。只读成功经验自动进入同范围知识检索与只读手册列表；失败、部分执行和接管生成的风险提示自动生效，只作提醒，不改变安全规则、权限与审批。
+- 含写入步骤的成功案例仅留存草稿，不自动推荐；取消、无证据、纯聊天、缺少单一环境目标、同名冲突或校验未通过的案例保留草稿。人工编辑、纠正后自动重新校验，验证有效自动恢复生效，标记无效立即撤回。
+- 知识库“任务复盘”新增默认开启的“自动学习”开关；关闭后保留原人工提交审核、离线评测、审核并发布和驳回流程。应用启动时后台处理存量符合条件的草稿。新增 `learning:setAuto` IPC 与 `autoEnabled` 概览字段，Agent 不获得审核、发布或开关工具。
+- 生效经验的 `reviewedBy` 显示“自动学习”；知识维护者同步显示审核来源，记忆检索上下文改为“可参考的经验”提示，范围、版本与审批校验不变。
+
+验证结果：
+
+| 检查 | 实测 |
+|---|---|
+| `npm run typecheck` | 通过 |
+| 全量非集成 Vitest（`--exclude '**/*.integration.test.ts' --maxWorkers=3`） | 207 个文件、1,954 项通过 |
+| `learning-loop.test.ts` | 31 项通过：新增 8 项全自动学习用例，原 23 项手动审核回归在关闭自动学习下保留 |
+| `agent-task.service.test.ts`、`knowledge.service.test.ts` 等相关测试 | 通过（74 项，含学习、任务、知识） |
+| 隔离构建与 `node scripts/smoke-learning-loop.cjs <cache>/build` | 11 个专项文件 169 项通过；桌面输出 `PASS 112 auto learning, feedback, scoped search, withdrawal, deletion`，未点击审核按钮，存量草稿自动生效并命中检索，点赞、撤回、删除通过 |
+
+改动范围：`src/shared/contracts/learning.ts`、`desktop.ts`、`preload/index.ts`、`main/models/learning.repository.ts`、`main/services/learning.service.ts`、`learning.model.ts`、`learning-loop.test.ts`、`main/controllers/agent-task.controller.ts`、`main/services/agent-task.service.ts`、`renderer/.../LearningPanel.tsx`、`scripts/smoke-learning-loop.cjs`。
+
+未覆盖项：未运行 `*.integration.test.ts`，没有接入真实模型或生产主机；真实任务长期自动复用效果仍待联调。自动学习仍执行原目标修订、同名冲突、安全边界与离线步骤回放校验，校验失败的草稿不会自动重试；历史草稿只在应用启动或开启自动学习时处理一次。
+
 ## 未覆盖项与使用
 
 未运行 `*.integration.test.ts`，没有接入真实模型或生产主机。真实任务长期复用效果、真实主机批准后执行只读手册仍待联调。指标根据本机保留记录统计。离线评测只能验证检索、参数和已记录的步骤结果，不能证明真实故障已解决。
 
-退出旧开发实例，在 `apps/desktop` 运行 `npm.cmd run dev`。完成一项新 Agent 任务后，从任务卡“查看复盘与反馈”或“知识库 → 任务复盘”进入。核对范围和内容，提交审核并查看评测，再确认发布。
+退出旧开发实例，在 `apps/desktop` 运行 `npm.cmd run dev`。新 Agent 任务结束后系统自动复盘、校验并按规则生效，无需手动提交审核或发布；任务进度卡片不展示复盘入口，需要管理时从“知识库 → 任务复盘”进入，可查看来源、置信度和留存原因，进行纠错、点赞、撤回或删除。“自动学习”开关默认开启，关闭后恢复人工提交审核与发布流程。

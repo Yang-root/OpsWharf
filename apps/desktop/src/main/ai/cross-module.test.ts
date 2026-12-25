@@ -39,6 +39,16 @@ it('生成部署计划时禁止写入，明确安装或执行时仍需审批', (
   }
 })
 
+it('构建或编写定时脚本按变更请求处理，咨询与只要方案保持只读或草稿', () => {
+  for (const text of ['构建一个定时脚本', '帮我写个每天检查磁盘的 cron 脚本', '创建定时脚本并安装到 crontab']) {
+    const intent = analyzeAgentIntent(text)
+    expect(intent.mode).toBe('change')
+    expect(writeRestrictionReason(intent)).toBeNull()
+  }
+  expect(analyzeAgentIntent('怎么构建一个定时脚本').mode).toBe('read_only')
+  expect(analyzeAgentIntent('写一个定时脚本方案给我看').mode).toBe('draft')
+})
+
 it('定时巡检多资源请求拆分为多份计划并分项汇报', () => {
   const text = '每天早上九点检查测试环境的订单主机和数据库，失败时给我报告。'
   const intent = analyzeAgentIntent(text)

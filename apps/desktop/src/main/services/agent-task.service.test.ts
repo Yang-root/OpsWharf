@@ -346,7 +346,57 @@ describe('AgentTaskService 查询、入参校验与 ACP 适配器', () => {
     const { task, plan } = service.get({ taskId })
     expect(task.status).toBe('failed')
     expect(task.result?.evidenceRefs).toEqual([])
-    expect(plan?.steps.map(s => s.status)).toEqual(['blocked', 'blocked'])
+    expect(task.result?.unresolved.join()).toContain('缺少可验证的工具回执')
+    expect(plan?.steps.map(s => s.status)).toEqual(['done', 'blocked'])
+  })
+
+  it('全部待办标记完成但没有任何工具回执时任务仍失败', () => {
+    const { service } = makeService()
+    const taskId = service.beginAcpTask({ goal: '检查服务' })
+    service.syncAcpTodos(taskId, [
+      { content: '检查服务状态', status: 'completed' },
+      { content: '汇总检查结果', status: 'completed' }
+    ])
+    service.finishAcpTask(taskId, { status: 'succeeded' })
+    const { task, plan } = service.get({ taskId })
+    expect(task.status).toBe('failed')
+    expect(task.result?.unresolved.join()).toContain('缺少可验证的工具回执')
+    expect(plan?.steps.map(s => s.status)).toEqual(['done', 'done'])
+  })
+
+  it('先取证后建待办且合并推进步骤时不被误判阻塞', () => {
+    const { service } = makeService()
+    const taskId = service.beginAcpTask({ goal: '进行服务器全方面巡检' })
+    service.recordAcpToolResult(taskId, { tool: 'ops_list_connections', ok: true, durationMs: 1 })
+    service.recordAcpToolResult(taskId, { tool: 'ops_ssh_task_guide', ok: true, durationMs: 1 })
+    service.syncAcpTodos(taskId, [
+      { content: '核对授权连接与环境信息', status: 'completed' },
+      { content: '采集主机概览与资源指标', status: 'in_progress' },
+      { content: '采集进程、服务与容器状态', status: 'pending' },
+      { content: '汇总巡检结论、风险与证据缺口', status: 'pending' }
+    ])
+    const planned = service.get({ taskId })
+    expect(planned.plan?.steps[0].status).toBe('done')
+    expect(planned.plan?.steps[1].status).toBe('in_progress')
+    service.recordAcpToolResult(taskId, { tool: 'ops_host_overview', ok: true, durationMs: 1 })
+    service.recordAcpToolResult(taskId, { tool: 'ops_docker_ps', ok: true, durationMs: 1 })
+    service.syncAcpTodos(taskId, [
+      { content: '核对授权连接与环境信息', status: 'completed' },
+      { content: '采集主机概览与资源指标', status: 'completed' },
+      { content: '采集进程、服务与容器状态', status: 'completed' },
+      { content: '汇总巡检结论、风险与证据缺口', status: 'completed' }
+    ])
+    service.finishAcpTask(taskId, { status: 'succeeded', summary: '巡检完成' })
+    const { task, plan } = service.get({ taskId })
+    expect(task.status).toBe('succeeded')
+    expect(task.result?.unresolved).toEqual([])
+    expect(plan?.steps.map(s => s.status)).toEqual(['done', 'done', 'done', 'done'])
+    expect(task.result?.evidenceRefs).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('ops_list_connections'),
+        expect.stringContaining('ops_ssh_task_guide')
+      ])
+    )
   })
 
   it('普通对话不补造工具证据', () => {

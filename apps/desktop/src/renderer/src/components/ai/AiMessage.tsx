@@ -155,6 +155,8 @@ export function AiMessageItem({
       </span>
 
       <div className="min-w-0 flex-1 pt-1">
+        {/* 当前阶段状态（思考 / 调用工具 / 写下答案）置顶展示 */}
+        {live && !message.autoRan ? <AgentThinkingSteps active={thinkingStep} /> : null}
         {message.taskId ? <AgentTaskProgress taskId={message.taskId} /> : null}
         {message.tools.length > 0 && (
           <AgentToolCalls compact={!!message.taskId && !failedCount} tools={message.tools} streaming={streaming} stopped={stopped} />
@@ -275,9 +277,6 @@ export function AiMessageItem({
             )}
           </div>
         )}
-
-        {/* 当前阶段状态：思考 / 调用工具 / 写下答案，只显示正在发生的那一个 */}
-        {live && !message.autoRan && <AgentThinkingSteps active={thinkingStep} />}
 
         {displayText ? (
           <div>

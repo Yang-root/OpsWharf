@@ -69,6 +69,16 @@ interface AgentToolCallsProps {
   stopped?: boolean
 }
 
+function shortToolName(title: string): string {
+  const name = title.trim()
+  if (!name || name === '工具调用') return '工具调用'
+  if (name.startsWith('mcp__')) {
+    const index = name.lastIndexOf('__')
+    if (index >= 5 && index + 2 < name.length) return name.slice(index + 2)
+  }
+  return name
+}
+
 /** 智能体工具调用：树状时间线（调用了 N 次工具 → 逐条工具 → 当前工具状态 → 工作时长）。 */
 export function AgentToolCalls({ tools, streaming, stopped, compact }: AgentToolCallsProps) {
   const ms = useWorkingMs(streaming)
@@ -86,20 +96,20 @@ export function AgentToolCalls({ tools, streaming, stopped, compact }: AgentTool
         type="button"
         aria-expanded={open}
         onClick={() => setOpenOverride(!open)}
-        className="flex h-6 max-w-full items-center gap-1.5 rounded-lg pr-1.5 text-[13px] leading-none text-muted transition-colors hover:text-ink"
+        className="flex h-6 max-w-full items-center gap-1.5 rounded-lg pr-1.5 text-[10.5px] leading-none text-muted transition-colors hover:text-ink"
       >
         <span className="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
-          <Wrench size={13} strokeWidth={1.9} aria-hidden />
+          <Wrench size={11} strokeWidth={1.9} aria-hidden />
         </span>
         <span className="shrink-0 font-medium">调用了 {tools.length} 次工具</span>
         {failed > 0 ? (
-          <span className="shrink-0 text-[12px] text-danger">· {failed} 项失败</span>
+          <span className="shrink-0 text-[10.5px] text-danger">· {failed} 项失败</span>
         ) : null}
         {stopped && !streaming && failed === 0 ? (
-          <span className="shrink-0 text-[12px] text-warn">· 已停止</span>
+          <span className="shrink-0 text-[10.5px] text-warn">· 已停止</span>
         ) : null}
         <ChevronDown
-          size={12}
+          size={10}
           className={cx(
             'ml-0.5 shrink-0 text-muted/60 transition-transform duration-200',
             open && 'rotate-180'
@@ -126,10 +136,10 @@ export function AgentToolCalls({ tools, streaming, stopped, compact }: AgentTool
                 <span aria-hidden className="absolute left-[7px] top-1/2 h-px w-[7px] bg-line" />
                 <span className="flex h-6 w-[14px] shrink-0 items-center justify-center">
                   {tone === 'fail' ? (
-                    <XCircle size={12} className={ICON_CLASS[tone]} aria-hidden />
+                    <XCircle size={10} className={ICON_CLASS[tone]} aria-hidden />
                   ) : (
                     <Wrench
-                      size={12}
+                      size={10}
                       strokeWidth={1.9}
                       className={cx(ICON_CLASS[tone], tone === 'run' && 'soft-pulse')}
                       aria-hidden
@@ -138,12 +148,12 @@ export function AgentToolCalls({ tools, streaming, stopped, compact }: AgentTool
                 </span>
                 <span
                   className={cx(
-                    'agent-tool-fade min-w-0 flex-1 truncate pl-1.5 text-[13px] leading-none transition-colors',
+                    'agent-tool-fade min-w-0 flex-1 truncate pl-1.5 text-[10.5px] leading-none transition-colors',
                     TITLE_CLASS[tone]
                   )}
                   title={tool.title}
                 >
-                  {tool.title}
+                  {shortToolName(tool.title)}
                 </span>
               </div>
               {isLast ? (
@@ -153,8 +163,8 @@ export function AgentToolCalls({ tools, streaming, stopped, compact }: AgentTool
                     className="absolute left-[21px] top-[-5px] h-[17px] w-px bg-line"
                   />
                   <span aria-hidden className="absolute left-[21px] top-1/2 h-px w-[8px] bg-line" />
-                  <span className="shrink-0 text-[12px] leading-none text-muted/70">状态</span>
-                  <span className={cx('chip h-[18px] shrink-0 px-1.5 text-[11px]', CHIP_CLASS[tone])}>
+                  <span className="shrink-0 text-[10.5px] leading-none text-muted/70">状态</span>
+                  <span className={cx('chip h-3.5 shrink-0 px-1 text-[9px]', CHIP_CLASS[tone])}>
                     {label}
                   </span>
                 </div>
@@ -165,9 +175,9 @@ export function AgentToolCalls({ tools, streaming, stopped, compact }: AgentTool
       </div>
 
       {showWorking ? (
-        <div className="mt-1 flex items-center gap-1.5 text-[12px] leading-none text-muted/55">
+        <div className="mt-1 flex items-center gap-1.5 text-[10.5px] leading-none text-muted/55">
           <Sparkles
-            size={12}
+            size={10}
             fill="currentColor"
             className={cx('shrink-0', streaming && 'soft-pulse')}
             aria-hidden

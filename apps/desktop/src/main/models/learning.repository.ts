@@ -15,6 +15,22 @@ export function updateLearning<T>(fn:(rows:LearningEntry[],save:(row:LearningEnt
     if (!result.changes) throw Error('复盘记录已变化')
   }))
 }
+const SETTINGS_TABLE = 'CREATE TABLE IF NOT EXISTS agent_learning_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)'
+/** 自动学习默认开启；无数据库文件时不创建文件。 */
+export function readAutoLearning(): boolean {
+  if (!existsSync(agentTaskDbPath())) return true
+  return withAgentTaskDb(db => {
+    db.exec(SETTINGS_TABLE)
+    const row = db.prepare("SELECT value FROM agent_learning_settings WHERE key='auto'").get() as {value?:unknown}|undefined
+    return row?.value !== '0'
+  })
+}
+export function writeAutoLearning(enabled:boolean): void {
+  withAgentTaskDb(db => {
+    db.exec(SETTINGS_TABLE)
+    db.prepare("INSERT OR REPLACE INTO agent_learning_settings(key,value) VALUES('auto',?)").run(enabled ? '1' : '0')
+  })
+}
 export function captureLearning(row:LearningEntry,update:(prior:LearningEntry)=>void) {
   withAgentTaskDb(db=>{
     const inserted = db.prepare('INSERT OR IGNORE INTO agent_learning(task_id,data,changed_at) VALUES(?,?,?)')

@@ -1,6 +1,7 @@
 import type { ToolAttempt } from '../ai/agent-task/acp-cycle'
 import { captureLearning } from '../models/learning.repository'
 import { draft as learningDraft, reflect, confidence } from './learning.model'
+import { scheduleAutoLearn } from './learning.service'
 import { BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -561,8 +562,10 @@ export class AgentTaskService {
           if (prev.startedAt !== undefined) step.startedAt = prev.startedAt
           if (prev.finishedAt !== undefined) step.finishedAt = prev.finishedAt
         }
-        if (step.status === 'done' && (step.error || !step.evidenceRefs.length)) {
-          step.status = step.error ? 'failed' : 'blocked'
+        // 待办清单是模型维护的进度视图；工具回执与任务成败由收口审查统一核对，
+        // 步骤在清单创建前已完成或本身不需要调用工具时没有独立证据，不能据此降级。
+        if (step.status === 'done' && step.error) {
+          step.status = 'failed'
         }
         if (step.status === 'in_progress') {
           if (step.startedAt === undefined) step.startedAt = now
@@ -771,6 +774,15 @@ export class AgentTaskService {
       const events = listAgentTaskEvents(taskId, 0, MAX_TASK_EVENTS)
       const { issues, hasAction } = reviewAcpEvents(events)
       const pureChat = !hasAction && steps.length === 1 && steps[0].id === 'run'
+      // 多步待办清单不能仅凭模型自报完成收口，至少需要一条成功工具回执作为证据；
+      // 步骤级独立证据不做强绑定，因为一个步骤可包含多次工具调用或无需工具。
+      const hasToolEvidence = events.some(
+        (event) =>
+          event.type === 'tool_result' &&
+          event.payload.ok === true &&
+          typeof event.payload.evidenceRef === 'string'
+      )
+      if (!pureChat && !hasToolEvidence) issues.add('缺少可验证的工具回执')
       const stopped = outcome.status === 'failed'
         ? truncate(maskSensitive(outcome.error?.trim() || 'Agent 会话执行失败'), 300)
         : undefined
@@ -807,6 +819,19 @@ export class AgentTaskService {
       }
       const success = issues.size === 0
       const unresolved = [...issues].slice(0, 20)
+      // 待办清单替换旧计划后，旧步骤上的取证仍保留在事件记录中，结果汇总一并带上。
+      const evidenceRefs = [
+        ...new Set([
+          ...steps.flatMap((item) => item.evidenceRefs),
+          ...events.flatMap((event) =>
+            event.type === 'tool_result' &&
+            event.payload.ok === true &&
+            typeof event.payload.evidenceRef === 'string'
+              ? [event.payload.evidenceRef]
+              : []
+          )
+        ])
+      ]
       const task: AgentTask = {
         ...record.task,
         status: success ? 'succeeded' : 'failed',
@@ -816,7 +841,7 @@ export class AgentTaskService {
             ? truncate(maskSensitive(outcome.summary?.trim() || 'Agent 会话已完成'), 300)
             : stopped ?? unresolved[0],
           unresolved,
-          evidenceRefs: [...new Set(steps.flatMap((item) => item.evidenceRefs))],
+          evidenceRefs,
           artifactRefs: [...new Set(steps.flatMap((item) => item.artifactRefs))]
         }
       }
@@ -957,6 +982,7 @@ export class AgentTaskService {
         prior.revision = randomUUID()
         prior.audit = [...prior.audit.slice(-49),{at:prior.updatedAt,action:success?'推荐后任务成功':'推荐后任务未成功',version:c.version}]
       })
+      scheduleAutoLearn(taskId)
     } catch {
       console.warn('任务复盘写入失败，原执行结果保留')
     }

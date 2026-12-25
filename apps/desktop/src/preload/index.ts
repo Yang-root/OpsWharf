@@ -176,7 +176,8 @@ async function invokeTask<T>(channel: string, input: unknown, listener?: Progres
 const api: DesktopApi = {
   learning: {
     overview: () => invoke('learning:overview'),
-    change: input => invoke('learning:change',input)
+    change: input => invoke('learning:change',input),
+    setAuto: enabled => invoke('learning:setAuto',enabled)
   },
   agentTask: {
     list: (input?: AgentTaskListInput) => invoke('agentTask:list', input),

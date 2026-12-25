@@ -304,6 +304,7 @@ export interface DesktopApi {
   learning: {
     overview: () => Promise<import('./learning').LearningOverview>
     change: (input:import('./learning').LearningChange) => Promise<import('./learning').LearningOverview>
+    setAuto: (enabled:boolean) => Promise<import('./learning').LearningOverview>
   }
   agentTask: {
     list: (input?: AgentTaskListInput) => Promise<AgentTaskSummary[]>
