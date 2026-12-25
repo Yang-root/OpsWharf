@@ -85,6 +85,16 @@ function prunePendingActions(): void {
   }
 }
 
+/** 独立只读预演完成后即时释放临时服务预览票据，避免耗尽写预览池。 */
+export function releaseServiceActionPreview(previewId: string): void {
+  pendingActions.delete(previewId)
+}
+
+export function pendingServiceActionPreviewCount(): number {
+  prunePendingActions()
+  return pendingActions.size
+}
+
 function outputText(result: SshCommandResult): string {
   return `${result.stdout}${result.stderr}`.trim()
 }

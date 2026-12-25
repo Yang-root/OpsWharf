@@ -72,6 +72,21 @@ export function clearPendingLlmPlans(): void {
   pendingPlans.clear()
 }
 
+/** 纯只读窥视大模型私有计划池：不消费、不续期。 */
+export function peekLlmDeployPlan(planId: string, planHash: string): {
+  plan: LlmDeployPlan
+  targetRev: string
+  hasRollback: boolean
+} | null {
+  const entry = pendingPlans.get(planId)
+  if (!entry || entry.plan.planHash !== planHash || entry.plan.expiresAt <= Date.now()) return null
+  return {
+    plan: structuredClone(entry.plan),
+    targetRev: entry.targetRev,
+    hasRollback: Boolean(entry.rollbackSpec || entry.plan.rollbackVersion !== undefined)
+  }
+}
+
 function computePlanHash(entry: Omit<StoredLlmPlan, 'plan'> & { plan: Omit<LlmDeployPlan, 'planHash'> }): string {
   return sha256Json({
     plan: entry.plan,

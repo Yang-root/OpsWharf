@@ -19,6 +19,31 @@ export interface LbAuth {
 }
 type Plan={planId:string;expiresAt:number;change:LbChange;topology:unknown}
 const plans=new Map<string,Plan>()
+
+/** 纯只读窥视负载均衡私有计划池：不消费、不续期。 */
+export function peekLbPlan(planId: string, planHash: string): {
+  planId: string
+  planHash: string
+  action: 'apply' | 'adjust'
+  connectionIds: string[]
+  env: Environment
+  summary: string
+  expiresAt: number
+  kind: string
+} | null {
+  const entry = plans.get(planId)
+  if (!entry || entry.expiresAt <= Date.now() || digest(entry) !== planHash) return null
+  return {
+    planId: entry.planId,
+    planHash,
+    action: entry.change.parent ? 'adjust' : 'apply',
+    connectionIds: entry.change.bindings.map((b) => b.id),
+    env: entry.change.bindings[0]?.env ?? 'local',
+    summary: summary(entry.change),
+    expiresAt: entry.expiresAt,
+    kind: entry.change.spec.kind
+  }
+}
 async function resolve(ids:string[],auth:LbAuth) {
   const inventory=await readConnections()
   return ids.map(id=>{

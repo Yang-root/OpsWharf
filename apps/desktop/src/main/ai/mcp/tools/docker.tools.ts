@@ -3,15 +3,18 @@ import { sshGuard } from './ssh-guard'
 import { withDeploymentLock } from '../../../services/deployment-lock'
 import { randomUUID } from 'node:crypto'
 import type { DockerContainerAction, ServiceAction } from '../../../../shared/api'
-import { executeDockerAction, getDockerLogs, getDockerOverview, prepareDockerAction } from '../../../services/docker.service'
-import { executeServiceAction, getServiceLogs, getServiceStatus, prepareServiceAction } from '../../../services/service.service'
+import { executeDockerAction, getDockerLogs, getDockerOverview, peekDockerActionState, prepareDockerAction, releaseDockerActionPreview } from '../../../services/docker.service'
+import { executeServiceAction, getServiceLogs, getServiceStatus, prepareServiceAction, releaseServiceActionPreview } from '../../../services/service.service'
+import { buildToolPreviewSummary } from '../../../services/change-preview.service'
+import { computeChangePlanHash, sha256Hex } from '../../../services/change-preview.model'
+import { redactParamsForHash } from '../../../services/change-preview.adapters'
 import { createDeploymentTools } from './deployment.tools'
 import { assertInScope } from '../../scope'
 import type { OpsToolContext } from './context'
 import { DOCKER_ACTION_LABEL, dockerActionApprovalDetail, serviceActionApprovalDetail, summarizeServiceStatus, summarizeServiceLogs, summarizeDockerOverview, summarizeDockerLogs, CONNECTION_ID, requiredString, optionalNumber } from './helpers'
 
 export function createDockerTools(context: OpsToolContext): McpToolDefinition[] {
-  const { options, guarded, guardedWrite } = context
+  const { options, guarded, guardedWrite, verifyWriteCommit } = context
   return [
     {
       name: 'ops_docker_ps',
@@ -94,10 +97,48 @@ export function createDockerTools(context: OpsToolContext): McpToolDefinition[] 
           { origin: 'agent' }
         )
         assertInScope(options.scope(), preview.connectionId)
+        const state = peekDockerActionState(preview.previewId)
+        if ((action === 'start' && state === 'running') || (action === 'stop' && (state === 'exited' || state === 'created'))) {
+          releaseDockerActionPreview(preview.previewId)
+          const hash = sha256Hex(['ops_docker_action', connectionId, preview.containerId, action, state])
+          return {
+            status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+            tool: 'ops_docker_action', connectionId, target: preview.containerName,
+            containerId: preview.containerId, containerName: preview.containerName, action, state,
+            evidenceRef: 'docker:' + preview.previewId, planHash: hash, previewHash: hash,
+            message: `容器「${preview.containerName}」当前已为 ${state}，本次未执行变更。`,
+            idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: `容器当前已为 ${state}，无需重复 ${action}`, evidenceRef: 'docker:' + preview.previewId }
+          }
+        }
 
         const approvalId = randomUUID()
+        const planHash = computeChangePlanHash({
+          tool: 'ops_docker_action',
+          connectionId,
+          fullTargetRevision: options.scopeRevision?.(connectionId) ?? '',
+          normalizedParams: redactParamsForHash(input),
+          observedBaselineDigest: sha256Hex([preview.containerId, state ?? 'unknown']),
+          expectedStateDigest: sha256Hex([preview.containerId, action]),
+          domainPlanHash: null
+        })
+        const summary = buildToolPreviewSummary({
+          tool: 'ops_docker_action',
+          planHash,
+          connectionId: preview.connectionId,
+          connectionName: preview.connectionName,
+          env: preview.env,
+          resourceType: 'docker_container',
+          resourceId: `${preview.containerName} (${preview.containerId.slice(0, 12)})`,
+          intentSummary: `${DOCKER_ACTION_LABEL[action]}容器「${preview.containerName}」`,
+          changes: [`执行 docker ${action} ${preview.containerName}（当前状态：${state ?? 'unknown'}）`],
+          affectedServices: [{ name: preview.containerName, kind: 'container', currentState: state ?? undefined, expectedImpact: action === 'stop' ? 'stop' : action === 'restart' ? 'restart' : 'none', mayInterruptTraffic: action !== 'start' }],
+          rollbackSummary: '仅改变容器运行态，不删除容器；异常时可按原状态审批恢复',
+          rollbackSupported: true,
+          expiresAt: Date.parse(preview.expiresAt)
+        })
         const approved = await options.requestApproval({
           deploymentApprovalId: approvalId, deploymentEnv: preview.env,
+          planHash, preview: summary,
           title: `${DOCKER_ACTION_LABEL[action]}容器「${preview.containerName}」`,
           kind: 'execute',
           connectionId: preview.connectionId,
@@ -106,9 +147,12 @@ export function createDockerTools(context: OpsToolContext): McpToolDefinition[] 
         markApproval(approved ? 'allowed' : 'denied')
         if (!approved) throw new Error('用户拒绝容器操作，已取消')
 
-        const result = await executeDockerAction({
-          previewId: preview.previewId,
-          approvalId
+        const result = await withDeploymentLock(connectionId, async () => {
+          await verifyWriteCommit()
+          return executeDockerAction({
+            previewId: preview.previewId,
+            approvalId
+          })
         })
         options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
         return {
@@ -220,6 +264,7 @@ export function createDockerTools(context: OpsToolContext): McpToolDefinition[] 
         guard.check()
         if (action === 'start' && preview.currentState === 'active' ||
             action === 'stop' && preview.currentState === 'inactive') {
+          releaseServiceActionPreview(preview.previewId)
           return {connectionId,unit:preview.unit,action,state:preview.currentState,verified:true,ok:true,
             status:'unchanged',evidenceRef:'service:'+preview.previewId,message:'服务已处于目标状态，本次未执行变更。'}
         }
@@ -229,10 +274,37 @@ export function createDockerTools(context: OpsToolContext): McpToolDefinition[] 
           restart: '重启',
           reload: '重载'
         }
+        const planHash = computeChangePlanHash({
+          tool: 'ops_service_action',
+          connectionId,
+          fullTargetRevision: guard.revision,
+          normalizedParams: redactParamsForHash(input),
+          observedBaselineDigest: sha256Hex([preview.unit, preview.currentState]),
+          expectedStateDigest: sha256Hex([preview.unit, action]),
+          domainPlanHash: null
+        })
+        const summary = buildToolPreviewSummary({
+          tool: 'ops_service_action',
+          planHash,
+          connectionId: preview.connectionId,
+          connectionName: preview.connectionName,
+          env: preview.env,
+          fullTargetRevision: guard.revision,
+          resourceType: 'host_service',
+          resourceId: preview.unit,
+          intentSummary: `${labels[action]}服务「${preview.unit}」`,
+          changes: [`执行 systemctl ${action} ${preview.unit}（当前状态：${preview.currentState}）`],
+          affectedServices: [{ name: preview.unit, kind: 'systemd', currentState: preview.currentState, expectedImpact: action === 'stop' ? 'stop' : action === 'reload' ? 'reload' : action === 'restart' ? 'restart' : 'none', mayInterruptTraffic: action !== 'start' }],
+          warnings: action !== 'start' ? ['可能造成服务中断，请核对维护窗口'] : [],
+          rollbackSummary: `仅操作服务运行态，异常时可按原状态（${preview.currentState}）重新审批恢复`,
+          rollbackSupported: true,
+          expiresAt: Date.parse(preview.expiresAt)
+        })
         const approved = await options.requestApproval({
           title: `${labels[action]}服务「${preview.unit}」`,
           kind: 'execute',
           connectionId: preview.connectionId,
+          planHash, preview: summary,
           ...(action === 'stop' && { highRisk: true as const }),
           deploymentApprovalId: approvalId, deploymentEnv: preview.env,
           detail: serviceActionApprovalDetail(preview) + '\n可能造成服务中断，请核对维护窗口。操作后复验服务状态。'
@@ -242,6 +314,10 @@ export function createDockerTools(context: OpsToolContext): McpToolDefinition[] 
 
         const result = await withDeploymentLock(connectionId, async () => {
           guard.check()
+          await verifyWriteCommit(async () => {
+            const live = await getServiceStatus({ connectionId, unit, backend: 'systemd' }, guard.revision).catch(() => null)
+            return live ? sha256Hex([preview.unit, live.state]) : null
+          })
           return executeServiceAction({
             previewId: preview.previewId, approvalId, confirmedName: preview.connectionName
           }, { expectedRevision: guard.revision, beforeSubmit: guard.check })

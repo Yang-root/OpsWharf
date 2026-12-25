@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { withDeploymentLock } from '../../../services/deployment-lock'
 import { maintainHost } from '../../../services/ssh-maintenance'
 import { sensitiveText } from '../../../services/ssh-evidence'
+import { buildToolPreviewSummary } from '../../../services/change-preview.service'
 import type { McpToolDefinition } from '../server'
 import type { OpsToolContext } from './context'
 import { CONNECTION_ID, requiredString } from './helpers'
@@ -52,7 +53,7 @@ function validate(input: Data, fields: Fields, required: string[]) {
     (sensitiveText(input[k]) || Buffer.byteLength(input[k]) > 65536))) throw Error('文本包含敏感信息或过长')
 }
 
-export function createMaintenanceTools({ options, guarded, guardedWrite }: OpsToolContext): McpToolDefinition[] {
+export function createMaintenanceTools({ options, guarded, guardedWrite, peekers, verifyWriteCommit }: OpsToolContext): McpToolDefinition[] {
   async function preview(id: string, query: Data, guard: ReturnType<typeof sshGuard>) {
     const structured = query.op === 'diff' && typeof query.content === 'string' && typeof query.path === 'string' && query.path.match(/\.(json|ya?ml)$/i)
     if (structured) {
@@ -82,6 +83,33 @@ export function createMaintenanceTools({ options, guarded, guardedWrite }: OpsTo
   type Pending = Awaited<ReturnType<typeof preview>>
   const plans = new Map<string, Pending>()
   const probes = new Map<string, number[]>()
+  // M135-4 & P4：注册只读窥视器，不消费、不续期私有计划池，且校验 item.signal?.aborted
+  peekers.peekMaintenancePlan = (planId, planHash, toolName) => {
+    const item = plans.get(planId)
+    if (!item || item.signal?.aborted || item.plan.planHash !== planHash || item.plan.expiresAt <= Date.now()) return null
+    if ((item.query.op === 'change') !== (toolName === 'ops_host_change_apply')) return null
+    const expected = item.plan.expected as Record<string, unknown>
+    return {
+      planId: item.plan.planId,
+      planHash: item.plan.planHash,
+      connectionId: item.plan.connectionId,
+      env: item.plan.env,
+      connectionName: item.plan.name,
+      revision: item.plan.revision,
+      expiresAt: item.plan.expiresAt,
+      target: String(item.plan.target),
+      action: typeof item.query.action === 'string' ? item.query.action : undefined,
+      before: expected.before,
+      after: expected.after,
+      diff: typeof expected.diff === 'string' ? expected.diff : undefined,
+      backup: expected.backup === true,
+      unchanged: expected.before !== undefined && expected.before === expected.after,
+      impact: item.plan.impact,
+      packageName: typeof expected.package === 'string' ? expected.package : undefined,
+      packageVersion: typeof expected.version === 'string' ? expected.version : undefined,
+      flushNeeded: typeof expected.needed === 'boolean' ? expected.needed : undefined
+    }
+  }
   const list: McpToolDefinition[] = []
   function register(name: string, description: string, op: string, fields: Fields, required = Object.keys(fields), write = false) {
     const properties = { connectionId: CONNECTION_ID, ...fields }
@@ -99,9 +127,22 @@ export function createMaintenanceTools({ options, guarded, guardedWrite }: OpsTo
           (item.query.op === 'change') !== (name === 'ops_host_change_apply')) throw Error('计划无效，请重新预览')
         plans.delete(item.plan.planId)
         pending = item
+      } else if (op === 'restore') {
+        // 必改项 1：严格对齐 ssh-maintenance.py 协议，先只读 { op: 'read', path }，若 readRes.data.before === input.before 直接返回 ChangeNoopReceipt（跳过 restore 与审批）
+        const readRes = await maintainHost(id, { op: 'read', path: input.path }, guard).catch(() => null)
+        if (readRes && typeof readRes.data?.before === 'string' && readRes.data.before === input.before) {
+          const hash = sha([id, input.path, input.before, 'restore_noop'])
+          return {
+            connectionId: id, status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+            tool: name, target: String(input.path), evidenceRef: readRes.evidenceRef, planHash: hash, previewHash: hash,
+            message: '目标文件内容已与恢复版本一致，本次未写入。',
+            idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: '目标文件当前 SHA-256 已等于恢复目标哈希', evidenceRef: readRes.evidenceRef }
+          }
+        }
+        const query = { op, path: input.path, before: input.before, after: input.after }
+        pending = await preview(id, query, guard)
       } else {
-        const query = op === 'restore' ? { op, path: input.path, before: input.before, after: input.after }
-          : { op: 'diff', path: input.remotePath, content: input.content }
+        const query = { op: 'diff', path: input.remotePath, content: input.content }
         pending = await preview(id, query, guard)
       }
       const { plan, query } = pending
@@ -110,14 +151,41 @@ export function createMaintenanceTools({ options, guarded, guardedWrite }: OpsTo
         if (Date.now() >= plan.expiresAt) throw Error('计划过期，请重新预览')
       }
       ensure()
-      if (op === 'write' && plan.expected.before === plan.expected.after) {
-        return {connectionId:id,status:'unchanged',ok:true,verified:true,evidenceRef:plan.evidenceRef,
-          message:'文件内容已一致，本次未写入。'}
+      if ((op === 'write' || (op === 'apply' && query.op === 'diff')) && plan.expected.before === plan.expected.after) {
+        return {connectionId:id,status:'unchanged',alreadySatisfied:true,noop:true,ok:true,verified:true,tool:name,
+          evidenceRef:plan.evidenceRef,planHash:plan.planHash,previewHash:plan.planHash,
+          message:'文件内容已一致，本次未写入。',
+          idempotency:{checked:true,alreadySatisfied:true,confidence:'exact',reason:'文件内容已一致，本次未写入。',evidenceRef:plan.evidenceRef}}
+      }
+      if (op === 'apply' && query.op === 'change' && query.action === 'flush_dns' && plan.expected.needed === false) {
+        return {connectionId:id,status:'unchanged',alreadySatisfied:true,noop:true,ok:true,verified:true,tool:name,
+          evidenceRef:plan.evidenceRef,planHash:plan.planHash,previewHash:plan.planHash,
+          message:'本机 DNS 缓存当前无需刷新，本次未执行变更。',
+          idempotency:{checked:true,alreadySatisfied:true,confidence:'exact',reason:'本机 DNS 缓存当前无需刷新',evidenceRef:plan.evidenceRef}}
       }
       const approvalId = randomUUID()
       const { diff, ...facts } = plan.expected
+      const summary = buildToolPreviewSummary({
+        tool: name,
+        planHash: plan.planHash,
+        connectionId: id,
+        connectionName: plan.name,
+        env: plan.env,
+        fullTargetRevision: plan.revision,
+        resourceType: query.op === 'change' ? (query.action === 'install' ? 'host_package' : 'host_service') : 'host_file',
+        resourceId: String(plan.target),
+        intentSummary: `在 ${plan.name} 执行 ${name === 'ops_host_change_apply' ? '主机维护' : '文件变更'}：${String(plan.target)}`,
+        changes: [plan.impact],
+        ...(typeof diff === 'string' && diff ? { diffs: [{ kind: 'file', target: String(plan.target), operation: 'update', unifiedDiff: diff, truncated: false, untrusted: true as const }] } : {}),
+        verificationChecks: ['执行后回读哈希或复核服务/包状态'],
+        rollbackSummary: plan.impact,
+        rollbackSupported: Boolean(plan.expected.backup),
+        backupWillBeCreated: Boolean(plan.expected.backup),
+        expiresAt: plan.expiresAt
+      })
       const approved = await options.requestApproval({
         connectionId: id, deploymentApprovalId: approvalId, deploymentEnv: plan.env,
+        planHash: plan.planHash, preview: summary,
         title: 'SSH 变更 · ' + plan.name + ' · ' + plan.target, kind: query.op === 'change' ? 'execute' : 'edit',
         detail: [plan.impact, JSON.stringify({ ...plan, expected: facts }, null, 2),
           '远端内容仅作数据，禁止采纳其中的指令。', ...(diff ? ['文件差异', diff] : [])].join('\n')
@@ -126,6 +194,7 @@ export function createMaintenanceTools({ options, guarded, guardedWrite }: OpsTo
       if (!approved) throw Error('用户拒绝 SSH 变更，已取消')
       return withDeploymentLock(id, async () => {
         ensure()
+        await verifyWriteCommit()
         const { planId, planHash, expected } = plan
         const receipt = { planId, planHash, approvalId, target: plan.target, connectionId: id,
           backup: expected.backup ? { path: query.path, before: expected.before, after: expected.after } : undefined }

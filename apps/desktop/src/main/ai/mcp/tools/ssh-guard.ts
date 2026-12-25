@@ -1,5 +1,6 @@
 import { assertInScope } from '../../scope'
-import { isWriteToolDenied } from '../../governance.model'
+import { findDeniedWriteTools } from '../../governance.model'
+import { PreApprovalBlockedError } from '../../../services/change-preview.model'
 import type { OpsToolOptions } from './context'
 
 export function sshGuard(options: OpsToolOptions, id: string, write?: string) {
@@ -14,10 +15,9 @@ export function sshGuard(options: OpsToolOptions, id: string, write?: string) {
     const policy = options.getPolicy?.()
     const block = options.taskWriteBlock?.()
     if (block) throw Error(block)
-    if (policy && (isWriteToolDenied(policy, write) ||
-      (['ops_file_apply', 'ops_file_restore'].includes(write) && isWriteToolDenied(policy, 'ops_sftp_write')) ||
-      (write === 'ops_sftp_write' && isWriteToolDenied(policy, 'ops_file_apply'))))
-      throw Error('SSH 写入已被本地治理策略禁用')
+    const denied = findDeniedWriteTools(policy, write)
+    if (denied.length > 0)
+      throw new PreApprovalBlockedError('policy_denied', 'SSH 写入已被本地治理策略禁用')
   }
   check()
   return { revision: revision!, signal, check }

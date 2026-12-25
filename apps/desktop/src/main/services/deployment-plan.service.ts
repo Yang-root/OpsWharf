@@ -34,6 +34,44 @@ function remember(record: Stored) {
   return structuredClone(record.plan)
 }
 
+/** 纯只读窥视私有计划池：不消费、不续期，供 135 预演核验使用。 */
+export function peekDeploymentPlan(planId: string, planHash: string): {
+  plan: DeploymentPlan
+  targetRevision: string
+  composeContent?: string
+  envKeys?: string[]
+  hasRollback: boolean
+  dockerInitSatisfied?: boolean
+  dockerInitPackages?: string[]
+  dockerInitDaemonChanged?: boolean
+} | null {
+  const entry = plans.get(planId)
+  if (!entry || entry.plan.planHash !== planHash || entry.plan.expiresAt <= Date.now()) return null
+  if (entry.payload.kind === 'compose') {
+    return {
+      plan: structuredClone(entry.plan),
+      targetRevision: entry.target,
+      composeContent: entry.payload.input.composeContent,
+      envKeys: entry.payload.input.env.map((v) => v.key),
+      hasRollback: Boolean(entry.payload.restore || entry.payload.rollbackOf)
+    }
+  }
+  const { expected } = entry.payload.init
+  const satisfied =
+    expected.packages.length === 0 &&
+    expected.before === expected.after &&
+    expected.enabled &&
+    expected.active
+  return {
+    plan: structuredClone(entry.plan),
+    targetRevision: entry.target,
+    hasRollback: false,
+    dockerInitSatisfied: satisfied,
+    dockerInitPackages: [...expected.packages],
+    dockerInitDaemonChanged: expected.before !== expected.after
+  }
+}
+
 async function targetInfo(connectionId: string, revision: string) {
   if (!revision) throw Error('请重新选择 SSH 任务范围')
   const { connection } = await resolveSshTarget(connectionId, revision)

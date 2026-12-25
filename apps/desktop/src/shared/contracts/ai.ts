@@ -3,6 +3,7 @@ import type { QueryResult, MongoOperation, MongoQueryResult } from './database'
 import type { DiagnosisReport } from './diagnosis'
 import type { SqlOptimizationReport, SqlOptimizationCompare } from './sql-plans'
 import type { ChartSpec } from './charts'
+import type { ChangePreviewSummary } from './change-preview'
 
 /** AI 双模式：Copilot 只给建议，Agent 可调工具；写操作与脚本执行必须审批。 */
 export type AiMode = 'copilot' | 'agent'
@@ -244,6 +245,8 @@ export interface AiApprovalRequest {
   env?: Environment
   /** 生产连接写操作需要界面显式确认 */
   requiresProdConfirm?: boolean
+  /** 135 / 144 冻结共享结构化变更预演摘要（可选，向后兼容） */
+  preview?: ChangePreviewSummary
 }
 
 export interface AiApprovalInput {

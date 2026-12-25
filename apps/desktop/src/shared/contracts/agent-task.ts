@@ -1,5 +1,6 @@
 import type { Environment } from './connections'
 import type { AgentTaskScope, AiApprovalOption, AiApprovalRisk, AiExpertRole } from './ai'
+import type { ChangePreviewSummary } from './change-preview'
 
 /** 任务生命周期状态；succeeded/cancelled/manual_takeover 为终态，failed 可经重试恢复。 */
 export type AgentTaskStatus =
@@ -140,6 +141,8 @@ export interface AgentTaskApprovalRequest {
   risk: AiApprovalRisk
   env?: Environment
   requiresProdConfirm?: boolean
+  /** 135 / 144 冻结共享结构化变更预演摘要（可选，向后兼容） */
+  preview?: ChangePreviewSummary
   options: AiApprovalOption[]
   createdAt: number
   expiresAt: number
@@ -186,6 +189,8 @@ export interface AgentTaskEventPayloads {
     summary?: string
     error?: string
     evidenceRef?: string
+    /** 写工具在进入审批前被确定性阻断的类别；仅 !ok 时允许豁免缺审批号报错 */
+    preApprovalBlocked?: 'conflict' | 'policy_denied' | 'hard_blocked'
   }
   approval: {
     approvalId: string
@@ -198,6 +203,7 @@ export interface AgentTaskEventPayloads {
     requiresProdConfirm?: boolean
     detail?: string
     planHash?: string
+    previewHash?: string
     status: 'requested' | 'allowed' | 'denied' | 'expired'
   }
   artifact: { artifactRef: string }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AiApprovalRequest } from '@shared/api'
 import { useAiStore } from '../../stores/ai.store'
+import { ChangePreviewBlock } from './ChangePreviewBlock'
 
 interface Props {
   request: AiApprovalRequest
@@ -44,14 +45,23 @@ export function ApprovalDialog({request, respond, canRevise}: Props) {
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void submit(null)}>关闭并拒绝</button>
       </div>
       <p className="my-3 font-medium">是否执行本次操作？ {request.env ? {prod:'生产', test:'测试', local:'本地'}[request.env] : '环境未标注'} · {{low:'低风险', medium:'中风险', high:'高风险'}[request.risk]}</p>
-      {request.detail && (
-        <div className="my-3">
-          <p className="mb-1 text-xs text-muted">本次将执行的操作</p>
-          <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-panel-soft p-3 text-xs select-text">{request.detail}</pre>
+      {request.preview ? (
+        <div className="max-h-[46vh] overflow-auto">
+          <ChangePreviewBlock preview={request.preview} />
         </div>
+      ) : (
+        request.detail && (
+          <div className="my-3">
+            <p className="mb-1 text-xs text-muted">本次将执行的操作</p>
+            <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-panel-soft p-3 text-xs select-text">{request.detail}</pre>
+          </div>
+        )
       )}
       <div className="my-3 break-all text-xs text-muted">
         {request.planHash && <div>计划 {request.planHash}</div>}
+        {request.preview?.previewHash && request.preview.previewHash !== request.planHash && (
+          <div>预演基线 {request.preview.previewHash}</div>
+        )}
         {request.taskId && <div>任务 {request.taskId} {request.stepId}</div>}
         本次审批 {request.id} {request.expiresAt && <> · {new Date(request.expiresAt).toLocaleTimeString()} 到期</>}
       </div>

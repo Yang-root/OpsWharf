@@ -1,7 +1,8 @@
 import type { McpToolDefinition } from '../server'
 import type { OpsToolContext } from './context'
 import { assertInScope } from '../../scope'
-import { isWriteToolDenied } from '../../governance.model'
+import { findDeniedWriteTools } from '../../governance.model'
+import { PreApprovalBlockedError } from '../../../services/change-preview.model'
 import {
   applyLlmDeploy,
   getLlmLogs,
@@ -15,6 +16,9 @@ import {
   verifyLlmDeploy
 } from '../../../services/llm-deploy.service'
 import { assertOnlyKeys, assertPositiveInt } from '../../../services/llm-deploy.model'
+import { getLlmDeployRecord } from '../../../models/llm-deploy.repository'
+import { computeChangePlanHash, sha256Hex } from '../../../services/change-preview.model'
+import { redactParamsForHash } from '../../../services/change-preview.adapters'
 import { CONNECTION_ID, requiredString } from './helpers'
 
 type Args = Record<string, unknown>
@@ -52,9 +56,10 @@ export function createLlmDeployTools({
         throw new Error('任务、权限或目标修订已变化，请重新规划')
       }
       const policy = options.getPolicy?.()
-      const names = [toolName, ...extraDenied, ...(includesRollback ? ['ops_llm_rollback'] : [])]
-      if (policy && names.some((n) => isWriteToolDenied(policy, n))) {
-        throw new Error('本地治理策略已禁用该大模型写操作')
+      const denied = findDeniedWriteTools(policy, toolName, args, { includesRecovery: includesRollback })
+      const extraHit = policy ? extraDenied.filter((n) => policy.deniedWriteTools.includes(n)) : []
+      if (denied.length > 0 || extraHit.length > 0) {
+        throw new PreApprovalBlockedError('policy_denied', '本地治理策略已禁用该大模型写操作')
       }
     }
     check()
@@ -264,7 +269,28 @@ export function createLlmDeployTools({
       handler: guardedWrite('ops_llm_stop', async (input, mark) => {
         assertOnlyKeys(input, ['connectionId', 'deployId'], '停止参数')
         const { connectionId, revision, signal, check } = writeGuard('ops_llm_stop', input)
-        return stopLlmDeploy(requiredString(input, 'deployId'), {
+        const deployId = requiredString(input, 'deployId')
+        // P2：ops_llm_stop 写路径精确 noop 短路（受管部署已处于 stopped 状态）
+        const existing = await getLlmDeployRecord(deployId).catch(() => null)
+        if (existing && existing.connectionId === connectionId && existing.deployStatus === 'stopped') {
+          const hash = computeChangePlanHash({
+            tool: 'ops_llm_stop',
+            connectionId,
+            fullTargetRevision: revision,
+            normalizedParams: redactParamsForHash(input),
+            observedBaselineDigest: sha256Hex([deployId, 'stopped']),
+            expectedStateDigest: sha256Hex([deployId, 'stopped']),
+            domainPlanHash: null
+          })
+          return {
+            status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+            tool: 'ops_llm_stop', connectionId, target: existing.serviceName, deployId,
+            evidenceRef: `llm:${deployId}`, planHash: hash, previewHash: hash,
+            message: `大模型服务「${existing.serviceName}」已处于 stopped 状态，本次未重复停止。`,
+            idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: '受管大模型服务已处于 stopped 状态', evidenceRef: `llm:${deployId}` }
+          }
+        }
+        return stopLlmDeploy(deployId, {
           connectionId,
           revision,
           signal,
@@ -322,7 +348,28 @@ export function createLlmDeployTools({
           throw new Error('purgeWeights 必须是布尔值')
         }
         const { connectionId, revision, signal, check } = writeGuard('ops_llm_uninstall', input)
-        return uninstallLlmDeploy(requiredString(input, 'deployId'), input.purgeWeights === true, {
+        const deployId = requiredString(input, 'deployId')
+        // P2：ops_llm_uninstall 写路径精确 noop 短路（受管部署已处于 uninstalled 状态）
+        const existing = await getLlmDeployRecord(deployId).catch(() => null)
+        if (existing && existing.connectionId === connectionId && existing.deployStatus === 'uninstalled') {
+          const hash = computeChangePlanHash({
+            tool: 'ops_llm_uninstall',
+            connectionId,
+            fullTargetRevision: revision,
+            normalizedParams: redactParamsForHash(input),
+            observedBaselineDigest: sha256Hex([deployId, 'uninstalled']),
+            expectedStateDigest: sha256Hex([deployId, 'uninstalled', input.purgeWeights === true]),
+            domainPlanHash: null
+          })
+          return {
+            status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+            tool: 'ops_llm_uninstall', connectionId, target: existing.serviceName, deployId,
+            evidenceRef: `llm:${deployId}`, planHash: hash, previewHash: hash,
+            message: `大模型服务「${existing.serviceName}」已处于 uninstalled 状态，本次未重复卸载。`,
+            idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: '受管大模型服务已处于 uninstalled 状态', evidenceRef: `llm:${deployId}` }
+          }
+        }
+        return uninstallLlmDeploy(deployId, input.purgeWeights === true, {
           connectionId,
           revision,
           signal,

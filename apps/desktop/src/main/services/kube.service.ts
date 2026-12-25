@@ -57,6 +57,33 @@ function consume(input: KubeRequest, host: Host) {
   plans.delete(stored.planId)
   return stored
 }
+
+/** 纯只读窥视 K8s 私有计划池：不消费、不续期。 */
+export function peekKubePlan(planId: string, planHash: string): {
+  planId: string
+  planHash: string
+  action: 'create' | 'apply' | 'rollback'
+  connectionId: string
+  revision: string
+  env: Environment
+  connectionName: string
+  summary: string
+  expiresAt: number
+} | null {
+  const stored = plans.get(planId)
+  if (!stored || stored.expiresAt <= Date.now() || digest(stored) !== planHash) return null
+  return {
+    planId: stored.planId,
+    planHash,
+    action: stored.intent.type,
+    connectionId: stored.host.connectionId,
+    revision: stored.host.revision,
+    env: stored.host.env,
+    connectionName: stored.host.name,
+    summary: stored.summary,
+    expiresAt: stored.expiresAt
+  }
+}
 function bind(run: KubectlRunner, ref: ClusterRef): KubectlRunner {
   return (args, timeout, stdin) => run(['--context=' + ref.context, '--namespace=' + ref.scope,
     '--server=' + ref.endpoint, args[0] === 'rollout' ? '--request-timeout=95s' : '--request-timeout=12s', ...args], timeout, stdin)

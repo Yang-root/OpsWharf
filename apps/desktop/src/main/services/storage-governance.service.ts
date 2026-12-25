@@ -215,6 +215,16 @@ function prunePendingCleanups(now: number): void {
   }
 }
 
+/** 独立只读预演完成后即时释放临时清理票据，避免耗尽写预览池。 */
+export function releaseStorageCleanupPreview(cleanupId: string): void {
+  pendingCleanups.delete(cleanupId)
+}
+
+export function pendingStorageCleanupCount(): number {
+  prunePendingCleanups(Date.now())
+  return pendingCleanups.size
+}
+
 export interface StorageCleanupPrepareOptions {
   deps?: Partial<StorageDeps>
   scope?: ReadonlySet<string> | null

@@ -13,7 +13,7 @@ it('保持拆分前的工具顺序、名称、读写标记、说明与完整参�
     const hash = createHash('sha256').update(JSON.stringify([description,inputSchema])).digest('hex')
     return { name, write: !!write, required: inputSchema.required ?? [], hash }
   })
-  expect(manifest).toHaveLength(127)
+  expect(manifest).toHaveLength(128)
   expect(manifest.slice(115, 125).map((item) => item.name)).toEqual([
     'ops_llm_probe',
     'ops_llm_plan',
@@ -28,7 +28,8 @@ it('保持拆分前的工具顺序、名称、读写标记、说明与完整参�
   ])
   expect(manifest.slice(125).map((item) => ({ name: item.name, write: item.write }))).toEqual([
     { name: 'ops_server_health', write: false },
-    { name: 'ops_server_health_trend', write: false }
+    { name: 'ops_server_health_trend', write: false },
+    { name: 'ops_change_preview', write: false }
   ])
   expect(manifest).toMatchSnapshot()
 })

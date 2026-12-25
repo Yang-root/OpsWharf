@@ -1,5 +1,8 @@
 import type { KubeAction, KubeRequest } from '../../../../shared/infra'
+import { loadCluster } from '../../../models/kube.repository'
 import { kubeRequest, kubeWrites } from '../../../services/kube.service'
+import { computeChangePlanHash, sha256Hex } from '../../../services/change-preview.model'
+import { redactParamsForHash } from '../../../services/change-preview.adapters'
 import { assertInScope } from '../../scope'
 import { isWriteToolDenied } from '../../governance.model'
 import type { OpsToolContext } from './context'
@@ -35,6 +38,33 @@ export function createKubeTools({ options, guarded, guardedWrite }: OpsToolConte
       const signal = options.taskSignal?.()
       if (!revision || !signal) throw Error('请先明确授权 SSH 目标')
       const input = { ...args, action, connectionId, revision } as KubeRequest
+      // P2：ops_k8s_cluster_import 写路径精确 noop 短路（已按相同命名空间与读写模式纳管）
+      if (action === 'import') {
+        const existing = await loadCluster(connectionId).catch(() => null)
+        if (
+          existing &&
+          existing.ref.scope === args.namespace &&
+          existing.ref.writable === (args.writable === true) &&
+          existing.ref.k3s === (args.k3s === true)
+        ) {
+          const hash = computeChangePlanHash({
+            tool: name,
+            connectionId,
+            fullTargetRevision: revision,
+            normalizedParams: redactParamsForHash(args),
+            observedBaselineDigest: sha256Hex([existing.ref.scope, existing.ref.writable, existing.ref.k3s]),
+            expectedStateDigest: sha256Hex([args.namespace, args.writable === true, args.k3s === true]),
+            domainPlanHash: null
+          })
+          return {
+            status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+            tool: name, connectionId, target: String(args.namespace),
+            evidenceRef: `kube:${connectionId}`, planHash: hash, previewHash: hash,
+            message: `集群命名空间 ${String(args.namespace)} 已按相同配置纳管，本次未重复变更。`,
+            idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: '目标连接已以相同配置纳管', evidenceRef: `kube:${connectionId}` }
+          }
+        }
+      }
       return kubeRequest(input, {
         signal,
         check() {
