@@ -24,7 +24,7 @@ import {
 import { useAlertsStore } from '../../stores/alerts.store'
 import { FeishuPanel } from './FeishuPanel'
 import { IncidentPanel } from './IncidentPanel'
-import { useUiStore } from '../../stores/ui.store'
+import { useUiStore, type AlertRulePrefill } from '../../stores/ui.store'
 import { AlertRuleDialog } from './AlertRuleDialog'
 import { AlertCorrelationDialog } from './AlertCorrelationDialog'
 
@@ -134,6 +134,16 @@ export function AlertsView() {
   }, [destination])
   const [analysisOpen, setAnalysisOpen] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
+  const [prefill, setPrefill] = useState<AlertRulePrefill | null>(null)
+
+  useEffect(() => {
+    if (destination?.view === 'alerts' && destination.section === 'prefill') {
+      setEditing(null)
+      setPrefill(destination.prefill)
+      setDialogOpen(true)
+      useUiStore.setState({ destination: undefined })
+    }
+  }, [destination])
   const position = useUiStore(s => s.alertPosition)
   const { filter, trace } = position
   const traceId = trace?.section === 'incident' ? trace.targetId : undefined
@@ -452,7 +462,15 @@ export function AlertsView() {
         </section>
       </div>
 
-      <AlertRuleDialog open={dialogOpen} editing={editing} onClose={() => setDialogOpen(false)} />
+      <AlertRuleDialog
+        open={dialogOpen}
+        editing={editing}
+        initialPrefill={prefill}
+        onClose={() => {
+          setDialogOpen(false)
+          setPrefill(null)
+        }}
+      />
       <AlertCorrelationDialog open={analysisOpen} onClose={() => setAnalysisOpen(false)} />
     </div>
   )

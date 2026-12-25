@@ -49,6 +49,78 @@ const overrides = {
     samples: [{ at: Date.now(), load1: 37.42, cpuCount: 8, memoryUsed: 0, memoryTotal: 100,
       diskUsed: null, diskTotal: null, netRxBps: null, netTxBps: null }]
   }),
+  'serverHealth:snapshot': (_, input) => ({
+    connectionId: input?.connectionId ?? host.id,
+    connectionName: host.name,
+    env: host.env,
+    targetRevision: at,
+    collectedAt: Date.now(),
+    durationMs: 42,
+    ok: true,
+    degraded: false,
+    pythonAvailable: true,
+    overallStatus: 'healthy',
+    requestedSections: ['cpu', 'gpu', 'memory', 'disk', 'network', 'process'],
+    missing: [],
+    anomalies: [],
+    evidenceRef: 'health:11111111-1111-4111-8111-111111111111',
+    untrusted: true,
+    suspicious: false,
+    summary: 'CPU 12.0%，内存 30%，磁盘峰值 40%/inode 15%，无独立 GPU',
+    cpu: {
+      modelName: 'Mock CPU', physicalCores: 4, logicalCores: 8, arch: 'x86_64',
+      usagePercent: 12, userPercent: 8, systemPercent: 3, iowaitPercent: 1, idlePercent: 88,
+      perCorePercent: [10, 14], perCoreTruncated: false, load1: 0.5, load5: 0.4, load15: 0.3,
+      loadPerCpu: 0.06, uptimeSeconds: 7200, osPrettyName: 'Ubuntu 24.04', kernelRelease: '6.8.0',
+      hostname: 'mock-host', timeSync: { synced: true, source: 'timedatectl', offsetMs: 0, serverTimeIso: at },
+      topCpuProcesses: []
+    },
+    gpu: {
+      status: 'no_gpu', reason: '当前主机未检测到独立 NVIDIA GPU',
+      driverVersion: null, cudaVersion: null, count: 0, gpus: [], processes: [], suggestions: []
+    },
+    memory: {
+      totalBytes: 16e9, usedBytes: 4.8e9, availableBytes: 11.2e9, freeBytes: 8e9,
+      cachedBytes: 2e9, buffersBytes: 1e9, usedPercent: 30,
+      swapTotalBytes: 0, swapUsedBytes: 0, swapFreeBytes: 0, swapUsedPercent: null,
+      oomKillCount: 0, recentOomEvents: []
+    },
+    disk: {
+      mounts: [{ device: '/dev/sda1', mountPoint: '/', fsType: 'ext4', totalBytes: 100e9, usedBytes: 40e9, availableBytes: 60e9, usedPercent: 40, inodeTotal: 100000, inodeUsed: 15000, inodeUsedPercent: 15, mountState: 'rw' }],
+      maxUsedPercent: 40, maxUsedMount: '/', maxInodeUsedPercent: 15, maxInodeMount: '/',
+      io: [], totalReadBytesPerSec: 0, totalWriteBytesPerSec: 0,
+      storageHealth: { smart: { available: false, reason: 'mock', devices: [] }, raid: { available: false, arrays: [] }, lvm: { available: false, vgs: [] } }
+    },
+    network: {
+      interfaces: [], totalRxBytesPerSec: 1024, totalTxBytesPerSec: 512,
+      connections: { established: 2, timeWait: 0, closeWait: 0, listen: 1, synRecv: 0, total: 3 },
+      listeners: [], listenersTruncated: false,
+      tcpStats: { retransSegs: 0, inErrs: 0, outRsts: 0, retransRatePercent: 0 },
+      dns: { ok: true, resolverCount: 1, nameservers: ['127.0.0.53'], hostnameResolved: true, localhostResolved: true, latencyMs: 1 }
+    },
+    process: {
+      totalProcesses: 50, runningProcesses: 1, sleepingProcesses: 49, threadCount: 120,
+      zombieCount: 0, zombies: [], topCpu: [], topMemory: [],
+      fd: { allocated: 1000, max: 100000, usedPercent: 1 },
+      failedUnits: { available: true, count: 0, units: [] }
+    }
+  }),
+  'serverHealth:history': (_, input) => ({
+    connectionId: input?.connectionId ?? host.id,
+    connectionName: host.name,
+    targetRevision: at,
+    windowMinutes: input?.minutes ?? 30,
+    sampleCount: 2,
+    updatedAt: Date.now(),
+    stale: false,
+    stats: { cpuAvg: 12, cpuMax: 15, load1Max: 0.6, memoryAvg: 30, memoryMax: 31, diskMaxUsedPercent: 40, diskMaxInodePercent: 15, netPeakRxBps: 1024, netPeakTxBps: 512, gpuAvgUtilPercent: null, gpuMaxVramPercent: null, gpuMaxTempC: null },
+    points: [
+      { at: Date.now() - 10000, cpuUsagePercent: 10, load1: 0.4, memoryUsedPercent: 29, diskMaxUsedPercent: 40, diskMaxInodePercent: 15, diskReadBps: 0, diskWriteBps: 0, netRxBps: 900, netTxBps: 400, gpuMaxUtilPercent: null, gpuVramUsedPercent: null, gpuMaxTempC: null },
+      { at: Date.now(), cpuUsagePercent: 12, load1: 0.5, memoryUsedPercent: 30, diskMaxUsedPercent: 40, diskMaxInodePercent: 15, diskReadBps: 0, diskWriteBps: 0, netRxBps: 1024, netTxBps: 512, gpuMaxUtilPercent: null, gpuVramUsedPercent: null, gpuMaxTempC: null }
+    ],
+    summary: '近 30 分钟共 2 个采样点'
+  }),
+  'serverHealth:cancel': () => {},
   'runbooks:runs': () => {
     if (unavailable) throw Error('083 预期的单源读取异常')
     return manuals
@@ -58,7 +130,7 @@ ipcMain.handle = (name, listener) => handle(name, overrides[name] ??
   (/^(ai:(prompt|copilot|approval|start)|workflow:|runbooks:(run|review)$|deploy:(start|execute)|ssh:|query:execute)/.test(name)
     ? () => { errors.push(name); throw Error(name) } : listener))
 const views = {
-  工作台:'workbench', 资源图谱:'dashboard', 趋势:'trends', 巡检中心:'inspection', 交接班:'handover',
+  工作台:'workbench', 服务器监测:'server-health', 资源图谱:'dashboard', 趋势:'trends', 巡检中心:'inspection', 交接班:'handover',
   存储治理:'storage', 基础设施:'infra', 专项运维:'maintenance', 运维分析:'insights',
   诊断剧本:'diagnosis', 故障处理:'fault', 处理手册:'runbooks', 发布中心:'releases',
   知识库:'knowledge', 定时任务:'scheduled', 告警与通知:'alerts', 设置:'settings'

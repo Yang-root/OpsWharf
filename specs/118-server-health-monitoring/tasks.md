@@ -1,0 +1,33 @@
+# 118 任务清单（118-server-health-monitoring）
+
+> 说明：阶段一规格复审已获「灯塔」通过；阶段二核心实现、灯塔代码评审收口及船检验收 F1（Windows cp936/非 UTF-8 locale 编码）修复均已完成，在显式清除 `PYTHONUTF8`/`PYTHONIOENCODING` 的干净 PowerShell 环境下全量门禁与双冒烟全部通过；无真实 Linux/GPU 测试机，真机联调项明确标为 `[待联调]`；`test-report.md` 及验收索引归档由「船检」负责，本任务未改动 `test-report.md`。
+
+## 阶段一：规格三件套
+
+| 编号 | 任务 | 完成标准 | 状态 |
+|---|---|---|---|
+| T118-0 | 核对 `Yang-root/118-server-health-monitoring` @ `2ee0572` 基线、现网代码及 `G:/agent运维工具/docs/261224新功能开发计划.md`（§3 P0.1/§6.6/§6.7），完成初稿并逐项闭合「灯塔」评审全部 **6 项必改项**、**5 项建议项**及 **Q1–Q7 拍板口径** | `specs/118-server-health-monitoring/{spec.md,plan.md,tasks.md}` 全部收敛且零残留待决项 | 已完成（灯塔复审通过） |
+
+## 阶段二：核心实现与本地自动化验证
+
+| 编号 | 任务 | 完成标准与实跑记录 | 状态 |
+|---|---|---|---|
+| T118-1 | 定义共享契约类型 `shared/contracts/server-health.ts`（含 `process.threadCount`、`disk.maxInodeUsedPercent`、`targetRevision = connection.updatedAt` 与 `ServerHealthApi`），在 `shared/api.ts` 导出并在 `shared/contracts/desktop.ts` 扩展 `DesktopApi.serverHealth` | 不改动既有导出类型、`AlertMetric` 与 `WRITE_TOOLS`；`npm run typecheck` 0 错误通过 | 已完成 |
+| T118-2 | 实现固定 Linux Python 3 只读探测模板 `main/connectors/server-health.py` 与纯连接器 `main/connectors/server-health.connector.ts`（不反向依赖 Service 层），并为 `ssh.connector.ts` `connectSshClient` 补可选 `AbortSignal` 建连中止 | 覆盖 6 类按需采集与 300ms 内部差分；线程数优先直读 `/proc/loadavg` 第 4 段、失败回退 `ps -eL` 与 `/proc/*/status`；内置 12s 总截止时钟、`Popen` 流式 `max_bytes` 截断 + `finally` 关管道、`smartctl` 物理盘白名单 ≤8、`/proc/mounts` 排除 `nfs*/cifs/smb*/fuse*/autofs`/伪文件系统、零公网外联 DNS 检查（`socket.getaddrinfo` 放入 `daemon=True` 线程限 `min(1.0, max(0.2, remaining()))` 超时并标「本机解析超时（≤1s）」，`remaining()<0.35` 跳过记 `missing[]`）、零 `cmdline`、单行 JSON `≤ 64 KiB`；F1 UTF-8 编码加固：`server-health.py` 顶层对 `sys.stdout`/`sys.stderr` 调用 `reconfigure(encoding='utf-8', errors='replace')`（`hasattr` 兼容）并由 `_emit_json()` 统一将 UTF-8 字节写入 `sys.stdout.buffer`（无 `buffer` 时回退 `sys.stdout.write`）并 `flush()`，`main()` 与异常分支均复用 `_emit_json()`；`server-health.connector.ts` 调用 `/usr/bin/python3` 时传 `['-I', '-X', 'utf8', '-c', program]`，建连与执行共用 15s `AbortController`（中止即销毁 `ssh2.Client`），缺 Python 3 同连接降级 `readSshMetrics(client)`；干净环境（清除 `PYTHONUTF8`/`PYTHONIOENCODING`）实跑 `server-health.py.test.ts` **4/4 通过**（零 `\ufffd` 乱码） | 已完成 |
+| T118-3 | 实现纯模型 `main/services/server-health.model.ts` 与双入口同源服务 `main/services/server-health.service.ts` | 实现严格参数校验、`ok` 真值表、分层清洗（含 `ops_admin`/`ops_worker.service`/`oauth2-proxy.service` 不被 `ssh-evidence.ts` 误伤）；先 `resolveSshTarget` 再按 `targetFingerprint = deployTargetRevision(connection)` 入引用计数单飞池，按 `inFlight.get(key) === created` 防误删、`!upstream.signal.aborted` 守卫趋势写入、`Promise.resolve().then(() => probeFn(...))` 防同步抛错残留，独立取消与全局并发 ≤4；30 分钟内存环（≤360 点、≤20 主机 LRU、读前查 `readConnections()` 与 `targetFingerprint`/`expectedRevision` 校验，零 TSDB/零落盘）；`server-health.model.test.ts`（4/4）与 `server-health.service.test.ts`（5/5）全通过 | 已完成 |
+| T118-4 | 实现只读 IPC 控制器 `main/controllers/server-health.controller.ts`（`serverHealth:snapshot` / `history` / `cancel`，透传 `event.sender.id`），接入 `main/index.ts` 注册与 `win.on('closed')` / `before-quit` 在途采集清理，并配置 `preload/index.ts` 白名单 | `cancel` 仅取消该 `ownerId` 订阅；错误收口且零凭据/堆栈泄露；不透传 `ipcRenderer`；`npm run typecheck` 通过 | 已完成 |
+| T118-5 | 实现 2 个只读 MCP 工具 `main/ai/mcp/tools/server-health.tools.ts`（`ops_server_health`、`ops_server_health_trend`）并联动 `registry.ts`、`context.ts`（含 `context.ts:213` 审计与 `failedProbe`）、`acp-cycle.ts`（`repeatable`）、`cross-module.ts`（`explainOnly` 后独立只读监测提示段） | 末尾追加至 `EXPECTED_TOOL_ORDER`（`125 → 127`，`serverHealth: 2`）；**不新增写工具**（`WRITE_TOOLS` 保持 40 不变）；`modules/gateway.ts` 零改动（20 页/98 能力）；`tool-contract.test.ts.snap` 仅末尾 +16/-0（前 125 项哈希零变化）；`registry.test.ts`（6/6）、`deployment-governance.test.ts`（8/8）、`tool-contract.test.ts`（1/1）、`server-health-tool.test.ts`（2/2）、`cross-module.test.ts`（14/14）全通过 | 已完成 |
+| T118-6 | 实现前端状态管理 `renderer/src/stores/server-health.store.ts` 与原生 SVG 图表组件（`ServerHealthOverviewCards.tsx`、`ServerHealthTrendChart.tsx`） | 零第三方图表库；选中主机自动采 1 次快照，自动刷新默认「关闭」，链式 `setTimeout`（禁 `setInterval`）；收到 `snapshot.ok === false` 累加 `consecutiveFailures` 并在连续 3 次后自动暂停，主动 `cancel` 不计入连续失败；5 张总览卡支持点击下钻，磁盘卡同时体现最高容量与最高 `inode`；`server-health.store.test.ts`（2/2）通过 | 已完成 |
+| T118-7 | 实现 BoardUI 风格「服务器监测」面板（`ServerHealthView.tsx`、`ServerHealthToolbar.tsx`、`ServerHealthDetailSections.tsx`）并挂载至「监控与事件」导航组与 `App.tsx` | 归入现有「监控与事件」导航组（不新增一级导航）；零凭据展示、零直接写按钮；React Aria 交互（`Select` / `SegmentedControl` / `Tooltip`）；覆盖 6 类分项（含 `process.threadCount`）、空态/加载态/降级态/无 GPU 态/错误态、浅深主题与 `1100px` 窄屏无横向溢出 | 已完成 |
+| T118-8 | 打通三大联动入口（「让 Agent 分析」「创建定时巡检」「设置告警阈值」）与现有视图预填消费（`ui.store.ts`、`IconRail.tsx` 行 100 `'prefill'` 高亮、`ScheduledView`/`ScheduledTaskDialog`、`AlertsView`/`AlertRuleDialog`） | 「让 Agent 分析」核对 `updatedAt` 后走 `handoff` 且不覆盖已有草稿；「创建定时巡检」「设置告警阈值」跳转并预填（名称 `.slice(0, 40)`），GPU/inode 告警诚实标注一期仅支持 4 项基础指标，不改动既有保存与告警契约 | 已完成 |
+| T118-9 | 编写隔离走查脚本 `scripts/smoke-server-health.cjs`、同步 `smoke-navigation.cjs`（`views` 补 `服务器监测: 'server-health'` 并 Mock `serverHealth:*`），实跑全量工程硬门禁（验收索引与架构调整方案随船检 `test-report.md` 统一归档） | F1 UTF-8 编码修复后干净 PowerShell 环境（显式 `Remove-Item Env:PYTHONUTF8,Env:PYTHONIOENCODING`）全量实跑结果（工作目录 `apps/desktop`）：<br>1. `npx vitest run src/main/connectors/server-health.py.test.ts`：**1 passed (1 file)，4 passed (4 tests)，0 failed**（9.17s，含零 `\ufffd` 乱码校验）；<br>2. `npm run typecheck`：`tsc --noEmit` **0 错误**通过；<br>3. 隔离构建 `npx electron-vite build --outDir "G:\agent运维工具\apps\desktop\node_modules\.cache\opswharf-118\build"`：**通过**（`main/index.js` 2,198.82 kB、`preload/index.js` 20.22 kB、`renderer` 产物生成）；<br>4. 全量非集成 `npx vitest run --exclude '**/*.integration.test.ts' --maxWorkers=3`：**212 passed (212 files)，1,962 passed (1,962 tests)，0 failed**（93.55s；含 `registry.test.ts`、`deployment-governance.test.ts`、`tool-contract.test.ts` 前 125 项哈希零变化与全部 118 专项单测）；<br>5. 隔离桌面双冒烟：`smoke-server-health.cjs` 输出 `PASS 118`（exit 0）；`smoke-navigation.cjs` 输出 `PASS 083 / 084 / 085`（exit 0）；<br>6. 生效方式：含主进程与 preload 改动，开发环境验证前需重启 `npm run dev` | 已完成 |
+
+## 阶段三：真机 Linux 与 GPU 联调（待联调）
+
+> 以下联调项依赖真实 Linux 主机与 NVIDIA GPU 环境，明确标注 `[待联调]`，严禁以 Mock 测试替代；完成后由「船检」归档至 `specs/118-server-health-monitoring/test-report.md`。
+
+- [ ] **T118-R1 [待联调]** 真实 Linux CPU 主机（Ubuntu / Debian / Rocky）：验证 6 类全量采集（含单核 CPU、磁盘 I/O、网卡速率、线程数、零公网外联本地 DNS 检查）、无 GPU 如实说明及非 root 受限项降级。
+- [ ] **T118-R2 [待联调]** 真实 NVIDIA GPU Linux 主机（单卡及多卡）：验证驱动/CUDA、利用率、显存、温度、功耗/风扇、ECC、GPU 进程采集，并与 117 Ollama/vLLM 服务联测面板数值与 Agent 工具证据一致性。
+- [ ] **T118-R3 [待联调]** 真实无驱动 NVIDIA 主机 / 无 Python 3 最小 Linux 主机：验证 `driver_missing` 受控建议展示与同连接 `readSshMetrics` 降级回退。
+- [ ] **T118-R4 [待联调]** 真实桌面端长时链式轮询压测（5s/10s ≥ 10 分钟）：验证切主机、切换视图、最小化窗口与断网恢复时轮询暂停与恢复，确认远端无僵尸进程与 SSH 连接泄漏。
+- [ ] **T118-R5 [待联调]** 真实 AI 会话与三大联动走查：验证「让 Agent 分析」同源取证与多主机汇总一致性，以及「创建定时巡检」「设置告警阈值」完整保存闭环。

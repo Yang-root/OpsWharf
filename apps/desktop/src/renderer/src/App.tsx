@@ -13,6 +13,7 @@ import { TitleBar } from './components/layout/TitleBar'
 import { ConnectionTree } from './components/sidebar/ConnectionTree'
 import { AlertsView } from './components/alerts/AlertsView'
 import { DashboardView } from './components/dashboard/DashboardView'
+import { ServerHealthView } from './components/server-health/ServerHealthView'
 import { TrendsView } from './components/trends/TrendsView'
 import { DiagnosisView } from './components/diagnosis/DiagnosisView'
 import { FaultView } from './components/fault/FaultView'
@@ -155,6 +156,8 @@ export default function App() {
                 <SettingsView key={moduleKey} />
               ) : view === 'dashboard' ? (
                 <DashboardView />
+              ) : view === 'server-health' ? (
+                <ServerHealthView />
               ) : view === 'trends' ? (
                 <TrendsView />
               ) : view === 'scheduled' ? (
