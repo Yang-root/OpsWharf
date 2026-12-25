@@ -20,6 +20,7 @@ export interface Toast {
 export type AppView =
   | 'workbench'
   | 'dashboard'
+  | 'server-health'
   | 'trends'
   | 'settings'
   | 'inspection'
@@ -46,7 +47,27 @@ export interface GraphEvidence {
   observedAt: number
   summary: string
 }
+export interface ScheduledPrefill {
+  name: string
+  templateId: string
+  connectionIds: string[]
+  cron?: string
+}
+
+export interface AlertRulePrefill {
+  name: string
+  templateId: string
+  connectionIds: string[]
+  metric: import('@shared/api').AlertMetric
+  operator: import('@shared/api').AlertOperator
+  threshold: number
+  /** GPU / inode 等暂不支持告警阈值时的诚实说明 */
+  unsupportedHint?: string
+}
+
 export type Destination =
+  | { view: 'scheduled'; section: 'prefill'; prefill: ScheduledPrefill }
+  | { view: 'alerts'; section: 'prefill'; prefill: AlertRulePrefill }
   | {view:'knowledge';section:'learning';taskId?:string}
   | {view:'trends';section:'scope';connectionIds:string[];days:7|14|30}
   | {view:'knowledge'|'handover'|'fault'|'alerts'|'settings';section:'module';id?:string;key:string}

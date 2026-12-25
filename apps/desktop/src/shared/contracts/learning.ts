@@ -77,6 +77,8 @@ export interface LearningView extends LearningEntry {
 }
 export interface LearningOverview {
   entries:LearningView[]
+  /** 是否开启自动学习（任务结束后自动复盘、校验并按规则生效） */
+  autoEnabled:boolean
   metrics:{
     total:number;success:number;steps:number;firstPass:number;retries:number;replans:number
     denied:number;approvals:number;takeovers:number;rollbacks:number;lookups:number;hits:number

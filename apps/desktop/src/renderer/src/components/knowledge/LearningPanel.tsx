@@ -25,7 +25,7 @@ function Metrics({m}:{m:LearningOverview['metrics']}) {
 }
 
 type Edit = Omit<LearningChange,'revision'|'taskId'>
-function Review({row,change,busy}:{row:LearningView;change:(v:Edit)=>void;busy:boolean}) {
+function Review({row,change,busy,auto}:{row:LearningView;change:(v:Edit)=>void;busy:boolean;auto:boolean}) {
   const {candidate:c,reflection:r}=row
   const connections=useConnectionStore(s=>s.items)
   const [title,setTitle]=useState(c.title)
@@ -40,9 +40,10 @@ function Review({row,change,busy}:{row:LearningView;change:(v:Edit)=>void;busy:b
   return <fieldset disabled={busy} className="min-w-0 space-y-4 text-xs" data-learning-detail={r.taskId}>
     <header>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="chip bg-brand-soft text-brand">{row.active?'已生效':states[c.status]}</span>
+        <span className="chip bg-brand-soft text-brand">{row.active?'已生效': c.status==='draft' && r.outcome==='succeeded' && r.steps.some(s=>s.write) ? '仅留存' : c.status==='pending_review' && c.evaluation && !c.evaluation.passed ? '校验未通过' : states[c.status]}</span>
         <span>{kinds[c.kind]} · v{c.version}</span>
         <span className="text-muted">置信度 {c.confidence}%</span>
+        {c.reviewedBy && <span className="text-muted">{c.reviewedBy}</span>}
       </div>
       <h2 className="mt-2 break-words text-base font-semibold">{c.title}</h2>
       <p className="mt-1 break-all text-muted">{targets.join('、') || '未选择连接'}</p>
@@ -53,6 +54,8 @@ function Review({row,change,busy}:{row:LearningView;change:(v:Edit)=>void;busy:b
       <p className="break-words leading-5">{c.content}</p>
       {c.kind==='runbook' && <p className="text-muted">手册只提供只读步骤，服务单元在使用时指定。</p>}
       {c.expiresAt && <p className="text-muted">有效期至 {date(c.expiresAt)}</p>}
+      {c.status==='draft' && r.outcome==='succeeded' && r.steps.some(s=>s.write) &&
+        <p className="text-warn">含写入步骤的案例仅留存为草稿，不自动推荐；后续变更仍需重新预览与审批。</p>}
       {row.blockers.map(b=><p key={b} className="text-danger">{b}</p>)}
       {editing ? <div className="space-y-2">
         <select className="field" aria-label="候选类型" value={kind} onChange={e=>setKind(e.target.value as LearningKind)}>
@@ -66,13 +69,13 @@ function Review({row,change,busy}:{row:LearningView;change:(v:Edit)=>void;busy:b
         <button type="button" className="btn btn-ghost text-xs" onClick={()=>setEditing(false)}>取消</button>
       </div> : <div className="flex flex-wrap gap-2">
         <button type="button" className="btn btn-secondary h-7 px-2 text-xs" onClick={()=>setEditing(true)}>编辑</button>
-        {c.status==='draft' && action('提交审核',{action:'submit'},true,!!row.blockers.length)}
-        {['pending_review','approved'].includes(c.status) && action('离线评测',{action:'evaluate'})}
-        {c.status==='pending_review' && <>
+        {!auto && c.status==='draft' && action('提交审核',{action:'submit'},true,!!row.blockers.length)}
+        {!auto && ['pending_review','approved'].includes(c.status) && action('离线评测',{action:'evaluate'})}
+        {!auto && c.status==='pending_review' && <>
           {action('审核并发布',{action:'publish'},true,!!row.blockers.length)}
           {action('驳回',{action:'reject'})}
         </>}
-        {['pending_review','approved'].includes(c.status) && action('撤回',{action:'withdraw'})}
+        {(auto ? c.status==='approved' : ['pending_review','approved'].includes(c.status)) && action('撤回',{action:'withdraw'})}
         {action('删除复盘',{action:'delete'})}
       </div>}
     </div>
@@ -102,10 +105,10 @@ function Review({row,change,busy}:{row:LearningView;change:(v:Edit)=>void;busy:b
         </select>
       </div>
       <textarea className="field min-h-16 w-full" maxLength={500} value={correction} aria-label="纠正内容"
-        placeholder="写下可验证的修正方法。提交后替换正文并退回草稿。" onChange={e=>setCorrection(e.target.value)}/>
+        placeholder="写下可验证的修正方法。提交后替换正文并重新校验。" onChange={e=>setCorrection(e.target.value)}/>
       {action('提交纠正',{action:'feedback',feedback:'incorrect',correction},false,!correction.trim())}
     </section>}
-    <details><summary className="cursor-pointer font-semibold">审核记录 · {row.audit.length}</summary>
+    <details><summary className="cursor-pointer font-semibold">复盘记录 · {row.audit.length}</summary>
       <p className="mt-2 break-all text-muted">经验 {c.id}{c.reviewedBy && ' · '+c.reviewedBy}</p>
       {c.evaluation && <p className="break-all text-muted">评测 {c.evaluation.id}</p>}
       {[...row.audit].reverse().map((log,i)=><p key={i} className="mt-1">{date(log.at)} · v{log.version} · {log.action}</p>)}
@@ -119,6 +122,7 @@ export function LearningPanel({taskId}:{taskId?:string}) {
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [filter,setFilter]=useState('')
+  const auto = data?.autoEnabled !== false
   const rows=data?.entries.filter(e=>!filter || e.candidate.status===filter)
   const row=selected ? rows?.find(e=>e.reflection.taskId===selected) : rows?.[0]
   async function load() {
@@ -129,6 +133,14 @@ export function LearningPanel({taskId}:{taskId?:string}) {
     finally { setBusy(false) }
   }
   useEffect(()=>{void load()},[])
+  async function toggleAuto(enabled:boolean) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try { setData(await window.api.learning.setAuto(enabled)) }
+    catch { setError('自动学习设置失败，请稍后重试。') }
+    finally { setBusy(false) }
+  }
   async function change(edit:Edit) {
     if (!row || busy) return
     setBusy(true)
@@ -154,13 +166,19 @@ export function LearningPanel({taskId}:{taskId?:string}) {
     <header className="flex flex-wrap items-center gap-3">
       <button type="button" className="btn btn-ghost text-xs" onClick={()=>useUiStore.getState().setView('knowledge')}><ArrowLeft size={14}/>知识库</button>
       <h1 className="flex items-center gap-2 text-page-title"><History size={16}/>任务复盘</h1>
-      <button className="btn btn-secondary ml-auto text-xs" disabled={busy} onClick={()=>void load()}>刷新</button>
+      <label className="ml-auto flex items-center gap-1.5 text-xs text-muted">
+        <input type="checkbox" aria-label="自动学习" checked={auto} disabled={busy}
+          onChange={e=>void toggleAuto(e.target.checked)}/>
+        自动学习
+      </label>
+      <button className="btn btn-secondary text-xs" disabled={busy} onClick={()=>void load()}>刷新</button>
     </header>
+    <p className="text-xs leading-5 text-muted">任务结束后自动复盘并校验：只读成功经验自动生效，可在同范围任务中被参考；涉及写入、校验未通过或证据不足的案例仅留存，不会自动改变权限与审批。</p>
     {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
     {data && <Metrics m={data.metrics}/>}
     <div className="grid min-h-0 flex-1 grid-cols-[minmax(160px,30%)_1fr] gap-3">
       <aside className="overflow-y-auto rounded-xl border border-line bg-panel p-2">
-        <select className="field mb-2 w-full text-xs" aria-label="审核状态" value={filter}
+        <select className="field mb-2 w-full text-xs" aria-label="状态筛选" value={filter}
           onChange={e=>{setFilter(e.target.value);setSelected(undefined)}}>
           <option value="">全部复盘</option>
           {Object.entries(states).map(([key,v])=><option key={key} value={key}>{v}</option>)}
@@ -173,7 +191,7 @@ export function LearningPanel({taskId}:{taskId?:string}) {
         {rows?.length===0 && <p className="p-3 text-xs text-muted">暂无匹配的复盘</p>}
       </aside>
       <main className="overflow-y-auto rounded-xl border border-line bg-panel p-4">
-        {row?<Review key={row.revision} row={row} busy={busy} change={change}/>:
+        {row?<Review key={row.revision} row={row} busy={busy} change={change} auto={auto}/>:
           <p className="text-sm text-muted">{busy?'正在读取复盘…':'没有可显示的记录，请选择已完成的任务。'}</p>}
       </main>
     </div>

@@ -3,12 +3,13 @@ import { useLayoutStore } from '../../stores/layout.store'
 import { type AppView, useUiStore } from '../../stores/ui.store'
 import {
   Activity, Bell, BookOpen, Cable, CalendarClock, ClipboardCheck, ClipboardList, Cloud,
-  GitFork, HardDrive, LayoutDashboard, Library, Network, Rocket,
+  GitFork, HardDrive, LayoutDashboard, Library, Network, Rocket, Server,
   ShieldAlert, Sparkles, Stethoscope, TrendingUp, Workflow, Wrench, Zap, type LucideIcon
 } from 'lucide-react'
 
 export const navigation = [
   ['workbench', '工作台', LayoutDashboard],
+  ['server-health', '服务器监测', Server, 'CPU / GPU / 内存 / 磁盘 / 网络 / 进程'],
   ['dashboard', '资源图谱', Network],
   ['trends', '趋势', TrendingUp],
   ['inspection', '巡检中心', ClipboardCheck],
@@ -46,7 +47,7 @@ export const groups: { label: string; icon: LucideIcon; items: NavItem[] }[] = [
     { id:'workflow', label:'任务编排', icon:Workflow }, page('maintenance')
   ] },
   { label:'监控与事件', icon:Activity, items:[
-    page('dashboard'), page('trends'), page('alerts'), page('insights'),
+    page('server-health'), page('dashboard'), page('trends'), page('alerts'), page('insights'),
     page('diagnosis'), page('fault'), page('handover')
   ] },
   { label:'知识库', icon:Library, items:[page('knowledge')] }

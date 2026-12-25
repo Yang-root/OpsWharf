@@ -76,7 +76,7 @@ function WelcomeHome() {
       />
       <div className="relative w-full max-w-[640px] pb-4">
         <div aria-hidden className="h-7" />
-        <div className="text-center">
+        <div className="relative top-[10px] text-center">
           {visible && (
             <div className="relative mx-auto mb-3 h-[60px] w-[60px]">
               <span className="absolute inset-0 -z-10 rounded-[24px] bg-brand/25 blur-2xl" aria-hidden />
@@ -91,9 +91,6 @@ function WelcomeHome() {
             </div>
           )}
           <h1 className="text-[30px] font-semibold leading-9 tracking-[-0.03em] text-ink">OpsWharf</h1>
-          <p className="mx-auto mt-2 max-w-sm text-body text-muted">
-            本地直连的 AI 运维工作台
-          </p>
         </div>
         {visible && collapsed && <HomeAgentDraft />}
         <div className="my-5 flex flex-wrap items-center justify-center gap-2">

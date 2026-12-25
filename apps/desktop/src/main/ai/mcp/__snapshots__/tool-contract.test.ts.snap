@@ -1128,6 +1128,22 @@ exports[`保持拆分前的工具顺序、名称、读写标记、说明与完�
     "write": true,
   },
   {
+    "hash": "ee28bac4b2819fc60c468cdd9d63a82dde20cfbc997781b335054cc5a58d0523",
+    "name": "ops_server_health",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
+    "hash": "9ad95a8ffcf304688f056818b62aeadad05b93924908086c0187f3ba41449291",
+    "name": "ops_server_health_trend",
+    "required": [
+      "connectionId",
+    ],
+    "write": false,
+  },
+  {
     "hash": "db88d28117a7cfc8e3fbb584d607b69689dbe8f6a838bcf69e0ad4c0fc6c89d0",
     "name": "ops_change_preview",
     "required": [

@@ -103,6 +103,9 @@ import type {
   ServiceActionPrepareInput,
   ServiceLogsInput,
   ServiceStatusInput,
+  ServerHealthCancelInput,
+  ServerHealthHistoryInput,
+  ServerHealthSnapshotInput,
   SshCloseEvent,
   SshConnectInput,
   SshDataEvent,
@@ -176,7 +179,8 @@ async function invokeTask<T>(channel: string, input: unknown, listener?: Progres
 const api: DesktopApi = {
   learning: {
     overview: () => invoke('learning:overview'),
-    change: input => invoke('learning:change',input)
+    change: input => invoke('learning:change',input),
+    setAuto: enabled => invoke('learning:setAuto',enabled)
   },
   agentTask: {
     list: (input?: AgentTaskListInput) => invoke('agentTask:list', input),
@@ -216,6 +220,11 @@ const api: DesktopApi = {
     choose: local => invoke('k8sGraph:choose', local),
     add: input => invoke('k8sGraph:add', input),
     remove: id => invoke('k8sGraph:remove', id)
+  },
+  serverHealth: {
+    snapshot: (input: ServerHealthSnapshotInput) => invoke('serverHealth:snapshot', input),
+    history: (input: ServerHealthHistoryInput) => invoke('serverHealth:history', input),
+    cancel: (input: ServerHealthCancelInput) => invoke('serverHealth:cancel', input)
   },
   attachments: {
     pick: (input?: AttachmentPickInput) => invoke('attachments:pick', input),

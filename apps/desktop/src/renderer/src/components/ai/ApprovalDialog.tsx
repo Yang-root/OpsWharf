@@ -50,7 +50,12 @@ export function ApprovalDialog({request, respond, canRevise}: Props) {
           <ChangePreviewBlock preview={request.preview} />
         </div>
       ) : (
-        request.detail && <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-panel-soft p-3 text-xs select-text">{request.detail}</pre>
+        request.detail && (
+          <div className="my-3">
+            <p className="mb-1 text-xs text-muted">本次将执行的操作</p>
+            <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-panel-soft p-3 text-xs select-text">{request.detail}</pre>
+          </div>
+        )
       )}
       <div className="my-3 break-all text-xs text-muted">
         {request.planHash && <div>计划 {request.planHash}</div>}

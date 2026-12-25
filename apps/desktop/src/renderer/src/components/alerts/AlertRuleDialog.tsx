@@ -12,6 +12,7 @@ import {
 import { useAlertsStore } from '../../stores/alerts.store'
 import { useConnectionStore } from '../../stores/connection.store'
 import { useInspectionStore } from '../../stores/inspection.store'
+import type { AlertRulePrefill } from '../../stores/ui.store'
 
 const MAX_CONNECTIONS = 10
 
@@ -47,6 +48,7 @@ const EMPTY_FORM: AlertRuleInput = {
 interface AlertRuleDialogProps {
   open: boolean
   editing: AlertRule | null
+  initialPrefill?: AlertRulePrefill | null
   onClose: () => void
 }
 
@@ -62,7 +64,12 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
-export function AlertRuleDialog({ open, editing, onClose }: AlertRuleDialogProps) {
+export function AlertRuleDialog({
+  open,
+  editing,
+  initialPrefill,
+  onClose
+}: AlertRuleDialogProps) {
   const templates = useInspectionStore((s) => s.templates)
   const loadTemplates = useInspectionStore((s) => s.loadTemplates)
   const connections = useConnectionStore((s) => s.items)
@@ -92,13 +99,24 @@ export function AlertRuleDialog({ open, editing, onClose }: AlertRuleDialogProps
         enabled: editing.enabled
       })
       setThresholdText(String(editing.threshold))
+    } else if (initialPrefill) {
+      setForm({
+        ...EMPTY_FORM,
+        name: initialPrefill.name.slice(0, 40),
+        templateId: initialPrefill.templateId,
+        connectionIds: [...initialPrefill.connectionIds],
+        metric: initialPrefill.metric,
+        operator: initialPrefill.operator,
+        threshold: initialPrefill.threshold
+      })
+      setThresholdText(String(initialPrefill.threshold))
     } else {
       setForm({ ...EMPTY_FORM, connectionIds: [] })
       setThresholdText(String(EMPTY_FORM.threshold))
     }
     void loadTemplates()
     void loadConnections()
-  }, [open, editing, loadTemplates, loadConnections])
+  }, [open, editing, initialPrefill, loadTemplates, loadConnections])
 
   useEffect(() => {
     if (!open || editing || form.templateId) return
@@ -194,6 +212,12 @@ export function AlertRuleDialog({ open, editing, onClose }: AlertRuleDialogProps
         </div>
 
         <div className="max-h-[calc(100vh-230px)] overflow-y-auto px-6 py-4">
+          {!editing && initialPrefill?.unsupportedHint && (
+            <div className="mb-3 flex items-start gap-2 rounded-xl border border-warn/30 bg-warn-bg/60 px-3 py-2 text-[12px] text-warn">
+              <AlertCircle size={13} className="mt-0.5 shrink-0" />
+              <span>{initialPrefill.unsupportedHint}</span>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-x-3 gap-y-3">
             <Field label="规则名称" hint="最多 40 个字符">
               <input

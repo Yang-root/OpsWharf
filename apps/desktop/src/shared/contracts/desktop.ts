@@ -299,11 +299,13 @@ import type {
 } from './knowledge'
 import type { WorkerStatus } from './worker'
 import type { WorkflowInput, WorkflowRun } from './workflow'
+import type { ServerHealthApi } from './server-health'
 
 export interface DesktopApi {
   learning: {
     overview: () => Promise<import('./learning').LearningOverview>
     change: (input:import('./learning').LearningChange) => Promise<import('./learning').LearningOverview>
+    setAuto: (enabled:boolean) => Promise<import('./learning').LearningOverview>
   }
   agentTask: {
     list: (input?: AgentTaskListInput) => Promise<AgentTaskSummary[]>
@@ -338,6 +340,7 @@ export interface DesktopApi {
   insights: import('../insights').InsightsApi
   infra: import('../infra').InfraApi
   k8sGraph: import('./k8s-graph').GraphApi
+  serverHealth: ServerHealthApi
   app: {
     onPreferences: (handler:(request:import('../preferences').PreferenceRequest)=>import('../preferences').Preferences) => () => void
     getInfo: () => Promise<AppInfo>

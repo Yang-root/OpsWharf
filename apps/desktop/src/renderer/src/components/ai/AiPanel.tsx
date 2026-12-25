@@ -1102,11 +1102,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 {attachmentDraft.error}
               </p>
             ) : null}
-            <p className="mt-1 px-1 text-[11px] leading-4 text-muted" data-model-notice>
-              {aiMode === 'copilot'
-                ? copilotNotice
-                : aiMode === 'agent' ? '消息、附件和工具结果可能发给所选模型。' : '消息和附件可能发给所选模型。'}
-            </p>
+            {aiMode === 'copilot' ? (
+              <p className="mt-1 px-1 text-[11px] leading-4 text-muted" data-model-notice>
+                {copilotNotice}
+              </p>
+            ) : null}
           </div>
         </>
       )}

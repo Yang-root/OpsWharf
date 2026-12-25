@@ -1,17 +1,16 @@
 import { ApprovalDialog } from './ApprovalDialog'
-import { useUiStore } from '../../stores/ui.store'
 import { useEffect } from 'react'
 import {
   AlertCircle,
   Ban,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleDashed,
   CircleSlash,
   Clock3,
   Loader2,
-  Minus,
   MinusCircle,
-  Plus,
   RotateCcw,
   ShieldAlert,
   UserCog,
@@ -160,7 +159,7 @@ function StepIcon({ status }: { status: AgentStepStatus }) {
 function StepStatusChip({ status }: { status: AgentStepStatus }) {
   const tone = status === 'failed' ? 'chip-danger' : status === 'awaiting_approval' ? 'chip-warn' : ''
   return (
-    <span className={cx('chip h-4 shrink-0 px-1 text-[10px]', tone)}>
+    <span className={cx('chip h-3.5 shrink-0 px-1 text-[9px] leading-none', tone)}>
       {STEP_STATUS_LABEL[status]}
     </span>
   )
@@ -182,7 +181,6 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
   const cancel = useAgentTaskStore((s) => s.cancel)
   const approve = useAgentTaskStore((s) => s.approve)
   const retryStep = useAgentTaskStore((s) => s.retryStep)
-  const takeover = useAgentTaskStore((s) => s.takeover)
   const clearError = useAgentTaskStore((s) => s.clearError)
 
   useEffect(() => {
@@ -209,9 +207,6 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
     Boolean(approval) ||
     task.status === 'failed' ||
     steps.some((step) => step.status === 'failed' || step.status === 'blocked')
-  const simpleRead = task.driver === 'acp' && task.status === 'succeeded' && steps.length === 1 &&
-    steps[0].id === 'run' && !events.some(event => event.type === 'approval' ||
-      (event.type === 'tool_result' && (event.payload.write || !event.payload.ok)))
   const expanded = !collapsed || hasNotice
   const summary = active
     ? task.status === 'planning' || task.status === 'queued'
@@ -246,13 +241,8 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
       aria-label="智能体任务进度"
       className="mb-2.5 w-fit max-w-[75%]"
     >
-      <div
-        className={cx(
-          'rounded-xl border border-line bg-panel shadow-[var(--app-shadow-card)] transition-[padding] duration-150',
-          expanded ? 'px-2.5 py-2' : 'px-2.5 py-1'
-        )}
-      >
-        <div className="flex items-center justify-between gap-1.5">
+      <div>
+        <div className="flex items-center justify-between gap-1">
           <button
             type="button"
             onClick={() => {
@@ -261,7 +251,7 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
             disabled={hasNotice}
             aria-expanded={expanded}
             title={hasNotice ? '存在审批或错误时保持展开' : expanded ? '收起任务进度' : '展开任务进度'}
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg text-left disabled:cursor-default"
+            className="flex min-w-0 flex-1 items-center gap-1 rounded-md text-left disabled:cursor-default"
           >
             <SummaryIcon
               size={12}
@@ -279,7 +269,7 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
                         : 'text-muted/70'
               )}
             />
-            <span className="truncate text-[11.5px] font-medium leading-4 text-ink" title={task.title}>
+            <span className="truncate text-[10.5px] font-medium leading-[14px] text-ink" title={task.title}>
               {summary}
             </span>
           </button>
@@ -290,17 +280,17 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
             aria-expanded={expanded}
             aria-label={expanded ? '收起任务进度' : '展开任务进度'}
             title={hasNotice ? '存在审批或错误时保持展开' : expanded ? '收起任务进度' : '展开任务进度'}
-            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-md bg-panel-soft text-muted transition-colors hover:bg-line hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+            className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-muted transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
           >
-            {expanded ? <Minus size={10} aria-hidden /> : <Plus size={10} aria-hidden />}
+            {expanded ? <ChevronUp size={12} aria-hidden /> : <ChevronDown size={12} aria-hidden />}
           </button>
         </div>
 
         {expanded ? (
           steps.length === 0 ? (
-            <p className="mt-1.5 px-1 text-[11.5px] text-muted">正在生成任务计划…</p>
+            <p className="mt-1 text-[10.5px] leading-[14px] text-muted">正在生成任务计划…</p>
           ) : (
-            <ol className="mt-1.5 flex flex-col gap-0.5">
+            <ol className="mt-1 flex flex-col gap-0.5">
               {steps.map((step) => {
                 const approvalForStep = approval && approval.stepId === step.id
                 const detailOpen = expandedStepId === step.id || Boolean(approvalForStep)
@@ -319,16 +309,14 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
                       aria-expanded={detailOpen}
                       onClick={() => toggleStep(task.id, step.id)}
                       className={cx(
-                        'flex w-fit max-w-full items-center gap-2 rounded-lg border px-2 py-1 text-left transition-colors',
-                        isCurrent
-                          ? 'border-line bg-panel shadow-[0_1px_2px_rgb(15_23_42/5%)]'
-                          : 'border-transparent hover:bg-panel-soft'
+                        'flex w-fit max-w-full items-center gap-1.5 rounded-md px-0.5 py-0.5 text-left transition-colors',
+                        isCurrent ? 'bg-panel-soft' : 'hover:bg-panel-soft'
                       )}
                     >
                       <StepIcon status={step.status} />
                       <span
                         className={cx(
-                          'min-w-0 flex-1 truncate text-[11.5px] leading-4',
+                          'min-w-0 flex-1 truncate text-[10.5px] leading-[14px]',
                           stepTitleClass(step.status)
                         )}
                         title={step.title}
@@ -362,14 +350,14 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
         ) : null}
 
         {error ? (
-          <p className="mx-1 mt-1.5 flex items-start gap-1.5 break-words rounded-xl bg-danger-bg px-2 py-1.5 text-[12px] text-danger">
+          <p className="mx-1 mt-1 flex items-start gap-1 break-words rounded-md bg-danger-bg px-1.5 py-1 text-[11px] leading-4 text-danger">
             <AlertCircle size={12} className="mt-0.5 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1">{error}</span>
             <button
               type="button"
               aria-label="关闭任务错误提示"
               onClick={() => clearError(task.id)}
-              className="shrink-0 rounded px-1 text-[11px] hover:bg-panel-soft"
+              className="shrink-0 rounded px-1 text-[10px] hover:bg-panel-soft"
             >
               ×
             </button>
@@ -377,10 +365,6 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
         ) : null}
       </div>
 
-      {!active && (!simpleRead || expanded) && <button type="button" className="btn btn-ghost mt-1 h-6 px-2 text-xs text-brand"
-        onClick={()=>useUiStore.getState().navigate({view:'knowledge',section:'learning',taskId:task.id})}>
-        查看复盘与反馈
-      </button>}
       {active || (task.result?.summary && task.status !== 'succeeded') || task.result?.unresolved.length ? (
         <div className="mt-2 flex items-start justify-between gap-2 px-1">
           <div className="min-w-0">
@@ -401,13 +385,6 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
           </div>
           {active ? (
             <div className="ml-auto flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => void takeover(task.id)}
-                className="btn btn-ghost h-6 px-2 text-[12px]"
-              >
-                人工接管
-              </button>
               <button
                 type="button"
                 aria-label="取消任务"
@@ -446,7 +423,7 @@ function StepDetail({
   const visibleEvents = events.filter((event) => formatEvent(event) !== null).slice(-12)
 
   return (
-    <div className="ml-6 mr-1 mb-1.5 mt-1.5 rounded-xl bg-panel-soft/70 px-2.5 py-2 text-[12px] leading-5">
+    <div className="ml-4 mr-1 mb-1 mt-1.5 px-1 py-0.5 text-[11px] leading-[15px]">
       <p className="whitespace-pre-wrap break-words text-muted">{step.description}</p>
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-muted">
         <dt className="shrink-0 text-muted/70">预期结果</dt>
@@ -490,12 +467,12 @@ function StepDetail({
       {step.evidenceRefs.length || step.artifactRefs.length ? (
         <div className="mt-1.5 flex flex-wrap gap-1">
           {step.evidenceRefs.slice(0, 6).map((ref) => (
-            <span key={ref} className="chip max-w-full truncate font-mono text-[10.5px]" title={ref}>
+            <span key={ref} className="chip max-w-full truncate font-mono text-[9.5px]" title={ref}>
               证据 {ref}
             </span>
           ))}
           {step.artifactRefs.slice(0, 4).map((ref) => (
-            <span key={ref} className="chip max-w-full truncate font-mono text-[10.5px]" title={ref}>
+            <span key={ref} className="chip max-w-full truncate font-mono text-[9.5px]" title={ref}>
               产物 {ref}
             </span>
           ))}
@@ -505,7 +482,7 @@ function StepDetail({
       {visibleEvents.length ? (
         <ul className="mt-1.5 space-y-1 border-t border-line/60 pt-1.5">
           {visibleEvents.map((event) => (
-            <li key={event.id} className="break-words text-[11.5px] leading-4 text-muted">
+            <li key={event.id} className="break-words text-[10.5px] leading-[14px] text-muted">
               {formatEvent(event)}
             </li>
           ))}
@@ -520,7 +497,7 @@ function StepDetail({
           <button
             type="button"
             onClick={onRetry}
-            className="btn btn-secondary h-6 gap-1 px-2.5 text-[12px]"
+            className="btn btn-secondary h-5 gap-1 px-2 text-[11px]"
           >
             <RotateCcw size={11} aria-hidden />
             重试该步骤

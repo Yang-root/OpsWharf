@@ -25,7 +25,7 @@ export function HomeAgentDraft() {
 
   return (
     <section aria-label="准备 Agent 任务" className="mt-6 mb-5">
-      <div className="rounded-[20px] border border-line bg-panel p-4 shadow-[var(--app-shadow-card)] transition-shadow focus-within:border-brand/50 focus-within:ring-4 focus-within:ring-brand/10">
+      <div className="rounded-[20px] border border-line bg-panel p-3 shadow-[var(--app-shadow-card)] transition-shadow focus-within:border-brand/50 focus-within:ring-4 focus-within:ring-brand/10">
         <div className="flex flex-wrap items-center gap-2 text-[12px]">
           <Sparkles size={16} className="text-brand" />
           <strong>Agent</strong>
@@ -43,9 +43,9 @@ export function HomeAgentDraft() {
             }
           }}
           placeholder="想检查哪台主机，或排查什么问题？"
-          className="my-3 block w-full resize-none bg-transparent text-[14px] leading-6 outline-none placeholder:text-muted" />
+          className="my-2 block w-full resize-none bg-transparent text-[14px] leading-5 outline-none placeholder:text-muted" />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[12px] text-muted">{busy ? '当前任务尚未结束' : '先核对范围，再在助手中发送'}</span>
+          <span className="relative top-[2px] inline-flex h-8 items-center text-[12px] leading-none text-muted">{busy ? '当前任务尚未结束' : '先核对范围，再在助手中发送'}</span>
           <button className="btn btn-primary h-8 w-[100px] gap-1 px-0 text-[12px]" title="Ctrl + Enter" onClick={openAgent}>
             {busy ? '查看任务' : '打开 Agent'} <ArrowRight size={13} />
           </button>

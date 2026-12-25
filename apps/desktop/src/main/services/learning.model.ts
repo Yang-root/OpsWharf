@@ -121,7 +121,7 @@ export function asKnowledge(e:LearningEntry):KnowledgeDocument {
   const {reflection:r,candidate:c} = e
   return {id:'learning:'+c.id,kind:'markdown',title:c.title,version:String(c.version),project:null,
     env:r.targets[0]?.env ?? null,connectionIds:r.targets.map(t=>t.id),connectionNames:r.targets.map((_,i)=>'授权目标 '+(i+1)),
-    applicableConditions:[],maintainer:'本机人工审核',status:'active',expiresAt:c.expiresAt ? new Date(c.expiresAt).toISOString() : null,
+    applicableConditions:[],maintainer:c.reviewedBy ?? '自动学习',status:'active',expiresAt:c.expiresAt ? new Date(c.expiresAt).toISOString() : null,
     sourceRef:'task:'+r.taskId,sourcePath:null,createdAt:new Date(r.createdAt).toISOString(),updatedAt:new Date(e.updatedAt).toISOString(),
     sections:[{id:'experience',level:1,heading:r.goalCategory,content:c.content}],
     learningConfidence:c.confidence}
