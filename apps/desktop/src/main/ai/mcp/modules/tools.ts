@@ -3,8 +3,8 @@ import type { OpsToolContext } from '../tools/context'
 import { capabilities, moduleGateway, pages, protect } from './gateway'
 import { requireValid, type Fields } from './contract'
 
-export function createModuleTools({options,guarded,guardedWrite}:OpsToolContext):McpToolDefinition[] {
-  const gateway = moduleGateway(options)
+export function createModuleTools({options,guarded,guardedWrite,peekers}:OpsToolContext):McpToolDefinition[] {
+  const gateway = moduleGateway(options, peekers)
   const page = {type:'string',enum:pages}
   const str = {type:'string'}
   const actions = (write:boolean) => ({

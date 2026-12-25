@@ -6,7 +6,7 @@ import type { AgentTaskBudget } from '../../../shared/contracts/agent-task'
 const repeatable = new Set([
   'ops_service_status', 'ops_ssh_metrics', 'ops_env_probe', 'ops_docker_ps',
   'ops_network_probe', 'ops_deploy_verify', 'ops_lb_verify', 'ops_deploy_status', 'ops_list_connections',
-  'ops_llm_probe', 'ops_llm_status', 'ops_llm_verify'
+  'ops_llm_probe', 'ops_llm_status', 'ops_llm_verify', 'ops_change_preview'
 ])
 
 export interface ToolAttempt {
@@ -150,10 +150,18 @@ export class AcpCycle {
     this.writing = false
     this.alreadySatisfied = true
     this.completed.add(attempt.checkKey)
-    if (tool === 'ops_sftp_write') this.fileVerified = true
+    // M135-5：文件类幂等短路均确认目标已落盘一致
+    if (['ops_sftp_write', 'ops_file_apply', 'ops_file_restore'].includes(tool)) this.fileVerified = true
   }
 
-  finish(attempt: ToolAttempt, tool: string, write: boolean, reason?: string, batchSummary?: string) {
+  finish(
+    attempt: ToolAttempt,
+    tool: string,
+    write: boolean,
+    reason?: string,
+    batchSummary?: string,
+    preApprovalBlocked?: 'conflict' | 'policy_denied' | 'hard_blocked'
+  ) {
     if (write) {
       this.writing = false
       if (!reason && attempt.approvalId) {
@@ -161,7 +169,12 @@ export class AcpCycle {
         if (['ops_file_apply','ops_sftp_write','ops_file_restore'].includes(tool)) this.fileVerified = true
       }
       if (batchSummary) this.blocked ||= batchSummary
-      if (reason || !attempt.approvalId) this.blocked ||= '变更失败或回执不完整，请核对原记录，禁止重放'
+      // R135-1：审批前确定性阻断保留真实冲突/禁用/红线原因，不被通用回执不完整文案覆盖
+      if (!attempt.approvalId && preApprovalBlocked && reason) {
+        this.blocked ||= reason
+      } else if (reason || !attempt.approvalId) {
+        this.blocked ||= '变更失败或回执不完整，请核对原记录，禁止重放'
+      }
       return
     }
     this.pendingReads.delete(attempt.checkKey)

@@ -1127,5 +1127,14 @@ exports[`保持拆分前的工具顺序、名称、读写标记、说明与完�
     ],
     "write": true,
   },
+  {
+    "hash": "db88d28117a7cfc8e3fbb584d607b69689dbe8f6a838bcf69e0ad4c0fc6c89d0",
+    "name": "ops_change_preview",
+    "required": [
+      "tool",
+      "params",
+    ],
+    "write": false,
+  },
 ]
 `;

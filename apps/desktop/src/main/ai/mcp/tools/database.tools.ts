@@ -6,6 +6,9 @@ import { assertReadOnlyRedisCommand } from '../../../services/redis-guard'
 import { executeMysqlWrite, executePostgresWrite, inspectMysqlWrite, inspectPostgresWrite, runQuery } from '../../../services/query.service'
 import { aggregateDocuments, findDocuments } from '../../../services/mongodb.service'
 import { compareSqlPlans, explainSql } from '../../../services/sql-optimize.service'
+import { buildToolPreviewSummary } from '../../../services/change-preview.service'
+import { computeChangePlanHash, sha256Hex } from '../../../services/change-preview.model'
+import { redactParamsForHash } from '../../../services/change-preview.adapters'
 import type { OpsToolContext } from './context'
 import { PREVIEW_KEYS, summarizeOptimization, summarizeQueryResult, summarizeMongoResult, optionalObject, CHART_TYPES, CHART_AGGREGATIONS, CHART_SORTS, hasNumericValue, CONNECTION_ID, requiredString, optionalString, optionalNumber, requiredDb } from './helpers'
 
@@ -541,11 +544,33 @@ export function createDatabaseTools(context: OpsToolContext): McpToolDefinition[
         const connectionId = requiredString(input, 'connectionId')
         const sql = requiredString(input, 'sql')
         const preview = await inspectMysqlWrite({ connectionId, sql })
+        const planHash = computeChangePlanHash({
+          tool: 'ops_mysql_write',
+          connectionId,
+          fullTargetRevision: options.scopeRevision?.(connectionId) ?? '',
+          normalizedParams: redactParamsForHash(input),
+          observedBaselineDigest: sha256Hex([connectionId, preview.estimatedRows]),
+          expectedStateDigest: sha256Hex(preview.statement),
+          domainPlanHash: null
+        })
+        const summary = buildToolPreviewSummary({
+          tool: 'ops_mysql_write',
+          planHash,
+          connectionId,
+          resourceType: 'database_sql',
+          resourceId: 'MySQL',
+          intentSummary: `执行 MySQL ${preview.kind.toUpperCase()}（预估影响 ${preview.estimatedRows ?? '未知'} 行）`,
+          changes: [`单条 MySQL ${preview.kind.toUpperCase()} 语句，EXPLAIN 预估影响 ${preview.estimatedRows ?? '未知'} 行`],
+          diffs: [{ kind: 'sql', target: 'MySQL', operation: preview.kind === 'delete' ? 'delete' : preview.kind === 'insert' ? 'create' : 'update', contentPreview: preview.statement, truncated: false, untrusted: true }],
+          rollbackSummary: 'SQL 写操作不自动回滚，请确认备份或补偿语句'
+        })
 
         const approved = await options.requestApproval({
           title: `执行 MySQL ${preview.kind.toUpperCase()}（预估影响 ${preview.estimatedRows ?? '未知'} 行）`,
           kind: 'edit',
           connectionId,
+          planHash,
+          preview: summary,
           detail: preview.statement
         })
         markApproval(approved ? 'allowed' : 'denied')
@@ -575,11 +600,33 @@ export function createDatabaseTools(context: OpsToolContext): McpToolDefinition[
         const connectionId = requiredString(input, 'connectionId')
         const sql = requiredString(input, 'sql')
         const preview = await inspectPostgresWrite({ connectionId, sql })
+        const planHash = computeChangePlanHash({
+          tool: 'ops_postgres_write',
+          connectionId,
+          fullTargetRevision: options.scopeRevision?.(connectionId) ?? '',
+          normalizedParams: redactParamsForHash(input),
+          observedBaselineDigest: sha256Hex([connectionId, preview.estimatedRows]),
+          expectedStateDigest: sha256Hex(preview.statement),
+          domainPlanHash: null
+        })
+        const summary = buildToolPreviewSummary({
+          tool: 'ops_postgres_write',
+          planHash,
+          connectionId,
+          resourceType: 'database_sql',
+          resourceId: 'PostgreSQL',
+          intentSummary: `执行 PostgreSQL ${preview.kind.toUpperCase()}（预估影响 ${preview.estimatedRows ?? '未知'} 行）`,
+          changes: [`单条 PostgreSQL ${preview.kind.toUpperCase()} 语句，EXPLAIN 预估影响 ${preview.estimatedRows ?? '未知'} 行`],
+          diffs: [{ kind: 'sql', target: 'PostgreSQL', operation: preview.kind === 'delete' ? 'delete' : preview.kind === 'insert' ? 'create' : 'update', contentPreview: preview.statement, truncated: false, untrusted: true }],
+          rollbackSummary: 'SQL 写操作不自动回滚，请确认备份或补偿语句'
+        })
 
         const approved = await options.requestApproval({
           title: `执行 PostgreSQL ${preview.kind.toUpperCase()}（预估影响 ${preview.estimatedRows ?? '未知'} 行）`,
           kind: 'edit',
           connectionId,
+          planHash,
+          preview: summary,
           detail: preview.statement
         })
         markApproval(approved ? 'allowed' : 'denied')
@@ -608,11 +655,57 @@ export function createDatabaseTools(context: OpsToolContext): McpToolDefinition[
         const db = requiredDb(input)
         const command = requiredString(input, 'command')
         const preview = await inspectRedisWrite({ connectionId, db, command })
+        const cmdVerb = preview.command.trim().split(/\s+/)[0]?.toUpperCase() ?? ''
+        // Q6：一期保守，仅 Redis DEL 键均不存在时精确 noop 短路
+        if (cmdVerb === 'DEL' && preview.keys.length > 0 && preview.keys.length <= 20) {
+          try {
+            const existsRes = await runRedisCommand({
+              connectionId,
+              db,
+              command: ['EXISTS', ...preview.keys].join(' ')
+            })
+            const count = Number(String(existsRes.rows[0] ?? '').trim())
+            if (Number.isInteger(count) && count === 0) {
+              const hash = sha256Hex(['ops_redis_write', connectionId, db, preview.command, 'absent'])
+              return {
+                status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+                tool: 'ops_redis_write', connectionId, target: `db${db}`,
+                evidenceRef: `redis:${hash.slice(0, 16)}`, planHash: hash, previewHash: hash,
+                message: `目标键（${preview.keys.join(', ')}）在 db${db} 均不存在，本次未执行 DEL。`,
+                idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: '目标键均不存在，无需删除', evidenceRef: `redis:${hash.slice(0, 16)}` }
+              }
+            }
+          } catch {
+            // 探查失败时严禁误判 noop，继续走审批流程
+          }
+        }
+        const planHash = computeChangePlanHash({
+          tool: 'ops_redis_write',
+          connectionId,
+          fullTargetRevision: options.scopeRevision?.(connectionId) ?? '',
+          normalizedParams: redactParamsForHash(input),
+          observedBaselineDigest: sha256Hex([connectionId, db, preview.keys]),
+          expectedStateDigest: sha256Hex([db, preview.command]),
+          domainPlanHash: null
+        })
+        const summary = buildToolPreviewSummary({
+          tool: 'ops_redis_write',
+          planHash,
+          connectionId,
+          resourceType: 'redis_key',
+          resourceId: `db${db} · ${preview.keys.slice(0, 5).join(', ') || cmdVerb}`,
+          intentSummary: `在 Redis db${db} 执行 ${cmdVerb}`,
+          changes: [`命令：${cmdVerb}，涉及键：${preview.keys.join(', ') || '无'}`],
+          diffs: [{ kind: 'redis', target: `db${db}`, operation: cmdVerb === 'DEL' ? 'delete' : 'update', contentPreview: preview.command, truncated: false, untrusted: true }],
+          rollbackSummary: 'Redis 写命令覆盖/删除后不可自动恢复'
+        })
 
         const approved = await options.requestApproval({
           title: `执行 Redis ${preview.command}`,
           kind: 'edit',
           connectionId,
+          planHash,
+          preview: summary,
           detail:
             preview.keys.length > 0
               ? `${preview.command}\n涉及键：${preview.keys.join(', ')}`

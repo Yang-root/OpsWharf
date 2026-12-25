@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { listConnections } from '../../../services/connection.service'
-import { isWriteToolDenied } from '../../governance.model'
+import { findDeniedWriteTools } from '../../governance.model'
+import { buildToolPreviewSummary, type PlanPeekerRegistry } from '../../../services/change-preview.service'
 import type { OpsToolOptions } from '../tools/context'
 import type { ModulePage } from '../../../../shared/api'
 import { BridgeError, describe, hash, parameters, requireValid, visible, type Bound, type Capability, type Fields } from './contract'
@@ -29,10 +30,6 @@ export async function protect<T>(fn: () => Promise<T>) {
   }
 }
 
-const policies:Record<string,string> = {
-  'scheduled.save':'ops_create_inspection_plan', 'scheduled.enable':'ops_create_inspection_plan',
-  'infra.scale':'ops_k8s_scale_deployment','infra.image':'ops_k8s_update_image','infra.revert':'ops_k8s_rollback_deployment'
-}
 function authority(options:OpsToolOptions, op:Capability, write = false) {
   const signal = options.taskSignal?.()
   const allowed = [...(options.scope() ?? [])].sort()
@@ -44,7 +41,7 @@ function authority(options:OpsToolOptions, op:Capability, write = false) {
       && (options.scope()?.size ?? 0) === allowed.length,'任务范围或修订已变化')
     if (write) {
       const policy = options.getPolicy?.()
-      requireValid(!options.taskWriteBlock?.() && !(policy && [applyTool,policies[op.action]].some(tool => tool && isWriteToolDenied(policy,tool))), '模块写入已被任务或治理策略拒绝')
+      requireValid(!options.taskWriteBlock?.() && findDeniedWriteTools(policy, applyTool, undefined, { moduleAction: op.action }).length === 0, '模块写入已被任务或治理策略拒绝')
     }
   }
   check()
@@ -68,7 +65,7 @@ async function bind(options:OpsToolOptions, op:Capability, write = false) {
   return { ...auth,ctx }
 }
 
-export function moduleGateway(options:OpsToolOptions) {
+export function moduleGateway(options:OpsToolOptions, peekers?: PlanPeekerRegistry) {
   const refs = new Map<string,AbortSignal | undefined>()
   const evidence = () => {
     const ref = 'module:' + randomUUID()
@@ -106,8 +103,28 @@ export function moduleGateway(options:OpsToolOptions) {
       before:change.before,after:change.after }
     return { op, change, detail, check, signal, primary, fingerprint:hash([detail,p,revisions]) }
   }
-  type Ticket = { input:Fields; hash:string; expiresAt:number; signal?:AbortSignal; fingerprint:string }
+  type Ticket = { input:Fields; hash:string; expiresAt:number; signal?:AbortSignal; fingerprint:string; summary?: { action: string; env: import('../../../../shared/api').Environment; targetIds: string[]; adminRequired: boolean; before: unknown; after: unknown; description: string } }
   const plans = new Map<string,Ticket>()
+  if (peekers) {
+    // M135-4：注册模块计划只读窥视器，不消费、不续期
+    peekers.peekModulePlan = (planId, planHash) => {
+      const ticket = plans.get(planId)
+      if (!ticket || ticket.hash !== planHash || ticket.expiresAt <= Date.now() || ticket.signal?.aborted) return null
+      return {
+        planId,
+        planHash,
+        connectionId: ticket.summary?.targetIds[0],
+        connectionIds: ticket.summary?.targetIds,
+        env: ticket.summary?.env,
+        expiresAt: ticket.expiresAt,
+        moduleAction: ticket.summary?.action,
+        adminRequired: ticket.summary?.adminRequired,
+        before: ticket.summary?.before,
+        after: ticket.summary?.after,
+        impact: ticket.summary?.description
+      }
+    }
+  }
   return {
     catalog(input:Fields) {
       if (input.page !== undefined) requireValid(pages.includes(input.page as ModulePage))
@@ -153,13 +170,16 @@ export function moduleGateway(options:OpsToolOptions) {
         truncated:Array.isArray(data) && data.length > 60,data:rows }
     },
     async preview(input:Fields) {
-      const {detail,signal,fingerprint} = await prepare(input)
+      const {detail,signal,fingerprint,op} = await prepare(input)
       const expiresAt = Date.now() + 120000
       const planId = randomUUID()
       const planHash = hash([planId,expiresAt,fingerprint])
       for (const [id,plan] of plans) if (plan.signal?.aborted || plan.expiresAt <= Date.now()) plans.delete(id)
       if (plans.size >= 32) plans.delete(plans.keys().next().value!)
-      plans.set(planId,{input:structuredClone(input),expiresAt,signal,fingerprint,hash:planHash})
+      plans.set(planId,{input:structuredClone(input),expiresAt,signal,fingerprint,hash:planHash,summary:{
+        action:op.action, env:detail.env, targetIds:detail.targets.map(t => t.id), adminRequired:Boolean(op.admin),
+        before:detail.before, after:detail.after, description:op.description
+      }})
       return { ...detail,planId,planHash,expiresAt,evidenceRef:evidence(),untrusted:true }
     },
     async apply(input:Fields, mark:(v:'allowed'|'denied') => void) {
@@ -176,8 +196,23 @@ export function moduleGateway(options:OpsToolOptions) {
       }
       const { detail, op, primary } = await refresh()
       const approvalId = randomUUID()
+      const summary = buildToolPreviewSummary({
+        tool: applyTool,
+        planHash,
+        connectionId: primary?.id,
+        connectionName: primary?.name,
+        env: detail.env,
+        resourceType: 'module_config',
+        resourceId: op.action,
+        intentSummary: `执行模块变更：${op.action}`,
+        changes: [op.description],
+        diffs: [{ kind: 'module', target: op.action, operation: 'update', contentPreview: JSON.stringify({ before: detail.before, after: detail.after }, null, 2), truncated: false, untrusted: true }],
+        rollbackSummary: '请按原页面记录与变更前快照人工核对恢复',
+        expiresAt: ticket.expiresAt
+      })
       const approved = await options.requestApproval({
         moduleApproval:true,highRisk:true,kind:'edit',deploymentApprovalId:approvalId,deploymentEnv:detail.env,
+        planHash, preview: summary,
         connectionId:primary?.id,title:'模块变更 · ' + op.action + ' · ' + detail.env,
         detail:[op.description,'请核对授权范围、变更前后状态和影响。',JSON.stringify(detail,null,2),'计划哈希 ' + planHash].join('\n')
       })

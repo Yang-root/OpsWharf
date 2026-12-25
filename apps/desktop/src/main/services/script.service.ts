@@ -202,6 +202,16 @@ export async function deleteScriptDefinition(id: string): Promise<void> {
   await removeScript(id)
 }
 
+/** 独立只读预演完成后即时释放临时预览票据，避免耗尽写预览池。 */
+export function releaseScriptPreview(previewId: string): void {
+  previews.delete(previewId)
+}
+
+export function pendingScriptPreviewCount(): number {
+  prunePreviews()
+  return previews.size
+}
+
 /**
  * 生成一次性预览。此阶段只校验并返回全文，不写远程文件、不执行。
  * 预览 60 秒过期；执行成功后立即失效。

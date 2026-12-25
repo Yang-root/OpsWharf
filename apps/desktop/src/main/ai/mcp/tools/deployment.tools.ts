@@ -2,8 +2,10 @@ import type { DeploymentPlan } from '../../../../shared/api'
 import type { McpToolDefinition } from '../server'
 import type { OpsToolContext } from './context'
 import { assertInScope } from '../../scope'
-import { isWriteToolDenied } from '../../governance.model'
-import { applyDeployment, deploymentLogs, deploymentStatus, planCompose, planDockerInit, verifyDeployment } from '../../../services/deployment-plan.service'
+import { findDeniedWriteTools } from '../../governance.model'
+import { buildToolPreviewSummary } from '../../../services/change-preview.service'
+import { PreApprovalBlockedError } from '../../../services/change-preview.model'
+import { applyDeployment, deploymentLogs, deploymentStatus, peekDeploymentPlan, planCompose, planDockerInit, verifyDeployment } from '../../../services/deployment-plan.service'
 import { CONNECTION_ID, normalizeDeployEnv, normalizeDeployHealth, optionalNumber, requiredString } from './helpers'
 
 const compose = {
@@ -101,22 +103,53 @@ export function createDeploymentTools({ options, guarded, guardedWrite }: OpsToo
           throw Error('任务或权限已变化，请重新规划')
         }
         const policy = options.getPolicy?.()
-        const names = kind === 'compose' ? ['ops_deploy_execute', 'ops_docker_deploy'] : [name]
-        if(includesRecovery) names.push('ops_deploy_rollback')
-        if (policy && names.some(n => isWriteToolDenied(policy, n))) throw Error('本地策略已禁用该变更')
+        if (findDeniedWriteTools(policy, name, input, { includesRecovery }).length > 0) {
+          throw new PreApprovalBlockedError('policy_denied', '本地策略已禁用该变更')
+        }
       }
       check()
       if (!direct) only(input, applySchema.required)
       const ids = direct ? await composePlan(input, name === 'ops_deploy_rollback') : {
         planId: requiredString(input, 'planId'), planHash: requiredString(input, 'planHash')
       }
+      // P2：ops_env_init_apply 写路径精确 noop 短路（组件、daemon.json、enabled/active 均已满足）
+      if (name === 'ops_env_init_apply') {
+        const peeked = peekDeploymentPlan(ids.planId, ids.planHash)
+        if (peeked && peeked.plan.kind === 'docker-init' && peeked.dockerInitSatisfied) {
+          return {
+            status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+            tool: name, connectionId, target: 'docker.service',
+            evidenceRef: `env-init:${ids.planId}`, planHash: ids.planHash, previewHash: ids.planHash,
+            message: 'Docker 环境与配置均已满足，本次未执行初始化。',
+            idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: 'Docker 组件、daemon.json 及服务状态均已满足', evidenceRef: `env-init:${ids.planId}` }
+          }
+        }
+      }
       const result = await applyDeployment({
         connectionId, revision, signal, kind, planId: ids.planId, planHash: ids.planHash, check,
         approve: async (plan, detail, deploymentApprovalId) => {
+          const summary = buildToolPreviewSummary({
+            tool: name,
+            planHash: plan.planHash,
+            connectionId,
+            connectionName: plan.connectionName,
+            env: plan.env,
+            fullTargetRevision: plan.revision,
+            resourceType: kind === 'compose' ? 'docker_compose' : 'docker_env',
+            resourceId: plan.project ?? 'docker-init',
+            intentSummary: name === 'ops_deploy_rollback' ? `回滚 Compose 项目「${plan.project}」至 v${String(input.rollbackVersion)}` :
+              kind === 'compose' ? `部署 Compose 项目「${plan.project}」v${plan.version}` : `初始化 ${plan.connectionName} Docker 环境`,
+            changes: plan.changes,
+            verificationChecks: plan.steps,
+            rollbackSummary: plan.rollback,
+            rollbackSupported: true,
+            expiresAt: plan.expiresAt
+          })
           const allowed = await options.requestApproval({
             title: name === 'ops_deploy_rollback' ? '回滚 Compose 项目「' + plan.project + '」至 v' + input.rollbackVersion :
               kind === 'compose' ? '部署 Compose 项目「' + plan.project + '」v' + plan.version : '初始化 Docker 环境',
-            connectionId, kind: 'execute', detail, deploymentApprovalId, deploymentEnv: plan.env
+            connectionId, kind: 'execute', detail, deploymentApprovalId, deploymentEnv: plan.env,
+            planHash: plan.planHash, preview: summary
           })
           mark(allowed ? 'allowed' : 'denied')
           return allowed

@@ -135,8 +135,15 @@ describe('SSH 维护', () => {
     const { call, requestApproval, audit } = setup()
     for (const [tool, args] of [['ops_sftp_write', { remotePath: path, content: 'local-value' }],
       ['ops_file_restore', { path, before, after }]] as const) {
-      mocks.run.mockResolvedValueOnce(reply(tool === 'ops_file_restore' ? { ...preview, before: after, after: before } : preview))
-        .mockResolvedValueOnce(reply({ verified: true, after: '0'.repeat(64) }))
+      if (tool === 'ops_file_restore') {
+        mocks.run
+          .mockResolvedValueOnce(reply({ before: after, mode: '0o600', text: 'x', matches: 1, truncated: false, suspicious: false }))
+          .mockResolvedValueOnce(reply({ ...preview, before: after, after: before }))
+          .mockResolvedValueOnce(reply({ verified: true, after: '0'.repeat(64) }))
+      } else {
+        mocks.run.mockResolvedValueOnce(reply(preview))
+          .mockResolvedValueOnce(reply({ verified: true, after: '0'.repeat(64) }))
+      }
       const result = await call(tool, args)
       expect(result).toMatchObject({ ok: false, status: 'manual_takeover' })
       expect(acpToolFailure(tool, result)).toBeTruthy()
@@ -156,6 +163,7 @@ describe('SSH 维护', () => {
   })
   it('备份反向哈希不匹配时拒绝申请审批', async () => {
     const { call, requestApproval } = setup()
+    mocks.run.mockResolvedValueOnce(reply({ before: after, mode: '0o600', text: 'x', matches: 1, truncated: false, suspicious: false }))
     await expect(call('ops_file_restore', { path, before, after })).rejects.toThrow('哈希不匹配')
     expect(requestApproval).not.toHaveBeenCalled()
   })

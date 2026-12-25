@@ -1,6 +1,7 @@
 import { lbRequest, type LbAction } from '../../../services/load-balancer.service'
 import { assertInScope } from '../../scope'
-import { isWriteToolDenied } from '../../governance.model'
+import { findDeniedWriteTools } from '../../governance.model'
+import { PreApprovalBlockedError } from '../../../services/change-preview.model'
 import type { OpsToolContext } from './context'
 import type { McpToolDefinition } from '../server'
 import { CONNECTION_ID, requiredString } from './helpers'
@@ -46,8 +47,8 @@ export function createLbTools({options,guarded,guardedWrite}:OpsToolContext):Mcp
           assertInScope(options.scope(),id)
           const revision=options.scopeRevision?.(id),policy=options.getPolicy?.()
           if(!revision || signal!==options.taskSignal?.() || (write && (options.taskWriteBlock?.() ||
-            (policy && (isWriteToolDenied(policy,name) || isWriteToolDenied(policy,'ops_lb_rollback')))))) {
-            throw Error('请核对连接授权、写策略与自动恢复权限')
+            findDeniedWriteTools(policy, name, args).length > 0))) {
+            throw new PreApprovalBlockedError('policy_denied', '请核对连接授权、写策略与自动恢复权限')
           }
           return revision
         },

@@ -653,7 +653,17 @@ export class AgentTaskService {
 
   recordAcpToolResult(
     taskId: string,
-    input: Partial<ToolAttempt> & { artifactRef?: string; tool: string; moduleAction?: string; write?: boolean; ok: boolean; durationMs: number; summary?: string; error?: string }
+    input: Partial<ToolAttempt> & {
+      artifactRef?: string
+      tool: string
+      moduleAction?: string
+      write?: boolean
+      ok: boolean
+      durationMs: number
+      summary?: string
+      error?: string
+      preApprovalBlocked?: 'conflict' | 'policy_denied' | 'hard_blocked'
+    }
   ): void {
     try {
       const record = getAgentTask(taskId)
@@ -690,7 +700,8 @@ export class AgentTaskService {
           durationMs: Math.max(0, Math.round(input.durationMs)),
           ...(input.summary?.trim() ? { summary: truncate(maskSensitive(input.summary.trim()), 300) } : {}),
           ...(input.error?.trim() ? { error: truncate(maskSensitive(input.error.trim()), 300) } : {}),
-          ...(evidenceRef ? { evidenceRef } : {})
+          ...(evidenceRef ? { evidenceRef } : {}),
+          ...(input.preApprovalBlocked ? { preApprovalBlocked: input.preApprovalBlocked } : {})
         }
       })
       if (step?.error && input.ok && input.checkKey && !input.write) {
@@ -716,6 +727,7 @@ export class AgentTaskService {
       requiresProdConfirm?: boolean
       detail?: string
       actionHash?: string
+      previewHash?: string
       revise?: boolean
     }
   ): boolean {
@@ -737,6 +749,7 @@ export class AgentTaskService {
         payload: {
           approvalId: input.approvalId.slice(0, 100),
           ...(input.actionHash && {actionHash:input.actionHash}),
+          ...(input.previewHash && {previewHash:input.previewHash}),
           ...(input.revise && {revise:true}),
           stepId: step?.id ?? '',
           title: cleanText(input.title || '变更操作', 120),
@@ -921,9 +934,19 @@ export class AgentTaskService {
 
   private recordEvent(taskId: string, draft: AgentTaskEventDraft): AgentTaskEvent {
     const sanitized = sanitizePayload(draft.payload) as Record<string, unknown>
-    // 随机摘要中的连续数字可能命中手机号规则。仅保留与本地计划逐字一致的摘要。
-    if (draft.type==='approval' && draft.payload.planHash && draft.payload.planHash!==sanitized.planHash &&
-      draft.payload.planHash===getAgentTask(taskId)?.plan?.planHash) sanitized.planHash=draft.payload.planHash
+    // M135-2：64 位十六进制 SHA-256 哈希可能包含连续数字误命中手机号/身份证正则，统一豁免脱敏。
+    if (draft.type === 'approval') {
+      const hex64 = /^[a-f0-9]{64}$/i
+      if (typeof draft.payload.planHash === 'string' && hex64.test(draft.payload.planHash)) {
+        sanitized.planHash = draft.payload.planHash
+      }
+      if (typeof draft.payload.actionHash === 'string' && hex64.test(draft.payload.actionHash)) {
+        sanitized.actionHash = draft.payload.actionHash
+      }
+      if (typeof draft.payload.previewHash === 'string' && hex64.test(draft.payload.previewHash)) {
+        sanitized.previewHash = draft.payload.previewHash
+      }
+    }
     let event:AgentTaskEvent
     try {
       event = appendAgentTaskEvent(taskId, {

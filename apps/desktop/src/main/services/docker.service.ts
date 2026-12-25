@@ -86,6 +86,23 @@ function prunePendingActions(): void {
   }
 }
 
+/** 读取未过期容器动作预览中记录的容器当前态，不消费、不续期。 */
+export function peekDockerActionState(previewId: string): DockerContainerInfo['state'] | null {
+  const item = pendingActions.get(previewId)
+  if (!item || item.expiresAtMs <= Date.now()) return null
+  return item.state
+}
+
+/** 独立只读预演完成后即时释放临时容器预览票据，避免耗尽写预览池。 */
+export function releaseDockerActionPreview(previewId: string): void {
+  pendingActions.delete(previewId)
+}
+
+export function pendingDockerActionPreviewCount(): number {
+  prunePendingActions()
+  return pendingActions.size
+}
+
 /** 短 ID 只在能唯一命中时使用，避免误操作其他容器。 */
 function matchContainer(
   containers: DockerContainerInfo[],

@@ -29,6 +29,7 @@ import type {
   AiStartResult,
   AiStatus,
   AiUsageSummary,
+  ChangePreviewSummary,
   Environment
 } from '../../shared/api'
 import { setSecret } from '../models/secret.store'
@@ -50,7 +51,8 @@ import {
   type PromptContentBlock,
   type PromptImage
 } from './prompt-blocks'
-import { normalizePolicy, isWriteToolDenied } from './governance.model'
+import { normalizePolicy, isWriteToolDenied, findDeniedWriteTools } from './governance.model'
+import { isPreApprovalBlockedError, isSha256Hex } from '../services/change-preview.model'
 import { readGovernancePolicy, writeGovernancePolicy } from './governance.store'
 import { summarizeRecentRunForConnection } from './history-context'
 import { startMcpServer, type McpServerHandle } from './mcp/server'
@@ -90,6 +92,20 @@ const APPROVAL_KINDS = new Set<AiApprovalOptionKind>([
   'allow_once',
   'reject_once',
 ])
+
+/** P3：审批前校验预演摘要：必须为 ready、未过期、无阻断性冲突且与审批绑定哈希一致。 */
+export function isApprovalPreviewValid(
+  input: Pick<AgentApprovalInput, 'preview' | 'planHash'>,
+  contextPlanHash?: unknown,
+  now = Date.now()
+): boolean {
+  if (!input.preview) return true
+  if (input.preview.status !== 'ready' || input.preview.expiresAt <= now) return false
+  if (input.preview.conflicts?.some((c) => c.severity === 'blocking')) return false
+  if (input.planHash && input.preview.planHash !== input.planHash) return false
+  if (isSha256Hex(contextPlanHash) && input.preview.planHash !== contextPlanHash) return false
+  return true
+}
 
 function contentText(content: unknown): string {
   if (!content || typeof content !== 'object') return ''
@@ -631,6 +647,7 @@ class AiEngine {
       approvalId: input.id,
       title: pending.request.title,
       actionHash: pending.request.planHash,
+      previewHash: pending.request.preview?.previewHash,
       revise: input.revise === true,
       status: expired ? 'expired' : allowed ? 'allowed' : 'denied',
       risk: pending.request.risk,
@@ -785,8 +802,17 @@ class AiEngine {
             }
             return result
           } catch (cause) {
-            if (attempt) cycle.finish(attempt,tool.name,!!tool.write,errorMessage(cause))
-            else cycle.blocked ||= '检查或权限校验未通过，请核对范围和任务记录'
+            const msg = errorMessage(cause)
+            const preApprovalBlocked =
+              tool.write && !attempt?.approvalId
+                ? isPreApprovalBlockedError(cause)
+                  ? cause.preApprovalBlocked
+                  : /治理策略禁用|已被本地策略禁用/.test(msg)
+                    ? ('policy_denied' as const)
+                    : undefined
+                : undefined
+            if (attempt) cycle.finish(attempt, tool.name, !!tool.write, msg, undefined, preApprovalBlocked)
+            else cycle.blocked ||= preApprovalBlocked ? msg : '检查或权限校验未通过，请核对范围和任务记录'
             if(!delegated) await appendAiAudit({at:new Date(startedAt).toISOString(),source:'agent',tool:tool.name,
               sessionId:this.agentSessionId??undefined,taskId:taskId??undefined,status:'error',durationMs:Date.now()-startedAt,
               ...(tool.write && {approval:'denied'}),args:'{}',error:'执行前任务范围校验失败'})
@@ -797,7 +823,8 @@ class AiEngine {
                 write: tool.write,
                 ok: false,
                 durationMs: Date.now() - startedAt,
-                error: errorMessage(cause)
+                error: msg,
+                ...(preApprovalBlocked ? { preApprovalBlocked } : {})
               })
             }
             throw cause
@@ -1362,7 +1389,16 @@ class AiEngine {
     const digest = () => createHash('sha256').update(JSON.stringify([binding,task.taskScope,context.tool,context.input,input])).digest('hex')
     const snapshot = digest()
     const policy = await this.getPolicy()
-    if (isWriteToolDenied(policy,context.tool)) return false
+    if (isWriteToolDenied(policy,context.tool) || findDeniedWriteTools(policy, context.tool, context.input).length > 0) return false
+    if (!isApprovalPreviewValid(input, context.input.planHash)) return false
+    const resolvedPlanHash =
+      isSha256Hex(context.input.planHash)
+        ? context.input.planHash
+        : isSha256Hex(input.planHash)
+          ? input.planHash
+          : isSha256Hex(input.preview?.planHash)
+            ? input.preview.planHash
+            : snapshot
     let env: Environment | undefined
     let target = ''
     if (input.connectionId) {
@@ -1386,8 +1422,8 @@ class AiEngine {
       title: input.title,
       kind,
       detail: [target,input.detail].filter(Boolean).join('\n'),
-      planHash: typeof context.input.planHash === 'string' && /^[a-f0-9]{64}$/i.test(context.input.planHash)
-        ? context.input.planHash : snapshot,
+      planHash: resolvedPlanHash,
+      preview: input.preview,
       stepId: binding.stepId,
       risk: input.highRisk ? 'high' : classifyApprovalRisk({ kind, name: input.title }, env),
       env,
@@ -1412,6 +1448,7 @@ class AiEngine {
     input: {
       deploymentApprovalId?: string
       planHash: string
+      preview?: ChangePreviewSummary
       stepId?: string
       title: string
       kind: string
@@ -1438,7 +1475,8 @@ class AiEngine {
       risk: input.risk,
       ...(input.detail ? { detail: input.detail } : {}),
       ...(input.env ? { env: input.env } : {}),
-      ...(input.requiresProdConfirm ? { requiresProdConfirm: true } : {})
+      ...(input.requiresProdConfirm ? { requiresProdConfirm: true } : {}),
+      ...(input.preview ? { preview: input.preview } : {})
     }
 
     return new Promise((resolve) => {
@@ -1464,6 +1502,7 @@ class AiEngine {
         const recorded = agentTaskService.recordAcpApproval(this.agentTaskId, {
           approvalId: id,
           actionHash: input.planHash,
+          previewHash: input.preview?.previewHash,
           title: input.title,
           status: 'requested',
           risk: input.risk,

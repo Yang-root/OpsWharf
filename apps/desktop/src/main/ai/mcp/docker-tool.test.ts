@@ -31,7 +31,9 @@ vi.mock('../../services/docker.service', () => ({
   getDockerOverview: mocks.overview,
   getDockerLogs: mocks.logs,
   prepareDockerAction: mocks.prepareAction,
-  executeDockerAction: mocks.executeAction
+  executeDockerAction: mocks.executeAction,
+  peekDockerActionState: () => null,
+  releaseDockerActionPreview: () => {}
 }))
 
 vi.mock('../../services/ssh.service', () => ({

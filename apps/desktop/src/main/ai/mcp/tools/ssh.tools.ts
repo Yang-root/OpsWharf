@@ -4,16 +4,19 @@ import type { ScriptInterpreter } from '../../../../shared/api'
 import { readConnectionMetrics, listConnectionDir } from '../../../services/ssh.service'
 import { probeDeployHost, validateProbeInput } from '../../../services/deploy-probe.service'
 import { cancelScriptRun, executeScriptRun, getScriptRun, prepareScriptRun, waitForScriptRun } from '../../../services/script.service'
-import { executeStorageCleanup, prepareStorageCleanup, scanStorage } from '../../../services/storage-governance.service'
+import { executeStorageCleanup, prepareStorageCleanup, releaseStorageCleanupPreview, scanStorage } from '../../../services/storage-governance.service'
 import { formatStorageBytes } from '../../../services/storage-governance.model'
 import { withDeploymentLock } from '../../../services/deployment-lock'
 import { assertAgentScript, sshEvidence } from '../../../services/ssh-evidence'
+import { buildToolPreviewSummary } from '../../../services/change-preview.service'
+import { computeChangePlanHash, PreApprovalBlockedError, sha256Hex } from '../../../services/change-preview.model'
+import { redactParamsForHash } from '../../../services/change-preview.adapters'
 import { sshGuard } from './ssh-guard'
 import type { OpsToolContext } from './context'
 import { scriptApprovalDetail, normalizeScriptVerify, summarizeScriptRun, CONNECTION_ID, requiredString, optionalString, storageAdvancedInput } from './helpers'
 
 export function createSshTools(context: OpsToolContext): McpToolDefinition[] {
-  const { options, guarded, guardedWrite } = context
+  const { options, guarded, guardedWrite, verifyWriteCommit } = context
   return [
     {
       name: 'ops_env_probe',
@@ -173,15 +176,44 @@ export function createSshTools(context: OpsToolContext): McpToolDefinition[] {
         assertAgentScript([preview.scriptName, preview.content, preview.workdir, ...preview.args, preview.verify?.content ?? ''])
         guard.check()
         const approvalId = randomUUID()
+        const planHash = computeChangePlanHash({
+          tool: 'ops_ssh_run_script',
+          connectionId,
+          fullTargetRevision: guard.revision,
+          normalizedParams: redactParamsForHash(input),
+          observedBaselineDigest: sha256Hex([connectionId, preview.contentHash]),
+          expectedStateDigest: preview.contentHash,
+          domainPlanHash: null
+        })
+        const summary = buildToolPreviewSummary({
+          tool: 'ops_ssh_run_script',
+          planHash,
+          connectionId,
+          connectionName: preview.connectionName,
+          env: preview.env,
+          fullTargetRevision: guard.revision,
+          resourceType: 'host_script',
+          resourceId: preview.scriptName,
+          intentSummary: `在 ${preview.connectionName} 执行 ${preview.interpreter} 脚本「${preview.scriptName}」`,
+          changes: [`解释器：${preview.interpreter}，工作目录：${preview.workdir || 'home'}，超时 ${Math.round(preview.timeoutMs / 1000)}s`],
+          diffs: [{ kind: 'script', target: preview.scriptName, operation: 'execute', afterHash: preview.contentHash, contentPreview: preview.content, truncated: false, untrusted: true }],
+          warnings: ['通用脚本无法自动回滚，请逐行核对'],
+          verificationChecks: preview.verify ? ['执行随附验证脚本并核对退出码 0'] : ['人工核对退出码与输出'],
+          rollbackSummary: '通用脚本无法自动回滚',
+          rollbackSupported: false,
+          expiresAt: Date.parse(preview.expiresAt)
+        })
         const approved = await options.requestApproval({
           title: '高风险 SSH 脚本 · ' + preview.scriptName,
           kind: 'execute', connectionId, highRisk: true, deploymentApprovalId: approvalId, deploymentEnv: preview.env,
+          planHash, preview: summary,
           detail: '通用脚本无法自动回滚。请逐行核对主脚本、参数和验证脚本。\n' + scriptApprovalDetail(preview)
         })
         markApproval(approved ? 'allowed' : 'denied')
         if (!approved) throw Error('用户拒绝执行脚本，已取消')
         return withDeploymentLock(connectionId, async () => {
           guard.check()
+          await verifyWriteCommit()
           const { runId } = await executeScriptRun({
             previewId: preview.previewId, approvalId, confirmedName: preview.connectionName
           }, guard.check)
@@ -379,15 +411,56 @@ export function createSshTools(context: OpsToolContext): McpToolDefinition[] {
         })
         guard.check()
         if (preview.targets.length === 0) {
+          releaseStorageCleanupPreview(preview.cleanupId)
+          const isAbsentReason = (reason: string) => /不存在|已删除|missing|not found|ENOENT/i.test(reason)
+          const securityRejected = preview.rejected.filter((item) => !isAbsentReason(item.reason))
+          if (preview.rejected.length > 0 && securityRejected.length === 0) {
+            const hash = sha256Hex(['ops_storage_cleanup', connectionId, prepareInput.roots, prepareInput.paths, 'absent'])
+            return {
+              status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+              tool: 'ops_storage_cleanup', connectionId, target: prepareInput.roots.join(', '),
+              evidenceRef: 'storage:' + preview.cleanupId, planHash: hash, previewHash: hash,
+              message: '所有已通过安全校验的目标文件均已不存在，本次未执行清理。',
+              idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: '所有合法目标文件均已不存在，无需清理', evidenceRef: 'storage:' + preview.cleanupId }
+            }
+          }
           const detail = preview.rejected
             .slice(0, 5)
             .map((item) => `${item.path}：${item.reason}`)
             .join('；')
-          throw new Error(`没有可清理的文件${detail ? `：${detail}` : ''}`)
+          throw new PreApprovalBlockedError('conflict', `没有可清理的文件${detail ? `：${detail}` : ''}`)
         }
 
+        const planHash = computeChangePlanHash({
+          tool: 'ops_storage_cleanup',
+          connectionId,
+          fullTargetRevision: guard.revision,
+          normalizedParams: redactParamsForHash(input),
+          observedBaselineDigest: sha256Hex(preview.targets.map((t) => [t.path, t.size])),
+          expectedStateDigest: sha256Hex([prepareInput.roots, prepareInput.paths, 'deleted']),
+          domainPlanHash: null
+        })
+        const summary = buildToolPreviewSummary({
+          tool: 'ops_storage_cleanup',
+          planHash,
+          connectionId: preview.connectionId,
+          connectionName: preview.connectionName,
+          env: preview.env,
+          fullTargetRevision: guard.revision,
+          resourceType: 'host_storage',
+          resourceId: `${preview.targets.length} 个待清理文件`,
+          intentSummary: `不可逆清理 ${preview.targets.length} 个文件（约 ${formatStorageBytes(preview.totalBytes)}）`,
+          changes: [`根目录：${prepareInput.roots.join('、')}`, `清理文件：${preview.targets.length} 个，拒绝项：${preview.rejected.length} 个`],
+          diffs: [{ kind: 'script', target: prepareInput.roots.join(', '), operation: 'delete', contentPreview: preview.script, truncated: false, untrusted: true }],
+          warnings: ['删除不可自动恢复，请确认备份与维护窗口'],
+          verificationChecks: ['清理后重新扫描根目录并核对释放量'],
+          rollbackSummary: '文件删除不可自动恢复',
+          rollbackSupported: false,
+          expiresAt: Date.parse(preview.expiresAt)
+        })
         const approved = await options.requestApproval({
           highRisk: true, deploymentApprovalId: approvalId, deploymentEnv: preview.env,
+          planHash, preview: summary,
           title: `不可逆清理 ${preview.targets.length} 个文件，请确认备份与维护窗口`,
           kind: 'execute',
           connectionId: preview.connectionId,
@@ -417,6 +490,7 @@ export function createSshTools(context: OpsToolContext): McpToolDefinition[] {
 
         const result = await withDeploymentLock(connectionId, async () => {
           guard.check()
+          await verifyWriteCommit()
           return executeStorageCleanup({
             cleanupId: preview.cleanupId, approvalId, confirmedName: preview.connectionName
           }, { guard })

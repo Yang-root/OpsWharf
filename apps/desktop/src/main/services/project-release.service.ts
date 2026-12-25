@@ -61,6 +61,19 @@ export async function requestClusterTicket(input:ProjectRequest,reason:string,au
 }
 const lock=(spec:ProjectSpec)=>spec.connectionId??spec.targetId
 const pending=new Map<string,{plan:ProjectPlan; prepared:Prepared;owner:string;origin:ProjectAuth['origin']}>()
+
+/** 纯只读窥视项目发布私有计划池：不消费、不续期。 */
+export function peekProjectPlan(planId: string, planHash: string): {
+  plan: ProjectPlan
+  autoRollback: boolean
+} | null {
+  const entry = pending.get(planId)
+  if (!entry || entry.plan.planHash !== planHash || entry.plan.expiresAt <= Date.now()) return null
+  return {
+    plan: structuredClone(entry.plan),
+    autoRollback: entry.plan.autoRollback
+  }
+}
 function hash(plan:ProjectPlan,prepared:Prepared) {
   return digest([{...plan,planHash:''},prepared.binding])
 }

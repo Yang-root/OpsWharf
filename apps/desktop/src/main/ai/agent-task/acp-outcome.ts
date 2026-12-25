@@ -1,5 +1,6 @@
 import { fileReceipt } from './delivery'
 import type { AgentTaskEvent } from '../../../shared/contracts/agent-task'
+import { isChangeNoopReceipt, NOOP_SHORT_CIRCUIT_TOOLS } from '../../services/change-preview.model'
 
 /** 历史查询可正常返回失败记录，只有执行工具需要核对部署终态。 */
 const deploymentActions = new Set([
@@ -34,6 +35,7 @@ export function batchIssue(result: unknown): string | undefined {
 
 export function unchangedTarget(name: string, result: unknown): boolean {
   const data = result as Record<string,unknown> | null
+  if (isChangeNoopReceipt(result) && NOOP_SHORT_CIRCUIT_TOOLS.has(name)) return true
   if (data?.status !== 'unchanged' || data.ok !== true || data.verified !== true ||
       typeof data.evidenceRef !== 'string' || !data.evidenceRef || data.approvalId) return false
   return name === 'ops_sftp_write' || name === 'ops_service_action' &&
@@ -105,7 +107,11 @@ export function reviewAcpEvents(events: AgentTaskEvent[]) {
         if (result.approvalId) {
           if (!approved.delete(result.approvalId)) issues.add('变更回执与审批编号不匹配')
         } else if (result.attemptId) {
-          issues.add('缺少本次变更审批编号')
+          // M135-5：仅当写工具失败且明确标记审批前阻断（conflict/policy_denied/hard_blocked）时豁免缺审批号；
+          // result.ok === true && result.write && !result.approvalId 永不豁免。
+          if (!(!result.ok && result.preApprovalBlocked)) {
+            issues.add('缺少本次变更审批编号')
+          }
         } else if (approved.size === 1) {
           // 旧版记录没有尝试编号，仅兼容唯一待核对的许可。
           approved.clear()
