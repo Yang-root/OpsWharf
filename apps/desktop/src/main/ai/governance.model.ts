@@ -1,13 +1,8 @@
 import type { AiGovernancePolicy } from '../../shared/api'
 
-/** 允许被本地策略禁用的写工具；新增写工具时需同步此白名单。 */
-export const DENIABLE_WRITE_TOOLS = [
-  'ops_create_inspection_plan',
-  'ops_mysql_write',
-  'ops_postgres_write',
-  'ops_redis_write',
-  'ops_sftp_write'
-] as const
+import { WRITE_TOOLS } from '../../shared/contracts/write-tools'
+
+export const DENIABLE_WRITE_TOOLS = WRITE_TOOLS.map(tool => tool.name)
 
 export const GOVERNANCE_VERSION = 1
 
@@ -70,4 +65,82 @@ export function parsePersistedGovernance(value: unknown): PersistedGovernance {
 
 export function isWriteToolDenied(policy: AiGovernancePolicy, tool: string): boolean {
   return policy.deniedWriteTools.includes(tool)
+}
+
+const MODULE_ACTION_WRITE_TOOLS: Readonly<Record<string, string>> = {
+  'scheduled.save': 'ops_create_inspection_plan',
+  'scheduled.enable': 'ops_create_inspection_plan',
+  'infra.scale': 'ops_k8s_scale_deployment',
+  'infra.image': 'ops_k8s_update_image',
+  'infra.revert': 'ops_k8s_rollback_deployment'
+}
+
+export interface EffectiveDeniedToolsContext {
+  includesRecovery?: boolean
+  moduleAction?: string
+}
+
+/**
+ * 114 写工具全量联动禁用集合：统一供写守卫、135 只读预演冲突检测与 144 风险卡片复用，
+ * 避免不同领域分散硬编码造成规则漂移。
+ */
+export function resolveEffectiveDeniedTools(
+  tool: string,
+  params?: Record<string, unknown>,
+  context?: EffectiveDeniedToolsContext
+): string[] {
+  const names = new Set<string>([tool])
+  const hasRollbackParam =
+    params !== undefined &&
+    params.rollbackVersion !== undefined &&
+    params.rollbackVersion !== null
+
+  if (tool === 'ops_file_apply' || tool === 'ops_file_restore') {
+    names.add('ops_sftp_write')
+  } else if (tool === 'ops_sftp_write') {
+    names.add('ops_file_apply')
+  }
+
+  if (tool === 'ops_docker_deploy' || tool === 'ops_deploy_execute' || tool === 'ops_deploy_rollback') {
+    names.add('ops_docker_deploy')
+    names.add('ops_deploy_execute')
+    if (tool === 'ops_deploy_rollback' || hasRollbackParam || context?.includesRecovery) {
+      names.add('ops_deploy_rollback')
+    }
+  }
+
+  if (tool === 'ops_lb_apply' || tool === 'ops_lb_adjust') {
+    names.add('ops_lb_rollback')
+  }
+
+  if (tool === 'ops_project_release_execute' && context?.includesRecovery) {
+    names.add('ops_project_release_rollback')
+  }
+
+  if (tool === 'ops_llm_apply' && (hasRollbackParam || context?.includesRecovery)) {
+    names.add('ops_llm_rollback')
+  }
+
+  if (tool === 'ops_module_apply') {
+    const action =
+      context?.moduleAction ??
+      (typeof params?.action === 'string' ? params.action : undefined)
+    const mapped = action ? MODULE_ACTION_WRITE_TOOLS[action] : undefined
+    if (mapped) names.add(mapped)
+  }
+
+  return [...names]
+}
+
+/** 返回在当前本地治理策略下实际命中禁用的工具名列表（空数组表示未命中）。 */
+export function findDeniedWriteTools(
+  policy: AiGovernancePolicy | undefined,
+  tool: string,
+  params?: Record<string, unknown>,
+  context?: EffectiveDeniedToolsContext
+): string[] {
+  if (!policy) return []
+  return resolveEffectiveDeniedTools(tool, params, context).filter((name) =>
+    isWriteToolDenied(policy, name)
+  )
 }

@@ -899,6 +899,8 @@ function EventDetailPanel({ detail }: { detail: FaultEventDetail }) {
           </p>
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {detail.connectionId && <button className="btn btn-secondary" onClick={() =>
+            useUiStore.getState().navigate({view:'dashboard',section:'sshCluster',connectionId:detail.connectionId})}>定位关联集群</button>}
           {detail.status === 'open' && (
             <>
               <HostCheckOption checked={runPlaybook} change={setRunPlaybook} disabled={busy} />
@@ -1079,12 +1081,13 @@ export function FaultView() {
   const [policyConnectionId, setPolicyConnectionId] = useState('')
 
   const loadConnections = useConnectionStore((state) => state.load)
+  const requested = useUiStore(s => s.destination?.section === 'module' ? s.destination.id : undefined)
 
   useEffect(() => {
-    void load()
+    void load().then(() => {if (requested) void select(requested)})
     void loadConnections()
     return subscribe()
-  }, [load, subscribe, loadConnections])
+  }, [load, subscribe, loadConnections, requested, select])
 
   useEffect(() => {
     if (!notice) return

@@ -59,13 +59,13 @@ export function isReadOnlySuggestion(sql: string): boolean {
   const statement = stripLeadingComments(sql).replace(/;+\s*$/, '').trim()
   if (!statement || statement.includes(';')) return false
   if (/\binto\s+(outfile|dumpfile)\b/i.test(statement)) return false
-  if (/\bfor\s+update\b/i.test(statement)) return false
+  if (/\b(?:update|insert|delete|merge|drop|alter|truncate|call|create|grant|revoke|into|execute|analyze|sleep|pg_sleep|benchmark|nextval|setval)\b/i.test(statement)) return false
   return /^(select|show|explain|desc|describe|with)\b/i.test(statement)
 }
 
 /** 用户明确要求解释/优化 SQL 时，不自动执行模型给出的改写。 */
 export function isExplainIntent(text: string): boolean {
-  return /(解释|讲解|优化|改写|重写|评审|explain|optimize|rewrite|review)/i.test(text)
+  return /((?:只|仅)(?:给|写|生成|提供|要)|不(?:要|用|必)?(?:运行|执行)|别(?:运行|执行)|示例|教程|概念|是什么|什么意思|区别|原理|语法|怎么|如何|步骤|解释|讲解|优化|改写|重写|评审|explain|optimize|rewrite|review)/i.test(text)
 }
 
 /** 行级 LCS diff；超过 300 行时退化为整体删除/新增，避免计算与渲染失控。 */

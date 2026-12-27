@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SqlObjectColumn, SqlObjectNamespace, SqlObjectTable } from '../../shared/api'
 import {
+  schemaRelations,
   MAX_SCHEMA_CHARS,
   collectSchemaBlock,
   formatSchemaBlock,
@@ -159,4 +160,28 @@ describe('collectSchemaBlock', () => {
     expect(await collectSchemaBlock(source({ namespaces: async () => [] }), 'x', 'q')).toBeNull()
     expect(await collectSchemaBlock(source({ tables: async () => [] }), 'x', 'q')).toBeNull()
   })
+})
+
+it('用业务词找真实候选表，在较长结构中保留多表字段名', async()=>{
+  const fields = Array.from({length:55},(_,i)=>column('field_'+i,{comment:'x'.repeat(120)}))
+  const text=await collectSchemaBlock({
+    namespaces:async()=>namespaces,
+    tables:async()=>['t_user','t_ad_order','t_other'].map(name=>({name,type:'table'})),
+    columns:async(_,name)=>name==='t_user'?[column('company_name'),...fields]:[column('user_id'),column('amount')]
+  },'demo','查询青松测试公司的订单信息\nSHOW COLUMNS FROM t_user')
+  expect(text).toContain('company_name')
+  expect(text).toContain('### t_ad_order')
+  expect(text).toContain('user_id、amount')
+  expect(text).not.toContain('### t_other')
+})
+
+it('只采用可核对的外键和明确的字段注释，忽略猜测或不存在的目标',()=>{
+  expect(schemaRelations(new Map([
+    ['users',[column('id')]],
+    ['orders',[
+      column('user_id'),column('owner',{comment:'关联 users.id'}),
+      column('staff',{references:{table:'users',column:'id'}}),
+      column('other',{comment:'可能关联 users.id'}),column('bad',{comment:'关联 users.missing'})
+    ]]
+  ]))).toEqual(['orders.owner=users.id','orders.staff=users.id'])
 })

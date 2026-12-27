@@ -142,7 +142,9 @@ export function createFaultTools(context: OpsToolContext): McpToolDefinition[] {
         const warnings = preview.plan.warnings.length
           ? `\n风险提示：${preview.plan.warnings.join('；')}`
           : ''
+        const approvalId = randomUUID()
         const approved = await options.requestApproval({
+          deploymentApprovalId: approvalId, deploymentEnv: preview.env,
           title: `重启容器「${preview.plan.containerName}」恢复故障`,
           kind: 'execute',
           connectionId: preview.connectionId,
@@ -154,7 +156,7 @@ export function createFaultTools(context: OpsToolContext): McpToolDefinition[] {
         const result = await executeFaultRecovery({
           eventId,
           previewId: preview.previewId,
-          approvalId: randomUUID(),
+          approvalId,
           requireConfirm: true,
           ...(preview.env === 'prod' ? { confirmedName: preview.connectionName } : {})
         })

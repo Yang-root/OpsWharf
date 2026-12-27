@@ -257,7 +257,16 @@ export async function listPostgresColumns(
                   AND tc.table_schema = c.table_schema
                   AND tc.table_name = c.table_name
                   AND kcu.column_name = c.column_name
-              ) AS primary_key
+              ) AS primary_key,
+              (SELECT min(dest.relname || '.' || target.attname)
+               FROM pg_constraint fk
+               JOIN pg_class dest ON dest.oid = fk.confrelid
+               JOIN pg_attribute target ON target.attrelid = dest.oid AND target.attnum = fk.confkey[1]
+               WHERE fk.contype = 'f' AND array_length(fk.conkey,1) = 1
+                 AND fk.conrelid = (quote_ident(c.table_schema) || '.' || quote_ident(c.table_name))::regclass
+                 AND fk.conkey[1] = c.ordinal_position
+                 AND dest.relnamespace = to_regnamespace(quote_ident(c.table_schema))
+               HAVING count(*) = 1) AS reference_name
        FROM information_schema.columns c
        WHERE c.table_schema = $1 AND c.table_name = $2
        ORDER BY c.ordinal_position
@@ -268,6 +277,8 @@ export async function listPostgresColumns(
       name: String(row.name ?? ''),
       type: String(row.data_type ?? ''),
       nullable: String(row.is_nullable ?? '').toUpperCase() === 'YES',
+      ...(typeof row.reference_name === 'string' && /^\w+\.\w+$/.test(row.reference_name)
+        ? { references: { table: row.reference_name.split('.')[0], column: row.reference_name.split('.')[1] } } : {}),
       primaryKey: row.primary_key === true,
       comment: String(row.comment ?? '').trim() || undefined
     }))

@@ -20,7 +20,7 @@ export function TaskScopePicker({
   disabled: boolean
   open: boolean
   changeOpen: (value: boolean) => void
-  apply: (targets: Targets) => void
+  apply: (targets: Targets, moduleAdmin: boolean) => void
 }) {
   const id = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -29,6 +29,7 @@ export function TaskScopePicker({
   const changeOpenRef = useRef(changeOpen)
   changeOpenRef.current = changeOpen
   const [targets, setTargets] = useState<Targets>([])
+  const [admin, setAdmin] = useState(false)
   const [query, setQuery] = useState('')
   const [position, setPosition] = useState({ left: 0, top: 0, width: 336 })
   const selected = resolveTargets(scope.targets, items)
@@ -37,11 +38,11 @@ export function TaskScopePicker({
     [c.name, c.env, c.type, c.group].join(' ').toLowerCase().includes(query.trim().toLowerCase())
   )
   const pendingInvalid = resolveTargets(targets, items).some((t) => !t.valid)
-  const label = invalid
+  const label = (scope.moduleAdmin ? '管理 · ' : '') + (invalid
     ? '任务范围 · 需重选'
     : selected.length
       ? `任务范围 · ${selected.length} 个连接`
-      : '未授权连接'
+      : '未授权连接')
   const TriggerIcon = selected.length && !invalid ? ShieldCheck : ShieldAlert
 
   function close(restoreFocus = true): void {
@@ -53,6 +54,7 @@ export function TaskScopePicker({
     setTargets(
       scope.targets.filter((t) => items.some((c) => c.id === t.id && c.updatedAt === t.updatedAt))
     )
+    setAdmin(scope.moduleAdmin === true)
     setQuery('')
     changeOpen(true)
   }
@@ -180,6 +182,10 @@ export function TaskScopePicker({
             </p>
           )}
 
+          <label className="mx-1 flex items-start gap-2 rounded-lg bg-panel-soft p-2 text-[12px] text-ink">
+            <input type="checkbox" aria-label="授权模块管理" checked={admin} onChange={e => setAdmin(e.target.checked)} />
+            <span>模块管理<span className="block text-[11px] text-muted">允许管理新连接、导入、本地基础设施和全局配置。已有连接仍须单选或多选，变更逐次审批。</span></span>
+          </label>
           <div className="relative mx-1">
             <input
               ref={searchRef}
@@ -234,7 +240,7 @@ export function TaskScopePicker({
               type="button"
               className="btn btn-primary h-7 px-2.5 text-[12px]"
               disabled={pendingInvalid}
-              onClick={() => apply(targets)}
+              onClick={() => apply(targets, admin)}
             >
               应用范围
             </button>

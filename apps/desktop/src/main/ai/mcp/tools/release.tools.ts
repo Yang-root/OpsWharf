@@ -128,7 +128,9 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
         )
         assertInScope(options.scope(), preview.connectionId)
 
+        const approvalId = randomUUID()
         const approved = await options.requestApproval({
+          deploymentApprovalId: approvalId, deploymentEnv: preview.env,
           title: `发布应用「${preview.applicationName}」${preview.imageTag}`,
           kind: 'execute',
           connectionId: preview.connectionId,
@@ -139,7 +141,7 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
 
         const record = await executeRelease({
           previewId: preview.previewId,
-          approvalId: randomUUID(),
+          approvalId,
           confirmedName: preview.connectionName
         })
         const final = await waitForRelease(record.id)
@@ -175,7 +177,9 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
         const preview = await prepareRollback(applicationId, { origin: 'agent' })
         assertInScope(options.scope(), preview.connectionId)
 
+        const approvalId = randomUUID()
         const approved = await options.requestApproval({
+          deploymentApprovalId: approvalId, deploymentEnv: preview.env,
           title: `回滚应用「${preview.applicationName}」到部署 v${preview.targetDeployVersion}`,
           kind: 'execute',
           connectionId: preview.connectionId,
@@ -186,7 +190,7 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
 
         const record = await executeRollback({
           previewId: preview.previewId,
-          approvalId: randomUUID(),
+          approvalId,
           confirmedName: preview.connectionName
         })
         const final = await waitForRelease(record.id)
@@ -227,7 +231,9 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
         )
         assertInScope(options.scope(), preview.connectionId)
 
+        const approvalId = randomUUID()
         const approved = await options.requestApproval({
+          deploymentApprovalId: approvalId, deploymentEnv: preview.env,
           title: `晋升应用「${preview.applicationName}」${preview.sourceEnv} → ${preview.env}`,
           kind: 'execute',
           connectionId: preview.connectionId,
@@ -238,7 +244,7 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
 
         const record = await executeRelease({
           previewId: preview.previewId,
-          approvalId: randomUUID(),
+          approvalId,
           confirmedName: preview.connectionName
         })
         const final = await waitForRelease(record.id)
@@ -347,7 +353,10 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
         )
         for (const item of preview.items) assertInScope(options.scope(), item.connectionId)
 
+        const approvalId = randomUUID()
         const approved = await options.requestApproval({
+          deploymentApprovalId: approvalId, deploymentEnv: preview.env,
+          highRisk: true,
           title: `批量发布「${preview.name}」${preview.env} · ${preview.items.length} 个应用`,
           kind: 'execute',
           connectionId: preview.items[0]?.connectionId ?? '',
@@ -380,7 +389,7 @@ export function createReleaseTools(context: OpsToolContext): McpToolDefinition[]
         const record = await executeReleaseBatch({
           previewId: preview.previewId,
           ...(Object.keys(confirmedNames).length > 0 ? { confirmedNames } : {}),
-          approvalId: randomUUID()
+          approvalId
         })
         return summarizeReleaseBatch(record)
       })

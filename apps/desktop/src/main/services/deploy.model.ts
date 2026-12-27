@@ -30,6 +30,7 @@ const CONNECTION_ID = /^[a-zA-Z0-9-]{8,64}$/
 const PREVIEW_ID = /^[a-zA-Z0-9-]{8,64}$/
 
 export interface ComposeValidationResult {
+  services: string[]
   images: string[]
   ports: string[]
   warnings: string[]
@@ -295,7 +296,7 @@ export function parseComposeConfig(raw: string): ComposeValidationResult {
     }
   }
 
-  return { images: [...images], ports: [...ports], warnings: [...warnings] }
+  return { services: entries.map(([name]) => name), images: [...images], ports: [...ports], warnings: [...warnings] }
 }
 
 export function buildDeploySteps(): DeployStep[] {
@@ -439,6 +440,18 @@ export function evaluateHttpHealth(statusCode: number | null): HealthEvaluation 
     ok: statusCode >= 200 && statusCode < 400,
     detail: `HTTP ${statusCode}`
   }
+}
+
+/** Agent 部署面向常驻服务，不将已退出的一次性容器视作持续运行。 */
+export function evaluateAgentServices(services: ComposeHealthService[], expected: string[]): HealthEvaluation {
+  if (!expected.length || expected.some(name => !services.some(row => row.service === name))) {
+    return { ok: false, detail: '未获取全部预期服务的容器状态' }
+  }
+  const health = evaluateComposeHealth(services)
+  if (health.ok && services.some(row => row.state !== 'running')) {
+    return { ok: false, detail: '存在未持续运行的服务容器' }
+  }
+  return health
 }
 
 export interface HealthPollOptions {

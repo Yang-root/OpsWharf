@@ -27,13 +27,14 @@ import {
 } from 'react'
 import {
   ENV_OPTIONS,
-  K8S_CLUSTERS,
   loadColor,
   satelliteAngles,
   type ClusterEnv,
   type ClusterNode,
   type ServerNode
 } from './k8s-graph-data'
+import type { K8sGraphSnapshot } from '@shared/contracts/k8s-graph'
+import { GraphImportPanel, GraphLinks, evidence, openGraphPage } from './GraphControls'
 import { useUiStore } from '../../stores/ui.store'
 
 type EnvFilter = 'all' | ClusterEnv
@@ -84,12 +85,6 @@ interface DragState {
   select?: () => void
 }
 
-const DEFAULT_SELECTION: Selection = {
-  kind: 'server',
-  clusterId: 'prod-shanghai-01',
-  serverId: 'prod-shanghai-01/prod-node-05'
-}
-
 const ZOOM_MIN = 0.55
 const ZOOM_MAX = 2.2
 
@@ -137,7 +132,8 @@ function buildScene(
     const clusterOff = clusterOffsets[cluster.id] ?? { x: 0, y: 0 }
     const hubX = cx + clusterOff.x
     const hubY = cy + clusterOff.y
-    const angles = satelliteAngles(cluster.controlPlane, cluster.workers)
+    const shown = cluster.servers.filter(s => s.kind === 'cp').length
+    const angles = satelliteAngles(shown, cluster.servers.length - shown)
     let cpIdx = 0
     let workerIdx = 0
 
@@ -238,12 +234,15 @@ function usageTextClass(value: number): string {
 }
 
 function DetailPanel({
+  clusters, onRemove,
   selection,
   onClose,
   onSelectCluster,
   onSelectServer,
   onGoInfra
 }: {
+  clusters: ClusterNode[]
+  onRemove: (id:string) => void
   selection: Selection
   onClose: () => void
   onSelectCluster: (clusterId: string) => void
@@ -271,7 +270,7 @@ function DetailPanel({
       .catch(() => {})
   }
 
-  const cluster = selection ? K8S_CLUSTERS.find((c) => c.id === selection.clusterId) ?? null : null
+  const cluster = selection ? clusters.find((c) => c.id === selection.clusterId) ?? null : null
   const server =
     cluster && selection?.kind === 'server'
       ? cluster.servers.find((s) => s.id === selection.serverId) ?? null
@@ -298,8 +297,8 @@ function DetailPanel({
   }
 
   if (selection?.kind === 'cluster') {
-    const podPct = Math.round((cluster.podsReady / Math.max(1, cluster.podsTotal)) * 100)
-    const badServers = cluster.servers.filter((s) => s.status === 'bad')
+    const podPct = cluster.podsTotal ? Math.round((cluster.podsReady ?? 0) / cluster.podsTotal * 100) : null
+    const badServers = cluster.servers.filter((s) => s.status !== 'ready')
     return (
       <aside className="kg-inspector" aria-label="集群详情">
         <div className="kg-ins-head">
@@ -326,11 +325,11 @@ function DetailPanel({
           ) : (
             <span className="kg-pill amber">
               <i className="kg-dot" />
-              降级
+              {cluster.status === 'offline' ? '不可访问' : '降级'}
             </span>
           )}
           <span className="kg-pill neutral">
-            {cluster.controlPlane} 控制面 · {cluster.workers} 工作节点
+            {cluster.status === 'offline' ? '节点信息不可用' : cluster.controlPlane + ' 控制面 · ' + cluster.workers + ' 工作节点'}
           </span>
         </div>
 
@@ -352,18 +351,18 @@ function DetailPanel({
             <div>
               <span>节点就绪</span>
               <b className="num">
-                {cluster.nodesReady} / {cluster.nodesTotal}
+                {cluster.status === 'offline' ? '—' : cluster.nodesReady + ' / ' + cluster.nodesTotal}
               </b>
             </div>
             <div>
               <span>Pod 就绪</span>
               <b className="num">
-                {cluster.podsReady} / {cluster.podsTotal}
+                {cluster.podsReady ?? '—'} / {cluster.podsTotal ?? '—'}
               </b>
             </div>
             <div>
               <span>最近同步</span>
-              <b>12 秒前</b>
+              <b>{new Date(cluster.observedAt).toLocaleTimeString()}</b>
             </div>
           </div>
         </div>
@@ -374,24 +373,24 @@ function DetailPanel({
             <div className="kg-res-head">
               <span className="kg-rname">CPU</span>
               <span>
-                <b className={`kg-rval num${usageTextClass(cluster.cpu)}`}>{cluster.cpu}%</b>
+                <b className={`kg-rval num${usageTextClass(cluster.cpu ?? 0)}`}>{cluster.cpu == null ? '指标不可用' : cluster.cpu + '%'}</b>
                 <span className="kg-rsub">集群平均</span>
               </span>
             </div>
             <div className="kg-res-track">
-              <i style={{ width: `${cluster.cpu}%`, background: usageColor(cluster.cpu) }} />
+              <i style={{ width: (cluster.cpu ?? 0) + '%', background: loadColor(cluster.cpu) }} />
             </div>
           </div>
           <div className="kg-res-row">
             <div className="kg-res-head">
               <span className="kg-rname">内存</span>
               <span>
-                <b className={`kg-rval num${usageTextClass(cluster.mem)}`}>{cluster.mem}%</b>
+                <b className={`kg-rval num${usageTextClass(cluster.mem ?? 0)}`}>{cluster.mem == null ? '指标不可用' : cluster.mem + '%'}</b>
                 <span className="kg-rsub">集群平均</span>
               </span>
             </div>
             <div className="kg-res-track">
-              <i style={{ width: `${cluster.mem}%`, background: usageColor(cluster.mem) }} />
+              <i style={{ width: (cluster.mem ?? 0) + '%', background: loadColor(cluster.mem) }} />
             </div>
           </div>
           <div className="kg-res-row">
@@ -399,13 +398,13 @@ function DetailPanel({
               <span className="kg-rname">Pod</span>
               <span>
                 <b className="kg-rval num">
-                  {cluster.podsReady} / {cluster.podsTotal}
+                  {cluster.podsReady ?? '—'} / {cluster.podsTotal ?? '—'}
                 </b>
-                <span className="kg-rsub num">{podPct}%</span>
+                <span className="kg-rsub num">{podPct == null ? '—' : podPct + '%'}</span>
               </span>
             </div>
             <div className="kg-res-track">
-              <i style={{ width: `${podPct}%`, background: 'var(--app-brand)' }} />
+              <i style={{ width: (podPct ?? 0) + '%', background: 'var(--app-brand)' }} />
             </div>
           </div>
         </div>
@@ -425,7 +424,7 @@ function DetailPanel({
                 <span className="kg-bad-dot" />
                 <span className="kg-bad-text">
                   <b>{s.name}</b>
-                  <em>{s.alert?.message ?? '节点 NotReady，连接已断开'}</em>
+                  <em>{s.alert?.message ?? '节点状态异常'}</em>
                 </span>
                 <ArrowRight size={13} />
               </button>
@@ -433,6 +432,7 @@ function DetailPanel({
           </div>
         )}
 
+        <GraphLinks cluster={cluster} remove={() => onRemove(cluster.id)} />
         <div className="kg-ins-actions">
           <button type="button" className="kg-ibtn is-primary" onClick={onGoInfra}>
             查看集群资源
@@ -465,9 +465,7 @@ function DetailPanel({
     )
   }
 
-  const podPct = Math.round((server.podCount / Math.max(1, server.podCapacity)) * 100)
-  const cpuUsed = server.cpu == null ? null : Math.round(server.cpu * 0.08 * 10) / 10
-  const memUsed = server.mem == null ? null : Math.floor(server.mem * 0.32 * 10) / 10
+  const podPct = server.podCapacity && server.podCount != null ? Math.round(server.podCount / server.podCapacity * 100) : null
   const iconClass = isCp(server)
     ? 'is-cp'
     : server.status === 'warn'
@@ -486,7 +484,7 @@ function DetailPanel({
         <div className="kg-ins-title">
           <div className="kg-ins-name">{server.name}</div>
           <div className="kg-ins-role">
-            {isCp(server) ? '控制面服务器 · control-plane' : '工作节点 · worker'} · {cluster.name}
+            {isCp(server) ? '控制面服务器 · control-plane' : server.roleKnown ? '工作节点 · worker' : '未标注角色 · 计入工作节点'} · {cluster.name}
           </div>
         </div>
         <button type="button" className="kg-ins-close" aria-label="关闭详情" title="关闭" onClick={onClose}>
@@ -499,9 +497,8 @@ function DetailPanel({
           <>
             <span className="kg-pill red">
               <i className="kg-dot" />
-              NotReady
+              {server.ready}
             </span>
-            <span className="kg-pill red">连接已断开</span>
           </>
         ) : (
           <>
@@ -512,7 +509,7 @@ function DetailPanel({
             {server.status === 'warn' ? (
               <span className="kg-pill amber">
                 <i className="kg-dot" />
-                CPU 负载偏高
+                {server.conditions.join("、") || "负载偏高"}
               </span>
             ) : server.load != null && server.load >= 70 ? (
               <span className="kg-pill amber">
@@ -571,7 +568,7 @@ function DetailPanel({
                 {server.cpu == null ? '—' : `${server.cpu}%`}
               </b>
               <span className="kg-rsub num">
-                {cpuUsed == null ? '节点离线' : `${cpuUsed} / 8 核`}
+                {server.cpu == null ? '指标不可用 · ' : ''}容量 {server.capacityCpu}
               </span>
             </span>
           </div>
@@ -592,7 +589,7 @@ function DetailPanel({
                 {server.mem == null ? '—' : `${server.mem}%`}
               </b>
               <span className="kg-rsub num">
-                {memUsed == null ? '节点离线' : `${memUsed} / 32 GiB`}
+                {server.mem == null ? '指标不可用 · ' : ''}容量 {server.capacityMem}
               </span>
             </span>
           </div>
@@ -610,15 +607,15 @@ function DetailPanel({
             <span className="kg-rname">Pod</span>
             <span>
               <b className="kg-rval num">
-                {server.podCount} / {server.podCapacity}
+                {server.podCount ?? '—'} / {server.podCapacity ?? '—'}
               </b>
-              <span className="kg-rsub num">{podPct}%</span>
+              <span className="kg-rsub num">{podPct == null ? '—' : podPct + '%'}</span>
             </span>
           </div>
           <div className="kg-res-track">
             <i
               style={{
-                width: `${podPct}%`,
+                width: (podPct ?? 0) + '%',
                 background: server.status === 'bad' ? '#c9c4bb' : 'var(--app-brand)'
               }}
             />
@@ -626,7 +623,7 @@ function DetailPanel({
         </div>
       </div>
 
-      {server.status !== 'bad' && server.pods.length > 0 && (
+      {server.pods.length > 0 && (
         <div className="kg-ins-sec">
           <div className="kg-ins-sec-title">
             运行中的 Pod{' '}
@@ -636,11 +633,12 @@ function DetailPanel({
           </div>
           <div className="kg-pod-list">
             {server.pods.map((pod) => (
-              <div key={pod.name} className="kg-pod-row">
+              <button key={pod.name} className="kg-pod-row w-full" title="前往基础设施核对 Pod 日志"
+                onClick={() => openGraphPage('infra',{...evidence(cluster,server),pod:pod.name})}>
                 <i className="kg-pod-dot" />
                 <span className="kg-pod-name">{pod.name}</span>
-                <span className="kg-pod-state">{pod.state}</span>
-              </div>
+                <span className="kg-pod-state" style={{color:pod.ready ? undefined : 'var(--kg-amber)'}}>{pod.state}{pod.ready ? '' : ' · 未就绪'}</span>
+              </button>
             ))}
           </div>
         </div>
@@ -658,6 +656,7 @@ function DetailPanel({
         </div>
       )}
 
+      <GraphLinks cluster={cluster} node={server} remove={() => onRemove(cluster.id)} />
       <div className="kg-ins-actions">
         <button type="button" className="kg-ibtn is-primary" onClick={onGoInfra}>
           查看节点详情
@@ -675,11 +674,20 @@ function DetailPanel({
 /* ------------------------------ 主视图 ------------------------------ */
 
 export function K8sGraphView() {
-  const setView = useUiStore((s) => s.setView)
+  const destination = useUiStore(s => s.destination)
+  const focusRef = destination?.section === 'k8s' ? destination.evidence : undefined
+  const focusHost = destination?.section === 'sshCluster' ? destination.connectionId : undefined
+  const [snapshot,setSnapshot] = useState<K8sGraphSnapshot>()
+  const [importing,setImporting] = useState(false)
+  const [error,setError] = useState('')
+  const clusters = useMemo(() => snapshot?.clusters ?? [],[snapshot])
+  const liveClusters = useRef(clusters)
+  liveClusters.current = clusters
+  const request = useRef(0)
 
   const [envFilter, setEnvFilter] = useState<EnvFilter>('all')
   const [query, setQuery] = useState('')
-  const [selection, setSelection] = useState<Selection>(DEFAULT_SELECTION)
+  const [selection, setSelection] = useState<Selection>(null)
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState<Offset>({ x: 0, y: 0 })
   const [clusterOffsets, setClusterOffsets] = useState<Record<string, Offset>>({})
@@ -688,8 +696,8 @@ export function K8sGraphView() {
   const [panning, setPanning] = useState(false)
   const [dragKey, setDragKey] = useState<string | null>(null)
   const [satLags, setSatLags] = useState<Record<string, Offset>>({})
-  const [syncing, setSyncing] = useState(false)
-  const [syncNote, setSyncNote] = useState('12 秒前同步')
+  const [syncing, setSyncing] = useState(true)
+  const syncNote = snapshot ? new Date(snapshot.syncedAt).toLocaleString() + ' 同步' : '尚未同步'
 
   const canvasRef = useRef<HTMLDivElement | null>(null)
   const worldRef = useRef<HTMLDivElement | null>(null)
@@ -698,7 +706,6 @@ export function K8sGraphView() {
   const panRef = useRef(pan)
   const motionRef = useRef<number | null>(null)
   const velRef = useRef<{ x: number; y: number; t: number }[]>([])
-  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastBlankClick = useRef<{ t: number; x: number; y: number } | null>(null)
   const clusterOffsetsRef = useRef(clusterOffsets)
   const springRef = useRef<{
@@ -721,7 +728,6 @@ export function K8sGraphView() {
 
   useEffect(() => {
     return () => {
-      if (refreshTimer.current) clearTimeout(refreshTimer.current)
       if (motionRef.current != null) cancelAnimationFrame(motionRef.current)
       if (springRef.current.raf != null) cancelAnimationFrame(springRef.current.raf)
     }
@@ -776,7 +782,7 @@ export function K8sGraphView() {
   /* ---------- 集群拖拽：卫星节点软跟随弹簧 ---------- */
 
   const clearClusterLags = useCallback((clusterId: string) => {
-    const cluster = K8S_CLUSTERS.find((c) => c.id === clusterId)
+    const cluster = liveClusters.current.find((c) => c.id === clusterId)
     if (!cluster) return
     setSatLags((prev) => {
       let changed = false
@@ -801,7 +807,7 @@ export function K8sGraphView() {
         s.raf = null
         return
       }
-      const cluster = K8S_CLUSTERS.find((c) => c.id === cid)
+      const cluster = liveClusters.current.find((c) => c.id === cid)
       if (!cluster) {
         s.raf = null
         s.clusterId = null
@@ -894,7 +900,7 @@ export function K8sGraphView() {
       }
       const prev = sp.clusterId
       if (prev) clearClusterLags(prev)
-      const cluster = K8S_CLUSTERS.find((c) => c.id === clusterId)
+      const cluster = liveClusters.current.find((c) => c.id === clusterId)
       const follows: Record<string, Offset> = {}
       const velocities: Record<string, Offset> = {}
       if (cluster) {
@@ -959,9 +965,9 @@ export function K8sGraphView() {
 
   useEffect(() => {
     if (!selection) return
-    const cluster = K8S_CLUSTERS.find((c) => c.id === selection.clusterId)
+    const cluster = clusters.find((c) => c.id === selection.clusterId)
     if (!cluster || (envFilter !== 'all' && cluster.env !== envFilter)) setSelection(null)
-  }, [envFilter, selection])
+  }, [envFilter, selection, clusters])
 
   const zoomByButton = (factor: number) => {
     const el = canvasRef.current
@@ -970,14 +976,39 @@ export function K8sGraphView() {
     applyZoom(factor, el.clientWidth / 2, el.clientHeight / 2)
   }
 
-  const handleRefresh = () => {
-    if (syncing) return
+  const refresh = useCallback(async (force:boolean) => {
+    const seq = ++request.current
     setSyncing(true)
-    if (refreshTimer.current) clearTimeout(refreshTimer.current)
-    refreshTimer.current = setTimeout(() => {
-      setSyncing(false)
-      setSyncNote('刚刚同步')
-    }, 650)
+    setError('')
+    try {
+      const next = await (force ? window.api.k8sGraph.refresh() : window.api.k8sGraph.snapshot())
+      if (seq !== request.current) return
+      setSnapshot(next)
+      const linked = focusHost ? next.clusters.find(c => c.connectionId === focusHost) : undefined
+      if (focusHost && !linked) setError('图谱未找到此连接的已纳管集群。')
+      if (focusRef && !next.clusters.some(c => c.id === focusRef.clusterId &&
+        (!focusRef.nodeId || c.servers.some(n => n.id === focusRef.nodeId)))) {
+        setError('引用的集群或节点不在本次快照中，请核对纳管范围和采集状态。')
+      }
+      setSelection(old => {
+        const id = old?.clusterId ?? focusRef?.clusterId ?? linked?.id
+        const current = next.clusters.find(c => c.id === id)
+        if (!current && (focusRef || focusHost)) return null
+        const target = current ?? next.clusters.find(c => c.status !== 'offline') ?? next.clusters[0]
+        if (!target) return null
+        const nodeId = old?.kind === 'server' ? old.serverId : old ? undefined : focusRef?.nodeId
+        return nodeId && target.servers.some(n => n.id === nodeId)
+          ? {kind:'server',clusterId:target.id,serverId:nodeId} : {kind:'cluster',clusterId:target.id}
+      })
+    } catch {
+      if (seq === request.current) { setError('集群采集失败，请重新刷新'); setSnapshot(undefined) }
+    } finally { if (seq === request.current) setSyncing(false) }
+  },[focusRef,focusHost])
+  useEffect(() => { void refresh(false); return () => { request.current++ } },[refresh])
+  async function remove(id:string) {
+    try {
+      if (await window.api.k8sGraph.remove(id)) { setSnapshot(undefined); await refresh(true) }
+    } catch { setError('未能移除集群，请核对目标或稍后重试') }
   }
 
   /* ---------- 画布平移 ---------- */
@@ -1201,19 +1232,16 @@ export function K8sGraphView() {
   /* ---------- 派生数据 ---------- */
 
   const totals = useMemo(() => {
-    const servers = K8S_CLUSTERS.flatMap((c) => c.servers)
-    return {
-      clusters: K8S_CLUSTERS.length,
-      degraded: K8S_CLUSTERS.filter((c) => !c.healthy).length,
-      servers: servers.length,
-      cp: servers.filter((s) => s.kind === 'cp').length,
-      workers: servers.filter((s) => s.kind === 'worker').length
-    }
-  }, [])
+    const shown = clusters.filter(c => envFilter === 'all' || c.env === envFilter)
+    const sum = (key:'nodesTotal'|'workers'|'controlPlane') => shown.reduce((v,c) => v + c[key],0)
+    return {clusters:shown.length,online:shown.filter(c => c.status === 'online').length,
+      degraded:shown.filter(c => c.status === 'degraded').length, offline:shown.filter(c => c.status === 'offline').length,
+      servers:sum('nodesTotal'),cp:sum('controlPlane'),workers:sum('workers')}
+  }, [clusters,envFilter])
 
   const scene = useMemo(
-    () => buildScene(K8S_CLUSTERS, envFilter, size, clusterOffsets, nodeOffsets, satLags),
-    [envFilter, size, clusterOffsets, nodeOffsets, satLags]
+    () => buildScene(clusters, envFilter, size, clusterOffsets, nodeOffsets, satLags),
+    [clusters, envFilter, size, clusterOffsets, nodeOffsets, satLags]
   )
 
   const q = query.trim().toLowerCase()
@@ -1225,28 +1253,32 @@ export function K8sGraphView() {
     serverId?: string
   } | null>(() => {
     if (!dragKey || q) return null
-    for (const c of K8S_CLUSTERS) {
+    for (const c of clusters) {
       if (c.id === dragKey) return { kind: 'cluster', clusterId: c.id }
       if (c.servers.some((s) => s.id === dragKey)) {
         return { kind: 'server', clusterId: c.id, serverId: dragKey }
       }
     }
     return null
-  }, [dragKey, q])
+  }, [dragKey, q, clusters])
 
   const clusterTextHit = (c: ClusterNode) =>
     !!q &&
-    (c.name.toLowerCase().includes(q) || c.region.toLowerCase().includes(q) || c.envLabel.includes(q))
+    [c.id,c.name,c.region,c.envLabel,c.namespace].some(text=>text.toLowerCase().includes(q))
   const serverTextHit = (s: ServerNode) =>
     !!q &&
-    (s.name.toLowerCase().includes(q) || s.label.toLowerCase().includes(q) || s.ip.includes(q))
+    [s.id,s.name,s.ip,s.zone].some(text=>text.toLowerCase().includes(q))
 
-  const filteredClusters = K8S_CLUSTERS.filter((c) => envFilter === 'all' || c.env === envFilter)
+  const filteredClusters = clusters.filter((c) => envFilter === 'all' || c.env === envFilter)
 
   const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter' || !q) return
     for (const c of filteredClusters) {
-      const target = c.servers.find((s) => serverTextHit(s) || clusterTextHit(c))
+      if (c.id.toLowerCase() === q || c.name.toLowerCase() === q) {
+        setSelection({kind:'cluster',clusterId:c.id})
+        return
+      }
+      const target = c.servers.find(serverTextHit)
       if (target) {
         setSelection({ kind: 'server', clusterId: c.id, serverId: target.id })
         return
@@ -1287,43 +1319,8 @@ export function K8sGraphView() {
     const tone = edgeTone(l.clusterId, server.id)
     const edgeCls = `kg-edge${tone ? ` ${tone}` : ''}`
     if (server.load == null) {
-      const pt = (t: number): [number, number] => [hx + (nx - hx) * t, hy + (ny - hy) * t]
-      const g1 = pt(0.34)
-      const g2 = pt(0.62)
-      const gm = pt(0.48)
-      return (
-        <g key={`dead-${server.id}`} className={edgeCls}>
-          <line
-            x1={fmt(hx)}
-            y1={fmt(hy)}
-            x2={fmt(g1[0])}
-            y2={fmt(g1[1])}
-            stroke="#c9c4bb"
-            strokeWidth={1.3}
-            strokeDasharray="3 4"
-            strokeLinecap="round"
-          />
-          <line
-            x1={fmt(g2[0])}
-            y1={fmt(g2[1])}
-            x2={fmt(nx)}
-            y2={fmt(ny)}
-            stroke="#c9c4bb"
-            strokeWidth={1.3}
-            strokeDasharray="3 4"
-            strokeLinecap="round"
-          />
-          <g transform={`translate(${fmt(gm[0])},${fmt(gm[1])})`}>
-            <circle r={7.5} fill="var(--app-panel)" stroke="#efc6c0" strokeWidth={1.2} />
-            <path
-              d="M-2.6 -2.6 L2.6 2.6 M2.6 -2.6 L-2.6 2.6"
-              stroke="#c0392b"
-              strokeWidth={1.5}
-              strokeLinecap="round"
-            />
-          </g>
-        </g>
-      )
+      return <line key={server.id} className={edgeCls} x1={hx} y1={hy} x2={nx} y2={ny}
+        stroke="var(--app-muted)" strokeWidth={1.3} strokeDasharray="3 4" />
     }
 
     const load = Math.min(100, server.load)
@@ -1391,8 +1388,9 @@ export function K8sGraphView() {
             <div className="kg-meta">
               <span className="chip chip-success">
                 <i className="status-dot" />
-                {totals.clusters} 个集群在线
+                {totals.online} 个集群在线
               </span>
+              {totals.offline > 0 && <span className="chip chip-warn">{totals.offline} 个集群不可访问</span>}
               {totals.degraded > 0 && (
                 <span className="chip chip-warn">{totals.degraded} 个集群降级</span>
               )}
@@ -1418,20 +1416,26 @@ export function K8sGraphView() {
               </option>
             ))}
           </select>
-          <button type="button" className="kg-btn is-strong" onClick={handleRefresh} disabled={syncing}>
+          <button type="button" className="kg-btn is-strong" onClick={() => void refresh(true)} disabled={syncing}>
             <RefreshCw size={13} className={syncing ? 'kg-spin' : undefined} />
             {syncing ? '刷新中…' : '刷新'}
           </button>
         </div>
       </header>
 
+      {importing && <GraphImportPanel close={() => setImporting(false)} onDone={() => { setImporting(false); void refresh(true) }} />}
+      {error && <p role="alert" className="mx-4 text-danger">{error}</p>}
+      {snapshot?.partial && <div role="status" className="mx-4 max-h-20 overflow-auto text-[12px] text-warn">
+        部分数据不可用 · {[...snapshot.errors,...clusters.filter(c=>c.issues.length).map(c => c.name + ' ' + c.issues.join('、'))].join(' · ')}
+      </div>}
       <div className="kg-content">
         <section className="kg-card">
           <div className="kg-card-head">
             <div>
               <div className="kg-card-title">集群关系图谱</div>
               <div className="kg-card-sub">
-                {totals.clusters} 个集群 · {totals.servers} 台服务器 · 连线颜色表示节点负载，点击节点查看详情，支持拖拽与一键复位
+                {syncing ? '正在采集集群数据…' : !snapshot ? '尚无可用快照' : !clusters.length ? '尚未纳管集群' :
+                  !totals.clusters ? '当前环境没有集群' : totals.clusters + ' 个集群 · ' + totals.servers + ' 台服务器 · 负载取 CPU 和内存较高值'}
               </div>
             </div>
             <div className="kg-card-tools">
@@ -1531,8 +1535,8 @@ export function K8sGraphView() {
                         data-graph-node="cluster"
                         role="button"
                         tabIndex={0}
-                        aria-label={`集群 ${c.name}，${c.envLabel}，${c.region}，${c.servers.length} 台服务器`}
-                        title={`${c.name} · ${c.envLabel} · ${c.region} · ${c.servers.length} 台服务器`}
+                        aria-label={`集群 ${c.name}，${c.envLabel}，${c.region}，${c.status === 'offline' ? '不可访问' : c.nodesTotal + ' 台服务器'}`}
+                        title={`${c.name} · ${c.envLabel} · ${c.region} · ${c.namespace}`}
                         className={hubClass}
                         style={{ left: `${fmt(p.hubX)}px`, top: `${fmt(p.hubY)}px` }}
                         onPointerDown={(e) =>
@@ -1553,7 +1557,7 @@ export function K8sGraphView() {
                         </span>
                         <span className="kg-hub-name">{c.name}</span>
                         <span className="kg-hub-sub">
-                          {c.envLabel} · {city} · {c.servers.length} 台
+                          {c.envLabel} · {city} · {c.status === 'offline' ? '不可访问' : c.nodesTotal + ' 台'}
                         </span>
                       </div>
 
@@ -1583,12 +1587,7 @@ export function K8sGraphView() {
                           .filter(Boolean)
                           .join(' ')
                         const roleLabel = isCp(sv) ? '控制面服务器' : '工作节点'
-                        const tip =
-                          sv.status === 'bad'
-                            ? `${sv.name} · ${roleLabel} · NotReady，连接已断开`
-                            : `${sv.name} · ${roleLabel} · ${
-                                sv.status === 'warn' ? 'CPU 负载偏高 ' : '负载 '
-                              }${sv.load ?? 0}%`
+                        const tip = [sv.name,roleLabel,sv.ready,sv.load == null ? '指标不可用' : '负载 ' + sv.load + '%'].join(' · ')
                         return (
                           <div
                             key={sv.id}
@@ -1628,7 +1627,8 @@ export function K8sGraphView() {
                   <div
                     className="kg-ghost"
                     style={{ left: `${fmt(scene.ghost.x)}px`, top: `${fmt(scene.ghost.y)}px` }}
-                    title="导入 kubeconfig 即可纳管"
+                    title="导入 kubeconfig 或连接 SSH" role="button" tabIndex={0}
+                    onClick={() => setImporting(true)} onKeyDown={e => onNodeKeyDown(e,() => setImporting(true))}
                     onPointerDown={(e) => e.stopPropagation()}
                     onDoubleClick={(e) => e.stopPropagation()}
                   >
@@ -1654,12 +1654,12 @@ export function K8sGraphView() {
                 <i className="kg-fl-sep" />
                 <span className="kg-fl-item">
                   <i className="kg-fl-dead-line" />
-                  断开（节点失联）
+                  指标不可用
                 </span>
                 <i className="kg-fl-sep" />
                 <span className="kg-fl-item">
                   <i className="kg-fl-pulse" />
-                  实时数据流转
+                  采样负载
                 </span>
               </div>
 
@@ -1684,11 +1684,15 @@ export function K8sGraphView() {
             </div>
 
             <DetailPanel
+              clusters={clusters} onRemove={id => void remove(id)}
               selection={selection}
               onClose={() => setSelection(null)}
               onSelectCluster={(clusterId) => setSelection({ kind: 'cluster', clusterId })}
               onSelectServer={(clusterId, serverId) => setSelection({ kind: 'server', clusterId, serverId })}
-              onGoInfra={() => setView('infra')}
+              onGoInfra={() => {
+                const c = clusters.find(c => c.id === selection?.clusterId)
+                if (c) openGraphPage('infra',evidence(c,selection?.kind === 'server' ? c.servers.find(s => s.id === selection.serverId) : undefined))
+              }}
             />
           </div>
         </section>

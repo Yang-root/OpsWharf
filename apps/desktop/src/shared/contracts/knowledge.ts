@@ -41,6 +41,9 @@ export interface KnowledgeSection {
 export interface KnowledgeDocument extends Omit<KnowledgeDocumentSummary, 'sectionCount'> {
   sourcePath: string | null
   createdAt: string
+  /** Agent 保存但尚未发布的文档只参与显式评测。 */
+  agentDisabled?: boolean
+  learningConfidence?: number
   sections: KnowledgeSection[]
 }
 

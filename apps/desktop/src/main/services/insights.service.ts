@@ -96,7 +96,7 @@ async function enrich(
   }
 }
 
-export async function collectLogs(input: LogInput): Promise<LogReport> {
+export async function collectLogs(input: LogInput, expectedRevision?:string): Promise<LogReport> {
   if (!input || ![5, 15, 30, 60, 360, 720].includes(input.minutes)) throw new Error('日志窗口无效')
   const unit = requiredText(input.unit)
   if (input.source === 'paste') {
@@ -113,7 +113,7 @@ export async function collectLogs(input: LogInput): Promise<LogReport> {
   if (input.source !== 'journal') throw new Error('不支持的日志来源')
   assertServiceUnit(unit)
   if (unit.startsWith('-')) throw new Error('服务名无效')
-  const { connection, target } = await resolveSshTarget(requiredText(input.connectionId))
+  const { connection, target } = await resolveSshTarget(requiredText(input.connectionId),expectedRevision)
   const end = Date.now()
   const since = Math.floor((end - input.minutes * 120_000) / 1000)
   const command = 'journalctl --utc --no-pager -o short-iso-precise -n 2000 --since=@' + since

@@ -104,6 +104,7 @@ export function ConnectionTree() {
   const sessions = useSshStatusStore(s => s.sessions)
   const openTabs = useMemo(() => new Map(tabs.map(tab => [tab.connectionId, tab])), [tabs])
 
+  const destination = useUiStore(s => s.destination)
   const pendingNewConnection = useUiStore((s) => s.pendingNewConnection)
   const consumeNewConnection = useUiStore((s) => s.consumeNewConnection)
 
@@ -125,6 +126,16 @@ export function ConnectionTree() {
     setEditing(null)
     setDialogOpen(true)
   }, [pendingNewConnection, consumeNewConnection])
+
+  useEffect(() => {
+    if (destination?.section !== 'connections' || !destination.editId || dialogOpen) return
+    const item = items.find(c => c.id === destination.editId)
+    if (item) {
+      setEditing(item)
+      setDialogOpen(true)
+      useUiStore.getState().navigate({ view: 'workbench', section: 'connections' })
+    }
+  }, [destination, items, dialogOpen])
 
   const keyword = query.trim().toLowerCase()
   const filtered = keyword

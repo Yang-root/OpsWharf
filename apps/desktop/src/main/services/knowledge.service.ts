@@ -1,3 +1,4 @@
+import { withConfigLock } from '../models/config-lock'
 import { randomUUID } from 'node:crypto'
 import type {
   KnowledgeDocument,
@@ -67,7 +68,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function buildIndex(deps: KnowledgeDeps): Promise<KnowledgeIndex> {
+async function buildIndex(deps: KnowledgeDeps,options:KnowledgeOptions,input?:KnowledgeSearchInput): Promise<KnowledgeIndex> {
   let postmortems: KnowledgeDocument[] = []
   let postmortemError: string | undefined
   try {
@@ -84,6 +85,14 @@ async function buildIndex(deps: KnowledgeDeps): Promise<KnowledgeIndex> {
     markdownError = errorMessage(error)
   }
 
+  if (!options.deps && !markdownError) {
+    try {
+      const { learnedDocuments } = await import('./learning.service')
+      markdown.push(...await learnedDocuments(options.scope ?? null,input?.env,input?.connectionId))
+    } catch {
+      markdownError = '任务经验暂不可用'
+    }
+  }
   return {
     documents: [...postmortems, ...markdown],
     sourceStates: [
@@ -99,7 +108,7 @@ export async function listKnowledgeLibrary(
 ): Promise<KnowledgeLibrary> {
   const deps: KnowledgeDeps = { ...defaultDeps, ...options.deps }
   const query = normalizeKnowledgeLibraryQuery(input)
-  const index = await buildIndex(deps)
+  const index = await buildIndex(deps,options)
   return buildKnowledgeLibrary({
     documents: index.documents,
     includeHistory: query.includeHistory,
@@ -119,8 +128,9 @@ export async function searchKnowledge(
   const normalized = normalizeKnowledgeSearchInput(input)
   if (normalized.connectionId) assertInScope(scope, normalized.connectionId)
 
-  const index = await buildIndex(deps)
-  return searchKnowledgeDocuments(index.documents, normalized, {
+  const index = await buildIndex(deps,options,input)
+  const searchable = index.documents.filter(d => !d.agentDisabled)
+  return searchKnowledgeDocuments(searchable, normalized, {
     now: deps.now(),
     scope,
     sourceStates: index.sourceStates,
@@ -136,7 +146,7 @@ export async function getKnowledgeDocument(
   const id = typeof documentId === 'string' ? documentId.trim() : ''
   if (!id) throw new Error('文档 ID 不能为空')
 
-  const index = await buildIndex(deps)
+  const index = await buildIndex(deps,options)
   const document = index.documents.find((item) => item.id === id)
   if (!document) {
     const failed = index.sourceStates.some((item) => item.status === 'failed')
@@ -152,7 +162,7 @@ export async function getKnowledgeDocument(
  * 导入 Markdown 文档。同一 sourcePath 再次导入时原地更新，
  * 保证索引与文件内容同步且不产生重复条目。
  */
-export async function importMarkdownKnowledge(
+async function importMarkdownKnowledgeUnlocked(
   input: { fileName: string; sourcePath: string; content: string },
   options: KnowledgeOptions = {}
 ): Promise<{ document: KnowledgeDocumentSummary; warnings: string[] }> {
@@ -205,7 +215,7 @@ export async function importMarkdownKnowledge(
   return { document: toKnowledgeDocumentSummary(document, now), warnings }
 }
 
-export async function updateKnowledgeMetadata(
+async function updateKnowledgeMetadataUnlocked(
   input: KnowledgeMetadataInput,
   options: KnowledgeOptions = {}
 ): Promise<KnowledgeDocumentSummary> {
@@ -237,11 +247,12 @@ export async function updateKnowledgeMetadata(
     createdAt: existing.createdAt,
     updatedAt: new Date(deps.now()).toISOString()
   })
+  if (existing.agentDisabled && normalized.status !== 'active') updated.agentDisabled = true
   await deps.saveDocuments(documents.map((item) => (item.id === existing.id ? updated : item)))
   return toKnowledgeDocumentSummary(updated, deps.now())
 }
 
-export async function removeKnowledgeDocument(
+async function removeKnowledgeDocumentUnlocked(
   documentId: string,
   options: KnowledgeOptions = {}
 ): Promise<void> {
@@ -259,3 +270,14 @@ export async function removeKnowledgeDocument(
 }
 
 export { KNOWLEDGE_MAX_DOCUMENTS, KNOWLEDGE_MAX_MARKDOWN_BYTES }
+
+function serialized<T extends unknown[], R>(operation:(...args:T)=>Promise<R>) {
+  return (...args:T):Promise<R> => {
+    // 测试注入的存储有独立生命周期。
+    if ((args[1] as KnowledgeOptions | undefined)?.deps) return operation(...args)
+    return withConfigLock('knowledge',() => operation(...args))
+  }
+}
+export const importMarkdownKnowledge = serialized(importMarkdownKnowledgeUnlocked)
+export const updateKnowledgeMetadata = serialized(updateKnowledgeMetadataUnlocked)
+export const removeKnowledgeDocument = serialized(removeKnowledgeDocumentUnlocked)

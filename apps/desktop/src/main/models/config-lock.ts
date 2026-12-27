@@ -9,7 +9,7 @@ const queues = new Map<string, Promise<void>>()
 // SQLite 只提供进程间互斥，JSON 仍用临时文件原子替换。进程退出时系统释放锁。
 // 同时需要两把锁时先连接后凭据。回调内仅允许本地配置操作。
 export async function withConfigLock<T>(
-  name: 'connections' | 'secrets' | 'runbook-runs' | 'fault-events',
+  name: 'connections' | 'secrets' | 'runbook-runs' | 'fault-events' | 'handover' | 'knowledge',
   operation: () => Promise<T>
 ): Promise<T> {
   const dir = app.getPath('userData')

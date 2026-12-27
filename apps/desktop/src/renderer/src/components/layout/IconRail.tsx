@@ -98,7 +98,10 @@ export function IconRail() {
     setView('workbench')
   }
 
-  const current = destination?.section === 'manual' ? view : destination?.section ?? view
+  const current =
+    destination?.section === 'manual' || destination?.section === 'prefill'
+      ? view
+      : destination?.section ?? view
   const activeGroupLabel =
     current === 'workbench'
       ? 'AI 工作台'

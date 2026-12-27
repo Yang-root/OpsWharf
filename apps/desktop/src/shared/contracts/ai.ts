@@ -3,6 +3,17 @@ import type { QueryResult, MongoOperation, MongoQueryResult } from './database'
 import type { DiagnosisReport } from './diagnosis'
 import type { SqlOptimizationReport, SqlOptimizationCompare } from './sql-plans'
 import type { ChartSpec } from './charts'
+import type { ChangePreviewSummary } from './change-preview'
+import type {
+  AiApprovalCardEvent,
+  AiApprovalGrantLevel,
+  AiApprovalRisk,
+  ApprovalOperationCategory,
+  ApprovalRiskAssessment,
+  ApprovalTargetContext
+} from './approval'
+
+export type { AiApprovalRisk } from './approval'
 
 /** AI 双模式：Copilot 只给建议，Agent 可调工具；写操作与脚本执行必须审批。 */
 export type AiMode = 'copilot' | 'agent'
@@ -18,6 +29,7 @@ export interface AiAuditRecord {
   tool: string
   /** 关联的 AI 会话；旧记录或非 AI 来源为空 */
   sessionId?: string
+  taskId?: string
   connectionId?: string
   status: AiAuditStatus
   durationMs: number
@@ -25,9 +37,20 @@ export interface AiAuditRecord {
   error?: string
   approval?: AiAuditApproval
   confirmedBy?: string
+  /** 144 扩展：6 级授权级别、双轨风险与指纹（缺省时不序列化，保持历史 JSONL 零回归） */
+  approvalLevel?: AiApprovalGrantLevel
+  staticRisk?: AiApprovalRisk
+  aiRisk?: AiApprovalRisk
+  finalRisk?: AiApprovalRisk
+  grantId?: string
+  hardBlockRuleId?: string
+  planHash?: string
+  actionHash?: string
+  previewHash?: string
 }
 
 export interface AiAuditQueryInput {
+  taskId?: string
   sessionId?: string
   limit?: number
 }
@@ -139,6 +162,8 @@ export interface AiStartResult {
 
 /** Copilot 发起请求时携带的工作区上下文；不含任何凭据，也不含查询结果/键值内容。 */
 export interface AiSqlWorkspaceContext {
+  /** 同一请求的结构核对或只读纠错。仅用来刷新目录，不授予执行权限。 */
+  recheck?: 'schema' | 'error'
   kind: 'sql'
   connectionId: string
   sql?: string
@@ -186,10 +211,12 @@ export interface AiCopilotInput {
 }
 
 export interface AgentTaskScope {
-  targets: {id:string; updatedAt:string}[]
+  moduleAdmin?: boolean
+  targets: {id:string; updatedAt:string; env?:Environment}[]
   incident?: import('../incidents').CheckInput & {topologyId?:string; topologyRevision?:string}
 }
 export interface AiPromptInput {
+  resume?: { taskId: string; planHash: string; confirmed: true }
   taskScope?: AgentTaskScope
   sessionId: string
   text: string
@@ -201,14 +228,22 @@ export interface AiPromptInput {
   role?: AiExpertRole
 }
 
+export interface AiPromptResult {
+  accepted: true
+  /** 主进程为本次 Agent 会话创建的任务编号；用于在对应回复流内展示任务进度 */
+  taskId?: string
+}
+
 export interface AiSessionInput {
   sessionId: string
 }
 
-export type AiApprovalOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
-
-/** 审批风险等级：只读 / 普通变更 / 生产变更。 */
-export type AiApprovalRisk = 'low' | 'medium' | 'high'
+export type AiApprovalOptionKind =
+  | 'allow_once'
+  | 'allow_session'
+  | 'allow_always'
+  | 'reject_once'
+  | 'reject_always'
 
 export interface AiApprovalOption {
   optionId: string
@@ -217,25 +252,46 @@ export interface AiApprovalOption {
 }
 
 export interface AiApprovalRequest {
+  expiresAt?: number
+  planHash?: string
+  /** 135 预演计划哈希（若存在） */
+  previewPlanHash?: string
+  /** 144 单次执行载荷指纹（绑定目标+完整修订+工具+规范化入参/差异，不放入 ChangePreviewSummary） */
+  actionHash?: string
+  taskId?: string
+  stepId?: string
   id: string
   title: string
   kind: string
   options: AiApprovalOption[]
   /** 待执行的 SQL / 命令预览，仅本地写工具审批使用 */
   detail?: string
-  /** 审批风险等级；界面据此标色 */
+  /** 审批最终风险等级；界面据此标色 */
   risk: AiApprovalRisk
   /** 目标连接环境；仅能解析到具体连接时提供 */
   env?: Environment
-  /** 生产连接写操作需要界面显式确认 */
+  /** 生产连接或高/极高风险写操作需要界面显式二次确认 */
   requiresProdConfirm?: boolean
+  /** 135 / 144 冻结共享结构化变更预演摘要（可选，向后兼容） */
+  preview?: ChangePreviewSummary
+  /** 144 新增结构化展示与裁决字段 */
+  toolName?: string
+  category?: ApprovalOperationCategory
+  target?: ApprovalTargetContext
+  assessment?: ApprovalRiskAssessment
+  /** 主进程唯一判定：仅非生产低/中风险且非不可逆时为 true */
+  sessionGrantEligible?: boolean
+  sessionGrantScopeLabel?: string
 }
 
 export interface AiApprovalInput {
+  revise?: boolean
+  /** 退回修改可选用户反馈（主进程脱敏、去控制字符并截断 ≤ 500 字符） */
+  reviseFeedback?: string
   id: string
-  /** null 表示拒绝 */
+  /** null 表示拒绝或退回；'allow_once' 允许一次；'allow_session' 本次对话允许 */
   optionId: string | null
-  /** 生产连接写操作确认；缺失视为未确认 */
+  /** 生产连接或高/极高风险写操作确认；缺失视为未确认 */
   confirmedProd?: boolean
 }
 
@@ -290,7 +346,10 @@ export interface AiPolicyInput {
 }
 
 /** AI 工具执行结果在工作区的落点；由主进程推送到渲染层。 */
+export type ModulePage = 'connections' | 'infra' | 'storage' | 'dependencies' | 'topology' | 'inspection' | 'scheduled' | 'runbooks' | 'workflow' | 'maintenance' | 'releases'
+  | 'dashboard' | 'trends' | 'insights' | 'alerts' | 'diagnosis' | 'fault' | 'handover' | 'knowledge' | 'settings'
 export type AiWorkspaceAction =
+  | { kind: 'module'; page: ModulePage; id?: string; trend?: {connectionIds:string[];days:7|14|30}; policy?: import('./storage').StorageScanInput }
   | {
       kind: 'sql_result'
       connectionId: string
@@ -343,7 +402,9 @@ export type AiWorkspaceAction =
     }
 
 export type AiEvent =
+  | { type: 'copilot_relations'; sessionId: string; connectionId: string; relations: string[] }
   | { type: 'status'; status: AiStatus }
+  | { type: 'revision'; mode: 'agent'; sessionId: string; text: string }
   | { type: 'delta'; mode: AiMode; sessionId: string; text: string }
   | { type: 'thought'; mode: AiMode; sessionId: string; text: string }
   | {
@@ -370,3 +431,18 @@ export type AiEvent =
   | { type: 'usage'; usage: AiUsageSummary }
   | { type: 'notice'; mode?: AiMode; sessionId: string | null; message: string }
   | { type: 'error'; mode?: AiMode; sessionId: string | null; message: string }
+  | AiApprovalCardEvent
+/** 本机近一天的工具审计与凭据轮换概况。 */
+export interface GovernanceOverview {
+  at:number
+  partial:boolean
+  calls:number
+  failures:number
+  denied:number
+  throttled:number
+  manual:number
+  p95Ms:number|null
+  overdue:number
+  unknownAge:number
+  alerts:string[]
+}

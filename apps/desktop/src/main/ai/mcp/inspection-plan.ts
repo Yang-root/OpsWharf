@@ -1,7 +1,11 @@
 import type { ScheduledTask, ScheduledTaskInput } from '../../../shared/api'
 import { readConnections } from '../../models/connection.repository'
+import { readScheduledTasks } from '../../models/scheduled-task.repository'
 import { findInspectionTemplate, listInspectionTemplates } from '../../services/inspection-templates'
 import { normalizeTaskInput, previewCronExpression } from '../../services/scheduled-task.model'
+import { buildToolPreviewSummary } from '../../services/change-preview.service'
+import { computeChangePlanHash, PreApprovalBlockedError, sha256Hex } from '../../services/change-preview.model'
+import { redactParamsForHash } from '../../services/change-preview.adapters'
 import type { OpsToolOptions } from './tools/context'
 
 export type PlanGuard = { revisions: Record<string,string>; check: () => Promise<void> }
@@ -60,9 +64,57 @@ export async function createInspectionPlan(raw: Record<string,unknown>, options:
     }
   }
   await check()
+  // 135 幂等与同名冲突检查：同名同配置已启用直接 noop 短路；同名不同配置阻断
+  const existingTasks = await readScheduledTasks().catch(() => [])
+  const sameName = existingTasks.find((item) => item.name.trim() === task.name.trim())
+  const sortedIds = [...task.connectionIds].sort().join(',')
+  if (sameName) {
+    const exactSame =
+      sameName.templateId === task.templateId &&
+      sameName.cron === task.cron &&
+      sameName.enabled === true &&
+      [...sameName.connectionIds].sort().join(',') === sortedIds
+    if (exactSame) {
+      const hash = sha256Hex(['ops_create_inspection_plan', task.name, task.templateId, task.cron, sortedIds])
+      return {
+        status: 'unchanged', alreadySatisfied: true, noop: true, ok: true, verified: true,
+        tool: 'ops_create_inspection_plan', connectionId: targets[0].id, target: task.name,
+        taskId: sameName.id, name: sameName.name,
+        evidenceRef: `scheduled:${sameName.id}`, planHash: hash, previewHash: hash,
+        message: `同名同配置定时巡检计划「${sameName.name}」已启用，本次未重复创建。`,
+        idempotency: { checked: true, alreadySatisfied: true, confidence: 'exact', reason: '同名同配置巡检计划已启用', evidenceRef: `scheduled:${sameName.id}` }
+      }
+    }
+    throw new PreApprovalBlockedError('conflict', `[name_conflict] 已存在同名巡检计划「${sameName.name}」，但模板、目标或周期不一致，请更换名称或核查既有计划`)
+  }
   const period = weekly ? '每周' + '一二三四五六日'[Number(weekday)-1] : frequency === 'daily' ? '每天' : '周一至周五'
+  const planHash = computeChangePlanHash({
+    tool: 'ops_create_inspection_plan',
+    connectionId: targets[0].id,
+    fullTargetRevision: targets.map((t) => `${t.id}:${t.updatedAt}`).join('|'),
+    normalizedParams: redactParamsForHash(raw),
+    observedBaselineDigest: sha256Hex('absent'),
+    expectedStateDigest: sha256Hex([task.name, task.cron, task.templateId, sortedIds]),
+    domainPlanHash: null
+  })
+  const summary = buildToolPreviewSummary({
+    tool: 'ops_create_inspection_plan',
+    planHash,
+    connectionId: targets[0].id,
+    connectionName: targets[0].name,
+    env: targets[0].env,
+    resourceType: 'inspection_plan',
+    resourceId: task.name,
+    intentSummary: `创建并启用定时巡检计划「${task.name}」（${period} ${time}）`,
+    changes: [`模板：${template.name}，Cron：${task.cron}，下次运行：${new Date(next).toLocaleString()}`, `目标连接数：${targets.length}，仅留工作台不外发`],
+    diffs: [{ kind: 'schedule', target: task.name, operation: 'create', contentPreview: `${task.cron}  # ${template.id}`, truncated: false, untrusted: true }],
+    rollbackSummary: '创建后可在定时任务页随时停用或删除该计划',
+    rollbackSupported: true,
+    expiresAt: expires
+  })
   const allowed = await options.requestApproval({
     title:'创建并启用巡检计划', connectionId:targets[0].id, kind:'execute',
+    planHash, preview: summary,
     detail:[task.name + ' · ' + template.name, period + ' ' + time + ' · 本机时区 ' + zone,
       '下次运行 ' + new Date(next).toLocaleString(), '仅保存到工作台定时任务历史，不评估告警、不外发、不调用 AI、不补跑或修复。',
       ...targets.map(t => JSON.stringify([t.env,t.name,t.id]))].join('\n')

@@ -2,32 +2,26 @@ import { useEffect, useRef, useState } from 'react'
 
 /** 流式输出时每秒展开的字数 */
 const STREAM_CPS = 36
-/** 模型回复结束后，剩余缓冲每秒追平的字数 */
-const CATCH_UP_CPS = 150
 
 export interface SmoothText {
   text: string
-  /** 仍在逐字展开中（包括流结束后的收尾） */
+  /** 仍在流式接收中 */
   typing: boolean
 }
 
 /**
  * 把流式文本按固定速度逐字展开，避免整段答案一次弹出。
- * 历史消息（非流式）直接返回完整内容。
+ * 结束事件到达后直接展示全文，避免自检后一次交付的长答复继续等待逐字动画。
  */
 export function useSmoothText(full: string, streaming: boolean): SmoothText {
   const [shown, setShown] = useState(() => (streaming ? 0 : full.length))
   const fullRef = useRef(full)
   fullRef.current = full
-  const liveRef = useRef(streaming)
-  liveRef.current = streaming
   const shownRef = useRef(shown)
   shownRef.current = shown
 
-  const pending = streaming || shown < full.length
-
   useEffect(() => {
-    if (!pending) return
+    if (!streaming) return
     let raf = 0
     let last = performance.now()
     let carry = 0
@@ -37,8 +31,9 @@ export function useSmoothText(full: string, streaming: boolean): SmoothText {
       if (current >= target) {
         carry = 0
       } else {
-        const dt = Math.min(0.1, Math.max(0, (now - last) / 1000))
-        carry += dt * (liveRef.current ? STREAM_CPS : CATCH_UP_CPS)
+        // A background Electron window may receive only one frame per second.
+        const dt = Math.min(1, Math.max(0, (now - last) / 1000))
+        carry += dt * STREAM_CPS
         const add = Math.floor(carry)
         if (add > 0) {
           carry -= add
@@ -52,9 +47,9 @@ export function useSmoothText(full: string, streaming: boolean): SmoothText {
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [pending])
+  }, [streaming])
 
-  if (!streaming && shown >= full.length) return { text: full, typing: false }
+  if (!streaming) return { text: full, typing: false }
   return { text: full.slice(0, Math.min(shown, full.length)), typing: true }
 }
 

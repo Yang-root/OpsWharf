@@ -20,6 +20,7 @@ import type {
 import { useConnectionStore } from '../../stores/connection.store'
 import { useChangePreview } from '../deploy/ChangePreview'
 import { ReleaseApplicationList } from './ReleaseApplicationList'
+import { ProjectPipeline } from './ProjectPipeline'
 import { ReleaseBatchPanel } from './ReleaseBatchPanel'
 import { ReleaseFreezePanel, type FreezeDraft } from './ReleaseFreezePanel'
 import { ReleaseHistory } from './ReleaseHistory'
@@ -831,6 +832,8 @@ export function ReleaseCenterView() {
       />
 
       <main className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto">
+        {!draft && <ProjectPipeline tickets={tickets} openTickets={id=>void openTickets(id)}
+          changed={()=>setRefreshTick(v=>v+1)} />}
         {error && (
           <p className="rounded border border-danger/20 bg-danger/10 px-3 py-2 text-[12px] text-danger">
             {error}

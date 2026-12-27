@@ -178,6 +178,7 @@ export type ReleaseStatus = 'running' | 'succeeded' | 'failed'
 export type ReleaseTrigger = 'ui' | 'agent' | 'webhook' | 'auto'
 
 export interface ReleaseRecord {
+  projectRunId?: string
   id: string
   applicationId: string
   applicationName: string

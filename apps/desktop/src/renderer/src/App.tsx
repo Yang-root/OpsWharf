@@ -1,3 +1,6 @@
+import { AgentApprovalHost } from './components/ai/ApprovalDialog'
+import { BackgroundTaskNotices } from './components/ai/AgentTaskHistory'
+import { subscribeModuleEvents } from './lib/module-events'
 import { workbenchLayout } from './lib/workbench-layout'
 import { MaintenanceView } from './components/maintenance/MaintenanceView'
 import { InsightsView } from './components/insights/InsightsView'
@@ -11,6 +14,7 @@ import { TitleBar } from './components/layout/TitleBar'
 import { ConnectionTree } from './components/sidebar/ConnectionTree'
 import { AlertsView } from './components/alerts/AlertsView'
 import { DashboardView } from './components/dashboard/DashboardView'
+import { ServerHealthView } from './components/server-health/ServerHealthView'
 import { TrendsView } from './components/trends/TrendsView'
 import { DiagnosisView } from './components/diagnosis/DiagnosisView'
 import { FaultView } from './components/fault/FaultView'
@@ -24,14 +28,17 @@ import { KnowledgeBaseView } from './components/knowledge/KnowledgeBaseView'
 import { SettingsView } from './components/settings/SettingsView'
 import { WorkspaceArea } from './components/workspace/WorkspaceArea'
 import { useAlertsStore } from './stores/alerts.store'
+import { useAiStore } from './stores/ai.store'
 import { AI_MIN, useLayoutStore } from './stores/layout.store'
 import { applyAppearance, useResolvedTheme, useSettingsStore } from './stores/settings.store'
+import { GraphEvidenceBar } from './components/dashboard/GraphControls'
 import { useUiStore } from './stores/ui.store'
 import { Feedback } from './components/layout/Feedback'
 import { useModalFocus } from './lib/use-modal-focus'
 import { useStoreFeedback } from './lib/use-store-feedback'
 
 export default function App() {
+  useEffect(subscribeModuleEvents,[])
   useModalFocus()
   useStoreFeedback()
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth)
@@ -41,12 +48,14 @@ export default function App() {
   const aiWidth = useLayoutStore((s) => s.aiWidth)
   const setAiWidth = useLayoutStore((s) => s.setAiWidth)
 
+  const moduleKey = useUiStore(s => s.destination?.section === 'module' ? s.destination.key : undefined)
   const view = useUiStore((s) => s.view)
   const paletteOpen = useUiStore((s) => s.paletteOpen)
   const togglePalette = useUiStore((s) => s.togglePalette)
 
   const loadAlerts = useAlertsStore((s) => s.load)
   const subscribeAlerts = useAlertsStore((s) => s.subscribe)
+  const initAi = useAiStore((s) => s.init)
 
   const theme = useSettingsStore((s) => s.theme)
   const accent = useSettingsStore((s) => s.accent)
@@ -77,6 +86,11 @@ export default function App() {
     return subscribeAlerts()
   }, [loadAlerts, subscribeAlerts])
 
+  // 应用启动即初始化并自动连接已配置的模型，不依赖 AI 面板是否展开
+  useEffect(() => {
+    void initAi()
+  }, [initAi])
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
@@ -90,6 +104,8 @@ export default function App() {
       if (event.key !== 'Escape') return
       if (useUiStore.getState().paletteOpen) return
       if (document.querySelector('.dialog-backdrop, [aria-modal="true"]')) return
+      // M144-6：存在待审批卡片或顶部提醒条时，Esc 仅用于审批拒绝/收起退回输入，不收起 AI 面板
+      if (useAiStore.getState().approval !== null) return
 
       const target = event.target as HTMLElement | null
       const typing =
@@ -138,20 +154,23 @@ export default function App() {
           {view !== 'workbench' && (
             <main className="min-w-0 flex-1 overflow-hidden rounded-[20px] border border-white/70 bg-panel shadow-[var(--app-shadow-sidebar)] dark:border-line">
               <div key={view} className="view-enter h-full overflow-y-auto">
+              <GraphEvidenceBar />
               {view === 'settings' ? (
-                <SettingsView />
+                <SettingsView key={moduleKey} />
               ) : view === 'dashboard' ? (
                 <DashboardView />
+              ) : view === 'server-health' ? (
+                <ServerHealthView />
               ) : view === 'trends' ? (
                 <TrendsView />
               ) : view === 'scheduled' ? (
                 <ScheduledView />
               ) : view === 'alerts' ? (
-                <AlertsView />
+                <AlertsView key={moduleKey} />
               ) : view === 'diagnosis' ? (
                 <DiagnosisView />
               ) : view === 'fault' ? (
-                <FaultView />
+                <FaultView key={moduleKey} />
               ) : view === 'runbooks' ? (
                 <RunbooksView />
               ) : view === 'releases' ? (
@@ -163,9 +182,9 @@ export default function App() {
               ) : view === 'maintenance' ? (
                 <MaintenanceView />
               ) : view === 'knowledge' ? (
-                <KnowledgeBaseView />
+                <KnowledgeBaseView key={moduleKey} />
               ) : view === 'handover' ? (
-                <HandoverView />
+                <HandoverView key={moduleKey} />
               ) : view === 'storage' ? (
                 <StorageGovernanceView />
               ) : (
@@ -194,6 +213,8 @@ export default function App() {
       </div>
 
       {paletteOpen && <CommandPalette />}
+      <AgentApprovalHost />
+      <BackgroundTaskNotices />
       <Feedback />
     </div>
   )

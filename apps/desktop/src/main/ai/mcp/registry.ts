@@ -1,8 +1,15 @@
+import { AgentToolGate } from '../../services/operation-limits'
+import { createLbTools } from './tools/lb.tools'
 ﻿import type { McpToolDefinition } from './server'
 import { createToolContext, type OpsToolContext, type OpsToolOptions } from './tools/context'
 import { createDatabaseTools } from './tools/database.tools'
+import { createModuleTools } from './modules/tools'
+import { createMaintenanceTools } from './tools/maintenance.tools'
 import { createSshTools } from './tools/ssh.tools'
 import { createDockerTools } from './tools/docker.tools'
+import { createKubeTools } from './tools/kube.tools'
+import { createGraphTools } from './tools/k8s-graph.tools'
+import { createProjectTools } from './tools/project.tools'
 import { createWorkflowTools } from './tools/workflow.tools'
 import { createInspectionTools } from './tools/inspection.tools'
 import { createDiagnosisTools } from './tools/diagnosis.tools'
@@ -10,6 +17,11 @@ import { createIncidentTools } from './tools/incident.tools'
 import { createFaultTools } from './tools/fault.tools'
 import { createReleaseTools } from './tools/release.tools'
 import { createKnowledgeTools } from './tools/knowledge.tools'
+import { createLlmDeployTools } from './tools/llm-deploy.tools'
+import { createServerHealthTools } from './tools/server-health.tools'
+import { createChangePreviewTools } from './tools/change-preview.tools'
+import { createHostProfileTools } from './tools/host-profile.tools'
+import { createLogDiagnosticTools } from './tools/log-diagnostics.tools'
 
 /** 拆分前的固定工具顺序；聚合结果必须严格按此顺序输出。 */
 export const EXPECTED_TOOL_ORDER = [
@@ -72,7 +84,30 @@ export const EXPECTED_TOOL_ORDER = [
   'ops_fault_detail',
   'ops_fault_recover',
   'ops_postmortem_draft',
-  'ops_collaborate'
+  'ops_collaborate',
+  'ops_env_probe',
+  'ops_env_init_plan',
+  'ops_env_init_apply',
+  'ops_deploy_plan',
+  'ops_deploy_execute',
+  'ops_deploy_status',
+  'ops_deploy_logs',
+  'ops_deploy_verify',
+  'ops_deploy_rollback',
+  'ops_k8s_cluster_plan', 'ops_k8s_cluster_create', 'ops_k8s_cluster_import',
+  'ops_k8s_workload_plan', 'ops_k8s_workload_apply', 'ops_k8s_workload_rollback',
+  'ops_k8s_status', 'ops_k8s_events', 'ops_k8s_logs',
+  'ops_k8s_graph_overview', 'ops_k8s_graph_cluster', 'ops_k8s_graph_node', 'ops_k8s_graph_events',
+  'ops_k8s_workloads', 'ops_k8s_workload_logs', 'ops_k8s_scale_deployment', 'ops_k8s_update_image', 'ops_k8s_rollback_deployment',
+  'ops_project_release_plan','ops_project_release_execute','ops_project_release_verify','ops_project_release_rollback',
+  'ops_ssh_task_guide', 'ops_host_overview', 'ops_process_list', 'ops_systemd_status', 'ops_network_probe',
+  'ops_file_read', 'ops_file_search', 'ops_file_diff', 'ops_file_apply', 'ops_file_restore',
+  'ops_host_change_plan', 'ops_host_change_apply',
+  'ops_module_catalog', 'ops_module_open', 'ops_module_query', 'ops_module_preview', 'ops_module_apply',
+  'ops_lb_plan','ops_lb_precheck','ops_lb_apply','ops_lb_status','ops_lb_verify','ops_lb_adjust','ops_lb_rollback',
+  'ops_llm_probe','ops_llm_plan','ops_llm_apply','ops_llm_status','ops_llm_verify','ops_llm_logs','ops_llm_stop','ops_llm_rollback','ops_llm_uninstall','ops_llm_register_provider',
+  'ops_server_health','ops_server_health_trend','ops_change_preview',
+  'ops_host_profile','ops_host_profile_find','ops_log_diagnose'
 ] as const
 
 export interface DomainToolFactory {
@@ -82,15 +117,26 @@ export interface DomainToolFactory {
 
 export const DOMAIN_FACTORIES: readonly DomainToolFactory[] = [
   { domain: 'database', create: createDatabaseTools },
+  { domain: 'modules', create: createModuleTools },
+  { domain: 'maintenance', create: createMaintenanceTools },
   { domain: 'ssh', create: createSshTools },
   { domain: 'docker', create: createDockerTools },
+  { domain: 'kubernetes', create: createKubeTools },
+  { domain: 'k8sGraph', create: createGraphTools },
+  { domain: 'project', create: createProjectTools },
   { domain: 'workflow', create: createWorkflowTools },
   { domain: 'inspection', create: createInspectionTools },
   { domain: 'diagnosis', create: createDiagnosisTools },
   { domain: 'incident', create: createIncidentTools },
   { domain: 'fault', create: createFaultTools },
   { domain: 'release', create: createReleaseTools },
-  { domain: 'knowledge', create: createKnowledgeTools }
+  { domain: 'knowledge', create: createKnowledgeTools },
+  { domain: 'loadBalancing', create: createLbTools },
+  { domain: 'llmDeploy', create: createLlmDeployTools },
+  { domain: 'serverHealth', create: createServerHealthTools },
+  { domain: 'changePreview', create: createChangePreviewTools },
+  { domain: 'hostProfile', create: createHostProfileTools },
+  { domain: 'logDiagnostics', create: createLogDiagnosticTools }
 ]
 
 export function createDomainToolLists(context: OpsToolContext): McpToolDefinition[][] {
@@ -131,28 +177,25 @@ export function aggregateTools(
 export function createRegisteredOpsTools(options: OpsToolOptions): McpToolDefinition[] {
   const context = createToolContext(options)
   const tools = aggregateTools(createDomainToolLists(context))
-  return tools.map((tool) => {
-    if (!tool.write) return tool
-    return {
-      ...tool,
-      // 只读/草稿模式下在参数解析、作用域解析与业务 handler 之前统一拦截写工具
-      handler: async (input) => {
-        const blockReason = options.taskWriteBlock?.()
-        if (!blockReason) return tool.handler(input)
-        const connectionId = typeof input.connectionId === 'string' ? input.connectionId : undefined
-        await options.audit({
-          at: new Date().toISOString(),
-          source: 'agent',
-          tool: tool.name,
-          connectionId,
-          status: 'error',
-          durationMs: 0,
-          args: '{}',
-          error: blockReason,
-          approval: 'denied'
-        })
-        throw new Error(blockReason)
+  // P4：将全部已注册工具的 inputSchema 注入 context.toolSchemas，供 ops_change_preview 严格白名单过滤
+  for (const tool of tools) {
+    context.toolSchemas.set(tool.name, tool.inputSchema)
+  }
+  const gate=new AgentToolGate()
+  return tools.map(tool=>({
+    ...tool,
+    handler:async input=>{
+      const write=!!tool.write
+      const reason=(write && options.taskWriteBlock?.()) || (options.taskSignal?.()?.aborted && '任务已取消')
+      const release=reason || gate.enter(write)
+      if(typeof release==='string') {
+        await options.audit({at:new Date().toISOString(),source:'agent',tool:tool.name,taskId:options.taskId?.(),
+          connectionId:typeof input.connectionId==='string'?input.connectionId:undefined,
+          status:'error',durationMs:0,args:'{}',error:release,...(write && {approval:'denied'})})
+        throw Error(release)
       }
+      try { return await tool.handler(input) }
+      finally { release() }
     }
-  })
+  }))
 }

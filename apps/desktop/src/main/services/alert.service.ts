@@ -62,7 +62,7 @@ export async function listAlertRules(): Promise<AlertRule[]> {
   return rules.map(toAlertRule)
 }
 
-export async function saveAlertRule(input: AlertRuleInput): Promise<AlertRule> {
+export async function saveAlertRule(input: AlertRuleInput, expected?: AlertRule): Promise<AlertRule> {
   const templateId = input.templateId.trim()
   const template = findInspectionTemplate(templateId)
   if (!template) throw new Error('巡检模板不存在')
@@ -88,6 +88,7 @@ export async function saveAlertRule(input: AlertRuleInput): Promise<AlertRule> {
     if (input.id) {
       const index = store.rules.findIndex((item) => item.id === input.id)
       if (index < 0) throw new Error('告警规则不存在')
+      if (expected && JSON.stringify(toAlertRule(store.rules[index])) !== JSON.stringify(expected)) throw Error('规则已变化')
       const updated: StoredAlertRule = {
         ...store.rules[index],
         ...normalized,
@@ -113,9 +114,10 @@ export async function saveAlertRule(input: AlertRuleInput): Promise<AlertRule> {
   return toAlertRule(saved)
 }
 
-export async function removeAlertRule(id: string): Promise<void> {
+export async function removeAlertRule(id: string, expected?: AlertRule): Promise<void> {
   await withAlertLock(async () => {
     const store = await readAlertStore()
+    if (expected && !store.rules.some(r => r.id === id && JSON.stringify(toAlertRule(r)) === JSON.stringify(expected))) throw Error('规则已变化')
     const rules = store.rules.filter((item) => item.id !== id)
     if (rules.length === store.rules.length) throw new Error('告警规则不存在')
     const cooldowns = pruneAlertCooldowns(

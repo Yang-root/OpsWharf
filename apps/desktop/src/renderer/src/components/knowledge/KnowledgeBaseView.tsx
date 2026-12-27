@@ -1,3 +1,4 @@
+import { LearningPanel } from './LearningPanel'
 import {
   AlertTriangle,
   BookOpen,
@@ -20,6 +21,7 @@ import type {
   KnowledgeSearchResult
 } from '@shared/api'
 import { useConnectionStore } from '../../stores/connection.store'
+import { useUiStore } from '../../stores/ui.store'
 import { KnowledgeMetadataDialog } from './KnowledgeMetadataDialog'
 
 const ENV_LABEL: Record<Environment, string> = {
@@ -48,19 +50,28 @@ function kindLabel(kind: 'postmortem' | 'markdown'): string {
 }
 
 export function KnowledgeBaseView() {
+  const dest = useUiStore(s=>s.destination)
+  if (dest?.section==='learning') return <LearningPanel key={dest.taskId} taskId={dest.taskId}/>
+  return <LibraryView/>
+}
+
+function LibraryView() {
+  const dest = useUiStore(s => s.destination)
+  const requested = dest?.view === 'knowledge' && dest.section === 'module' ? dest.id : undefined
+  const graph = dest?.section === 'k8s' ? dest.evidence : undefined
   const connections = useConnectionStore((s) => s.items)
   const [library, setLibrary] = useState<KnowledgeLibrary | null>(null)
   const [result, setResult] = useState<KnowledgeSearchResult | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(requested ?? null)
   const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null)
   const [detail, setDetail] = useState<KnowledgeDocument | null>(null)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(graph ? 'Kubernetes ' + (graph.nodeId ?? graph.clusterId) : '')
   const [env, setEnv] = useState<'' | Environment>('')
-  const [connectionId, setConnectionId] = useState('')
+  const [connectionId, setConnectionId] = useState(graph?.connectionId ?? '')
   const [project, setProject] = useState('')
   const [version, setVersion] = useState('')
   const [condition, setCondition] = useState('')
-  const [includeHistory, setIncludeHistory] = useState(false)
+  const [includeHistory, setIncludeHistory] = useState(!!requested)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -90,7 +101,7 @@ export function KnowledgeBaseView() {
   }
 
   useEffect(() => {
-    void loadLibrary(false)
+    void loadLibrary(!!requested)
     // 首次进入只加载一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -243,6 +254,8 @@ export function KnowledgeBaseView() {
             </span>
           )}
           <div className="ml-auto flex items-center gap-2">
+            <button type="button" className="btn btn-secondary h-7 px-2 text-xs"
+              onClick={()=>useUiStore.getState().navigate({view:'knowledge',section:'learning'})}>任务复盘</button>
             <button
               type="button"
               className="btn btn-secondary h-7 px-2 text-[12px]"
@@ -504,7 +517,7 @@ export function KnowledgeBaseView() {
                     <span className={`chip ${STATUS_META[detail.status].className}`}>
                       {STATUS_META[detail.status].label}
                     </span>
-                    <span className="chip bg-canvas text-muted">{kindLabel(detail.kind)}</span>
+                    <span className="chip bg-canvas text-muted">{detail.id.startsWith('learning:') ? '任务经验' : kindLabel(detail.kind)}</span>
                     <span className="text-[11px] text-muted">v{detail.version}</span>
                   </div>
                   <p className="mt-1 text-[11px] text-muted">
@@ -512,7 +525,11 @@ export function KnowledgeBaseView() {
                   </p>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-2">
-                  {detail.kind === 'markdown' && (
+                  {detail.id.startsWith('learning:') ? (
+                    <button type="button" className="btn btn-secondary text-xs" onClick={()=>useUiStore.getState().navigate({
+                      view:'knowledge',section:'learning',taskId:detail.sourceRef.slice(5)
+                    })}>查看来源与审核</button>
+                  ) : detail.kind === 'markdown' && (
                     <>
                       <button
                         type="button"

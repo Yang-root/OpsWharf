@@ -1,10 +1,10 @@
-import { execFile } from 'node:child_process'
+import { KubectlError, localKubectl, type KubectlRunner } from '../connectors/kubectl-runner'
 import type { InfraAction, InfraChange, InfraRead, InfraRow, InfraSnapshot } from '../../shared/infra'
 import { maskSensitive } from '../ai/mask'
 import { ensure, imageName, InfraError, type InfraTarget } from './infra.model'
 
 type Cluster = Extract<InfraTarget, { type: 'k8s' }>
-type Runner = (args: string[], timeout?: number) => Promise<string>
+type Runner = KubectlRunner
 type Container = {
   name: string
   image: string
@@ -42,27 +42,16 @@ interface Resource {
 
 export function cleanEvidence(value: string): string {
   const masked = maskSensitive(value)
+    .replace(/^.*(?:kubeconfig|client-key|client-certificate|certificate-authority|[a-zA-Z0-9+/_-]{100,}).*$/gim, '[已隐藏凭据行]')
     .replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*/gi, '[已隐藏私钥]')
     .replace(/^.*(?:authorization|cookie|password|passwd|secret|token|api.?key|access.?key|private.?key|x-amz-signature|credential|bearer\s|\bpwd\b).*$/gim, '[已隐藏敏感行]')
     .replace(/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu, '')
   return masked.slice(0, 32768)
 }
 
-function run(args: string[], timeout = 16000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile('kubectl', args, { shell: false, windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
-      (error, stdout, stderr) => {
-        if (!error) return resolve(stdout)
-        const reason = error.code === 'ENOENT' ? '未找到 kubectl，请检查 PATH'
-          : error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? '响应超过 4 MiB，请缩小目标范围'
-          : /forbidden|unauthorized/i.test(stderr) ? '访问被拒绝，请检查当前 context 的 RBAC 权限'
-          : /notfound|not found/i.test(stderr) ? '未找到资源或 context'
-          : /conflict|test failed|invalid/i.test(stderr) ? '资源已变化或请求被拒绝，请刷新'
-          : error.killed || /timeout|deadline/i.test(stderr) ? '集群请求超时'
-          : 'kubectl 请求失败，请检查集群地址、证书、权限与连接'
-        reject(new InfraError(reason))
-      }).stdin?.end()
-  })
+const run: Runner = async (args, timeout) => {
+  try { return await localKubectl(args, timeout) }
+  catch (error) { throw new InfraError(error instanceof KubectlError ? error.message : 'kubectl 执行失败') }
 }
 
 async function command(target: Cluster, execute: Runner) {
@@ -178,6 +167,14 @@ export function rolloutState(resource: Resource, change: InfraChange, generation
     status.updatedReplicas === expected && status.readyReplicas === expected && status.availableReplicas === expected
 }
 
+export async function verifyDeploymentImage(target:Cluster,input:InfraAction,generation:number,execute:Runner) {
+  ensure(input.action==='image','请指定镜像变更')
+  const kubectl=await command(target,execute)
+  const result=JSON.parse(await kubectl(['get','deployment',input.name,'-o','json'])) as Resource
+  ensure(result.metadata.namespace===target.scope && result.metadata.name===input.name,'返回资源范围不匹配')
+  return rolloutState(result,{uid:input.uid,container:input.container,before:'',after:input.image},generation)
+}
+
 export async function prepareDeployment(target: Cluster, input: InfraAction, revert?: InfraChange, execute: Runner = run) {
   const kubectl = await command(target, execute)
   async function get() {
@@ -185,13 +182,23 @@ export async function prepareDeployment(target: Cluster, input: InfraAction, rev
     ensure(resource.metadata.namespace === target.scope, '返回命名空间不匹配')
     return resource
   }
-  const plan = deploymentPlan(await get(), input, revert)
+  const initial = await get()
+  const plan = deploymentPlan(initial, input, revert)
+  let appliedGeneration:number|undefined
   return {
     ...plan,
-    async apply() {
+    initialGeneration:initial.metadata.generation,
+    get generation() { return appliedGeneration },
+    async verify() {
+      ensure(appliedGeneration,'缺少发布代次')
+      return rolloutState(await get(),plan.change,appliedGeneration)
+    },
+    async apply(onSubmitted?:(generation:number)=>Promise<void>) {
       const result = JSON.parse(await kubectl(['patch', 'deployment', input.name, '--type=json', '-p', JSON.stringify(plan.patch), '-o', 'json'])) as Resource
       const generation = result.metadata.generation
       ensure(generation && result.metadata.namespace === target.scope, '发布状态未知，请核对')
+      appliedGeneration=generation
+      await onSubmitted?.(generation)
       const deadline = Date.now() + 90_000
       do {
         if (rolloutState(await get(), plan.change, generation)) return '第 ' + generation + ' 代全部副本已更新、就绪且可用，未验证业务入口'

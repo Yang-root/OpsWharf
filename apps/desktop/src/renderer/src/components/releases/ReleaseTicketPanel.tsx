@@ -169,9 +169,9 @@ export function ReleaseTicketPanel({
                   >
                     {TICKET_STATUS_LABEL[ticket.status]}
                   </span>
-                  <span className="w-28 shrink-0 truncate">{ticket.applicationName}</span>
+                  <span title={ticket.applicationName} className="w-28 shrink-0 truncate">{ticket.applicationName}</span>
                   <span className="w-24 shrink-0 truncate font-mono">{ticket.imageTag}</span>
-                  <span className="min-w-0 flex-1 truncate text-muted">
+                  <span title={ticket.reason} className="min-w-0 flex-1 truncate text-muted">
                     {ticket.reason || '无原因'}
                     {ticket.approver ? ` · ${ticket.approver}` : ''}
                   </span>

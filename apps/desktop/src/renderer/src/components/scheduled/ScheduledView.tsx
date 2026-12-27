@@ -24,6 +24,7 @@ import type {
 } from '@shared/api'
 import { useConnectionStore } from '../../stores/connection.store'
 import { useScheduledStore } from '../../stores/scheduled.store'
+import { useUiStore, type ScheduledPrefill } from '../../stores/ui.store'
 import { ScheduledTaskDialog } from './ScheduledTaskDialog'
 
 const STATUS_META: Record<ScheduledRunStatus, { label: string; className: string }> = {
@@ -237,6 +238,17 @@ export function ScheduledView() {
 
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<ScheduledTask | null>(null)
+  const [prefill, setPrefill] = useState<ScheduledPrefill | null>(null)
+  const destination = useUiStore((s) => s.destination)
+
+  useEffect(() => {
+    if (destination?.view === 'scheduled' && destination.section === 'prefill') {
+      setEditing(null)
+      setPrefill(destination.prefill)
+      setDialogOpen(true)
+      useUiStore.setState({ destination: undefined })
+    }
+  }, [destination])
 
   useEffect(() => {
     void loadConnections()
@@ -559,7 +571,11 @@ export function ScheduledView() {
       <ScheduledTaskDialog
         open={dialogOpen}
         editing={editing}
-        onClose={() => setDialogOpen(false)}
+        initialPrefill={prefill}
+        onClose={() => {
+          setDialogOpen(false)
+          setPrefill(null)
+        }}
       />
     </div>
   )

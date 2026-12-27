@@ -86,6 +86,23 @@ function prunePendingActions(): void {
   }
 }
 
+/** 读取未过期容器动作预览中记录的容器当前态，不消费、不续期。 */
+export function peekDockerActionState(previewId: string): DockerContainerInfo['state'] | null {
+  const item = pendingActions.get(previewId)
+  if (!item || item.expiresAtMs <= Date.now()) return null
+  return item.state
+}
+
+/** 独立只读预演完成后即时释放临时容器预览票据，避免耗尽写预览池。 */
+export function releaseDockerActionPreview(previewId: string): void {
+  pendingActions.delete(previewId)
+}
+
+export function pendingDockerActionPreviewCount(): number {
+  prunePendingActions()
+  return pendingActions.size
+}
+
 /** 短 ID 只在能唯一命中时使用，避免误操作其他容器。 */
 function matchContainer(
   containers: DockerContainerInfo[],
@@ -128,9 +145,9 @@ async function appendActionAudit(
   })
 }
 
-export async function getDockerOverview(input: DockerOverviewInput): Promise<DockerOverview> {
+export async function getDockerOverview(input: DockerOverviewInput, expectedRevision?:string): Promise<DockerOverview> {
   const connectionId = assertConnectionId(input?.connectionId)
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId,expectedRevision)
   const client = await connectSshClient(target)
   try {
     return await readDockerOverview(client)
@@ -139,14 +156,14 @@ export async function getDockerOverview(input: DockerOverviewInput): Promise<Doc
   }
 }
 
-export async function getDockerLogs(input: DockerLogsInput): Promise<DockerLogsResult> {
+export async function getDockerLogs(input: DockerLogsInput, revision?: string): Promise<DockerLogsResult> {
   if (!input || typeof input !== 'object') throw new Error('日志参数无效')
   const connectionId = assertConnectionId(input.connectionId)
   if (typeof input.containerId !== 'string' || !input.containerId.trim()) {
     throw new Error('容器 ID 不能为空')
   }
 
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId, revision)
   const client = await connectSshClient(target)
   try {
     return await readDockerContainerLogs(client, input.containerId, input.tail)

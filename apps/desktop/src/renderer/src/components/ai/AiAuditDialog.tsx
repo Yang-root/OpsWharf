@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { AiAuditRecord, AiMode } from '@shared/api'
+import { APPROVAL_GRANT_LEVEL_LABELS, APPROVAL_RISK_LABELS } from '../../../../shared/contracts/approval'
 import {
   buildAiTimeline,
   filterAuditRecords,
@@ -78,23 +79,55 @@ function AuditEntryCard({
         >
           {record.status === 'ok' ? '成功' : '失败'}
         </span>
-        {record.approval && (
+        {(record.approvalLevel || record.approval) && (
           <span
             className={`shrink-0 text-[12px] ${
+              record.approvalLevel === 'denied' ||
+              record.approvalLevel === 'timeout' ||
+              record.approvalLevel === 'hard_blocked' ||
               record.approval === 'denied'
                 ? 'text-danger'
-                : record.approval === 'allowed'
-                  ? 'text-success'
-                  : 'text-muted'
+                : record.approvalLevel === 'revise'
+                  ? 'text-info'
+                  : record.approvalLevel === 'once' ||
+                      record.approvalLevel === 'session' ||
+                      record.approval === 'allowed'
+                    ? 'text-success'
+                    : 'text-muted'
             }`}
           >
-            {APPROVAL_LABEL[record.approval]}
+            {record.approvalLevel
+              ? APPROVAL_GRANT_LEVEL_LABELS[record.approvalLevel]
+              : record.approval
+                ? APPROVAL_LABEL[record.approval]
+                : ''}
+          </span>
+        )}
+        {record.finalRisk && (
+          <span
+            className={`chip shrink-0 ${
+              record.finalRisk === 'critical'
+                ? 'chip-danger'
+                : record.finalRisk === 'high'
+                  ? 'chip-warn'
+                  : record.finalRisk === 'medium'
+                    ? 'chip-info'
+                    : 'chip-success'
+            }`}
+          >
+            {APPROVAL_RISK_LABELS[record.finalRisk]}
+          </span>
+        )}
+        {record.hardBlockRuleId && (
+          <span className="chip chip-danger shrink-0 font-mono text-[10.5px]">
+            {record.hardBlockRuleId}
           </span>
         )}
         <span className="ml-auto shrink-0 text-[12px] text-muted">
           {formatTime(record.at)} · {record.durationMs}ms
         </span>
       </div>
+      {record.taskId && <p className="mt-1 break-all text-[12px] text-muted">任务 {record.taskId}</p>}
       {showSession && (
         <p className="mt-0.5 text-[12px] text-muted">
           会话：{shortSessionId(record.sessionId)}
@@ -188,7 +221,7 @@ export function AiAuditDialog({ mode, onClose }: AiAuditDialogProps) {
   async function exportCsv(): Promise<void> {
     setNotice(null)
     try {
-      const result = await window.api.ai.exportAudit()
+      const result = await window.api.ai.exportAudit(scope==='session'?{sessionId:sessionId??''}:undefined)
       setNotice(result.saved ? `已导出审计：${result.path}` : null)
     } catch (cause) {
       setNotice(messageOf(cause))
@@ -219,7 +252,8 @@ export function AiAuditDialog({ mode, onClose }: AiAuditDialogProps) {
           <button
             type="button"
             onClick={() => void exportCsv()}
-            title="导出 CSV"
+            disabled={scope==='session' && !sessionId}
+            title={scope==='session'?'导出本会话全部记录':'导出全部审计记录'}
             aria-label="导出 CSV"
             className="icon-btn h-6 w-6"
           >

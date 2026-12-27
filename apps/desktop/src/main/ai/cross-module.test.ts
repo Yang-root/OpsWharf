@@ -1,6 +1,89 @@
 import { expect, it } from 'vitest'
 import { analyzeAgentIntent, buildAgentTaskContract, writeRestrictionReason } from './cross-module'
 
+it('Kubernetes 计划不开放写入，明确纳管时仍要求审批', () => {
+  expect(analyzeAgentIntent('请生成创建 k3s 集群计划').readOnlyLocked).toBe(true)
+  expect(analyzeAgentIntent('请纳管已有 Kubernetes 集群').mode).toBe('change')
+  expect(buildAgentTaskContract({ text:'查看 k8s 状态' }).promptBlock).toContain('禁止读取 kubeconfig')
+})
+
+it('大模型部署意图正确路由，计划与禁止卸载/接入保持只读', () => {
+  for (const text of [
+    '请生成 Ollama 部署计划',
+    '只要 vLLM 大模型部署预览',
+    '检查一下大模型状态，不要卸载',
+    '查看推理服务，不要接入模型'
+  ]) {
+    expect(analyzeAgentIntent(text).readOnlyLocked).toBe(true)
+  }
+  for (const text of [
+    '请部署 vLLM 大模型',
+    '请卸载 Ollama 推理服务',
+    '将已部署的 Ollama 大模型接入模型设置'
+  ]) {
+    const intent = analyzeAgentIntent(text)
+    expect(intent.domain).toBe('release')
+    expect(intent.mode).toBe('change')
+  }
+  const block = buildAgentTaskContract({ text: '帮我部署 Ollama 大模型并接入模型设置' }).promptBlock
+  expect(block).toContain('ops_llm_probe')
+  expect(block).toContain('ops_llm_register_provider')
+})
+
+it('服务器状态监测关键词命中只读监测提示段，且不破坏概念问答 explainOnly', () => {
+  for (const text of [
+    '检查这台服务器的 GPU 显存和温度',
+    '看看显卡 nvidia 状态有没有报错',
+    '排查线上主机 OOM 和 inode 占用',
+    '查看网卡流量和系统负载监测',
+    '帮我做一次服务器健康状态检查'
+  ]) {
+    const contract = buildAgentTaskContract({ text, authorizedCount: 1 })
+    expect(contract.mode).toBe('read_only')
+    expect(contract.promptBlock).toContain('ops_server_health')
+    expect(contract.promptBlock).toContain('ops_server_health_trend')
+  }
+  const concept = buildAgentTaskContract({ text: '什么叫 inode？' })
+  expect(concept.promptBlock).toContain('仅提供说明')
+  expect(concept.promptBlock).not.toContain('ops_server_health')
+})
+
+it('136 主机与应用画像关键词命中只读画像提示，不误伤概念问答', () => {
+  for (const text of [
+    '看看这台主机 8080 端口是什么服务',
+    '先了解目标服务器环境和部署目录',
+    '检查主机上的 cron 和证书配置'
+  ]) {
+    const contract = buildAgentTaskContract({ text, authorizedCount: 1 })
+    expect(contract.mode).toBe('read_only')
+    expect(contract.promptBlock).toContain('ops_host_profile')
+    expect(contract.promptBlock).toContain('ops_host_profile_find')
+    expect(contract.promptBlock).toContain('不可信')
+  }
+  const concept = buildAgentTaskContract({ text: '什么叫端口？' })
+  expect(concept.promptBlock).toContain('仅提供说明')
+  expect(concept.promptBlock).not.toContain('ops_host_profile')
+})
+
+it('生成部署计划时禁止写入，明确安装或执行时仍需审批', () => {
+  for (const text of ['请生成 Docker 部署计划', '只要 Compose 部署预览', '给我 Docker 初始化计划，先不安装', '配置 Docker，不执行']) {
+    expect(analyzeAgentIntent(text).readOnlyLocked).toBe(true)
+  }
+  for (const text of ['请安装 Docker', '请生成 Compose 部署计划并执行', '执行刚才的部署计划']) {
+    expect(analyzeAgentIntent(text).mode).toBe('change')
+  }
+})
+
+it('构建或编写定时脚本按变更请求处理，咨询与只要方案保持只读或草稿', () => {
+  for (const text of ['构建一个定时脚本', '帮我写个每天检查磁盘的 cron 脚本', '创建定时脚本并安装到 crontab']) {
+    const intent = analyzeAgentIntent(text)
+    expect(intent.mode).toBe('change')
+    expect(writeRestrictionReason(intent)).toBeNull()
+  }
+  expect(analyzeAgentIntent('怎么构建一个定时脚本').mode).toBe('read_only')
+  expect(analyzeAgentIntent('写一个定时脚本方案给我看').mode).toBe('draft')
+})
+
 it('定时巡检多资源请求拆分为多份计划并分项汇报', () => {
   const text = '每天早上九点检查测试环境的订单主机和数据库，失败时给我报告。'
   const intent = analyzeAgentIntent(text)
@@ -119,4 +202,9 @@ it('空范围与未授权提示写入任务约定', () => {
   expect(contract.promptBlock).toContain('未授权时仅作本地解释并提示用户选择任务范围')
   expect(contract.promptBlock).toContain('默认仅在当前对话与工作台展示结果')
   expect(contract.promptBlock).toContain('不声称已发送外部消息')
+})
+it('负载均衡只预览时禁止写，明确自动编排才允许进入审批',()=>{
+  expect(analyzeAgentIntent('请生成负载均衡方案').readOnlyLocked).toBe(true)
+  expect(analyzeAgentIntent('调整负载均衡，暂不调权').readOnlyLocked).toBe(true)
+  expect(analyzeAgentIntent('订单服务流量不均，自动做负载均衡').mode).toBe('change')
 })

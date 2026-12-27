@@ -103,7 +103,7 @@ async function examineConnection(
 }
 
 async function collect(
-  request: MaintenanceRequest, report: MaintenanceReport, state: MaintenanceState
+  request: MaintenanceRequest, report: MaintenanceReport, state: MaintenanceState, check?: () => void
 ): Promise<Finding[] | null> {
   const { kind } = request
   switch (kind) {
@@ -177,6 +177,7 @@ async function collect(
       if (!source) return null
       requireValid(source !== primary, '主备不能是同一份文件')
       report.target = basename(source)
+      check?.()
       const result = await restoreSnapshot(snapshotDirectory(), source, verifyInWorker, {
         primary, days: kind === 'provision' ? request.days : undefined
       })
@@ -195,12 +196,21 @@ function failure(error: unknown): Finding {
     '读取或验证失败，请检查文件权限、磁盘空间与数据格式')
 }
 
-export async function runMaintenance(request: MaintenanceRequest): Promise<MaintenanceReport | null> {
+let busy = false
+export async function withMaintenance<T>(work: () => Promise<T>): Promise<T> {
+  if (busy) throw new MaintenanceError('专项运维正在执行，请稍后再试')
+  busy = true
+  try { return await work() }
+  finally { busy = false }
+}
+
+export async function runMaintenance(request: MaintenanceRequest, check?: () => void): Promise<MaintenanceReport | null> {
   const state = await readMaintenance()
   const count = state.leases.length
   const report = reportFor(request.kind, '本地检查')
   try {
-    const findings = await collect(request, report, state)
+    check?.()
+    const findings = await collect(request, report, state, check)
     if (findings === null) return null
     report.findings = findings
   } catch (error) {
@@ -221,10 +231,11 @@ export async function runMaintenance(request: MaintenanceRequest): Promise<Maint
   return report
 }
 
-export async function updateLease(request: MaintenanceLeaseRequest): Promise<MaintenanceState> {
+export async function updateLease(request: MaintenanceLeaseRequest, check?: () => void): Promise<MaintenanceState> {
   const state = await readMaintenance()
   const lease = state.leases.find(item => item.id === request.id)
   const now = Date.now()
+  check?.()
   assertLeaseAction(lease, request, now)
   const directory = snapshotDirectory()
   const target = `${lease.name} · ${lease.id.slice(0, 8)}`
@@ -258,6 +269,7 @@ export async function updateLease(request: MaintenanceLeaseRequest): Promise<Mai
       const current = (await readMaintenance()).leases.find(item => item.id === request.id)
       assertLeaseAction(current, request, Date.now())
       requireValid(current.sha256 === lease.sha256, '副本已变化，禁止回收')
+      check?.()
       await removeSnapshot(directory, current)
       state.leases = state.leases.filter(item => item.id !== request.id)
       report.findings = [finding('info', '到期回收', '本地隔离副本已删除')]

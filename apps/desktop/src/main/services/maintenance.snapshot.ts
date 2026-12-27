@@ -19,18 +19,20 @@ async function assertStandalone(path: string): Promise<void> {
 }
 
 async function inspectFile(path: string) {
-  const info = await lstat(path)
+  // Windows 文件编号可能超过安全整数范围，保留原始编号比较硬链接。
+  const info = await lstat(path, { bigint: true })
   requireValid(info.isFile() && !info.isSymbolicLink() && info.size >= 100 && info.size <= MAX_SNAPSHOT,
     '需要 100 字节～256 MiB 的常规 SQLite 文件，拒绝链接')
   await assertStandalone(path)
-  return info
+  return { dev:info.dev, ino:info.ino, size:Number(info.size), mtime:info.mtime,
+    mtimeNs:info.mtimeNs, ctimeNs:info.ctimeNs }
 }
 
 async function fingerprint(path: string, destination?: Awaited<ReturnType<typeof open>>) {
   const before = await inspectFile(path)
   const input = await open(path, 'r')
   try {
-    const stat = await input.stat()
+    const stat = await input.stat({ bigint: true })
     requireValid(stat.dev === before.dev && stat.ino === before.ino && stat.isFile(), '快照在打开前发生变化')
     const digest = createHash('sha256')
     const buf = Buffer.alloc(1024 * 1024)
@@ -49,7 +51,7 @@ async function fingerprint(path: string, destination?: Awaited<ReturnType<typeof
     }
     const after = await inspectFile(path)
     requireValid(after.dev === before.dev && after.ino === before.ino && after.size === before.size &&
-      after.mtimeMs === before.mtimeMs && after.ctimeMs === before.ctimeMs, '读取期间快照发生变化，请停止写入后重试')
+      after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs, '读取期间快照发生变化，请停止写入后重试')
     return { digest: digest.digest('hex'), size: before.size, modified: before.mtime.toISOString(), dev: before.dev, ino: before.ino }
   } finally {
     await input.close()

@@ -143,8 +143,10 @@ export function buildComposeLsCommand(): string {
   return 'docker compose ls --all --format json'
 }
 
-export function buildComposePsCommand(project: string): string {
-  return `docker compose -p ${posixQuote(assertProjectName(project))} ps --format json`
+const localSocket = 'env -u DOCKER_CONTEXT DOCKER_HOST=unix:///var/run/docker.sock '
+
+export function buildComposePsCommand(project: string, local = false): string {
+  return `${local ? localSocket : ''}docker compose -p ${posixQuote(assertProjectName(project))} ps${local ? ' --all' : ''} --format json`
 }
 
 export function isDockerContainerAction(value: unknown): value is DockerContainerAction {
@@ -163,6 +165,8 @@ export function buildDockerActionCommand(
 }
 
 export interface ComposeCommandPaths {
+  localSocket?: boolean
+  pullMissing?: boolean
   project: string
   /** 远程项目目录，作为 --project-directory */
   dir: string
@@ -188,7 +192,7 @@ function composeBase(options: ComposeCommandPaths): string {
   const dir = assertAbsoluteRemotePath(options.dir, '部署目录')
   const file = assertAbsoluteRemotePath(options.file, 'Compose 文件路径')
   const envFile = assertAbsoluteRemotePath(options.envFile, '环境变量文件路径')
-  return `docker compose -p ${posixQuote(project)} --project-directory ${posixQuote(dir)} -f ${posixQuote(file)} --env-file ${posixQuote(envFile)}`
+  return `${options.localSocket ? localSocket : ''}docker compose -p ${posixQuote(project)} --project-directory ${posixQuote(dir)} -f ${posixQuote(file)} --env-file ${posixQuote(envFile)}`
 }
 
 export function buildComposeConfigCommand(options: ComposeCommandPaths): string {
@@ -196,7 +200,7 @@ export function buildComposeConfigCommand(options: ComposeCommandPaths): string 
 }
 
 export function buildComposeUpCommand(options: ComposeCommandPaths): string {
-  return `${composeBase(options)} up -d --no-build --remove-orphans`
+  return `${composeBase(options)} up -d --no-build --remove-orphans${options.pullMissing ? ' --pull missing' : ''}`
 }
 
 /** 预检只解析规范化 JSON；超时或非零退出都直接拒绝部署。 */
@@ -612,12 +616,16 @@ export function deriveComposeProjects(containers: DockerContainerInfo[]): Docker
 
 /* -------------------------------- 只读接口 -------------------------------- */
 
-export async function probeDockerDaemon(client: Client): Promise<string> {
-  return parseDockerVersion(await runReadCommand(client, buildDockerVersionCommand()))
+export async function probeDockerDaemon(client: Client, local = false): Promise<string> {
+  return parseDockerVersion(await runReadCommand(client, (local ? localSocket : '') + buildDockerVersionCommand()))
 }
 
 export async function listDockerContainers(client: Client): Promise<DockerContainerInfo[]> {
   return parseDockerContainers(await runReadCommand(client, buildDockerPsCommand()))
+}
+
+export async function listLocalDockerContainers(client: Client): Promise<DockerContainerInfo[]> {
+  return parseDockerContainers(await runReadCommand(client, localSocket + buildDockerPsCommand()))
 }
 
 export async function listTopologyContainers(client: Client): Promise<DockerContainerInfo[]> {
@@ -634,9 +642,10 @@ export async function listDockerComposeServices(
 /** 健康检查需要逐容器退出码，不能使用聚合后的服务视图。 */
 export async function listDockerComposePsRecords(
   client: Client,
-  project: string
+  project: string,
+  local = false
 ): Promise<ComposePsRecord[]> {
-  return parseComposePsRecords(await runReadCommand(client, buildComposePsCommand(project)))
+  return parseComposePsRecords(await runReadCommand(client, buildComposePsCommand(project, local)))
 }
 
 export function buildHttpHealthCommand(url: string): string {

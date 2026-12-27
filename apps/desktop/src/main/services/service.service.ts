@@ -85,6 +85,16 @@ function prunePendingActions(): void {
   }
 }
 
+/** 独立只读预演完成后即时释放临时服务预览票据，避免耗尽写预览池。 */
+export function releaseServiceActionPreview(previewId: string): void {
+  pendingActions.delete(previewId)
+}
+
+export function pendingServiceActionPreviewCount(): number {
+  prunePendingActions()
+  return pendingActions.size
+}
+
 function outputText(result: SshCommandResult): string {
   return `${result.stdout}${result.stderr}`.trim()
 }
@@ -177,12 +187,12 @@ async function collectStatus(
   }
 }
 
-export async function getServiceStatus(input: ServiceStatusInput): Promise<ServiceStatus> {
+export async function getServiceStatus(input: ServiceStatusInput, revision?: string): Promise<ServiceStatus> {
   if (!input || typeof input !== 'object') throw new Error('服务状态参数无效')
   const connectionId = assertConnectionId(input.connectionId)
   const unit = assertServiceUnit(input.unit)
   const backend = normalizeBackend(input.backend)
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId, revision)
   const client = await connectSshClient(target)
   try {
     return await collectStatus(connectionId, client, { ...input, unit, backend }, backend, unit)
@@ -191,14 +201,14 @@ export async function getServiceStatus(input: ServiceStatusInput): Promise<Servi
   }
 }
 
-export async function getServiceLogs(input: ServiceLogsInput): Promise<ServiceLogsResult> {
+export async function getServiceLogs(input: ServiceLogsInput, revision?: string): Promise<ServiceLogsResult> {
   if (!input || typeof input !== 'object') throw new Error('日志参数无效')
   const connectionId = assertConnectionId(input.connectionId)
   const unit = assertServiceUnit(input.unit)
   const lines = assertLogLines(input.lines)
   const file = assertLogFile(input.file)
 
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId, revision)
   const client = await connectSshClient(target)
   try {
     const command = file ? buildFileTailCommand(file, lines) : buildJournalCommand(unit, lines)
@@ -212,7 +222,7 @@ export async function getServiceLogs(input: ServiceLogsInput): Promise<ServiceLo
 
 export async function prepareServiceAction(
   input: ServiceActionPrepareInput,
-  options: { origin?: 'ui' | 'agent' } = {}
+  options: { origin?: 'ui' | 'agent'; revision?: string } = {}
 ): Promise<ServiceActionPreview> {
   if (!input || typeof input !== 'object') throw new Error('操作参数无效')
   const connectionId = assertConnectionId(input.connectionId)
@@ -220,7 +230,7 @@ export async function prepareServiceAction(
   const action = assertServiceAction(input.action)
   const origin = options.origin === 'agent' ? 'agent' : 'ui'
 
-  const { connection, target } = await resolveSshTarget(connectionId)
+  const { connection, target } = await resolveSshTarget(connectionId, options.revision)
   const client = await connectSshClient(target)
   let status: ServiceStatus
   try {
@@ -242,6 +252,9 @@ export async function prepareServiceAction(
     currentState: status.state
   }
 
+  // An Agent preview of an already satisfied start/stop must not create an executable ticket.
+  if (origin === 'agent' && (action === 'start' && status.state === 'active' ||
+      action === 'stop' && status.state === 'inactive')) return preview
   prunePendingActions()
   pendingActions.set(previewId, {
     preview,
@@ -352,7 +365,7 @@ export async function executeServiceAction(
     )
     if (result.exitCode === null) throw new Error('未收到退出状态，请核对服务实际状态')
     if (result.exitCode !== 0) {
-      throw new Error(outputText(result) || '服务操作执行失败')
+      throw new Error(pending.origin === 'agent' ? '服务操作执行失败，请核对服务日志' : outputText(result) || '服务操作执行失败')
     }
 
     await new Promise((resolve) => setTimeout(resolve, 800))

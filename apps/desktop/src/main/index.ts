@@ -1,4 +1,5 @@
 import { recoverRunbooks } from './models/runbook.repository'
+import { recoverInterruptedLlmDeployments } from './models/llm-deploy.repository'
 import { configureScheduledAnalysis } from './services/scheduled-analysis'
 import { mkdirSync } from 'node:fs'
 import { supportsNode, recordNode } from './models/inspection-node.repository'
@@ -12,6 +13,8 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { aiEngine } from './ai/engine'
 import { registerAiController } from './controllers/ai.controller'
+import { agentTaskService } from './services/agent-task.service'
+import { registerAgentTaskController } from './controllers/agent-task.controller'
 import { registerActivityController } from './controllers/activity.controller'
 import { probeImageInput } from './ai/probe-image'
 import { registerIncidentController } from './controllers/incident.controller'
@@ -41,7 +44,12 @@ import { registerReleaseController } from './controllers/release.controller'
 import { registerSqlObjectsController } from './controllers/sql-objects.controller'
 import { registerSqlOptimizeController } from './controllers/sql-optimize.controller'
 import { registerSshController } from './controllers/ssh.controller'
+import { registerServerHealthController } from './controllers/server-health.controller'
 import { registerStorageController } from './controllers/storage.controller'
+import {
+  cancelAllServerHealth,
+  cancelServerHealthByOwner
+} from './services/server-health.service'
 import { prepareAttachments } from './services/attachment.service'
 import { startScheduler, drainScheduler, saveScheduledTask } from './services/scheduler.service'
 import {
@@ -89,10 +97,11 @@ function createWindow(): void {
   applyNavigationGuards(win, APP_ORIGINS)
   win.once('ready-to-show', () => win.show())
 
-  // 窗口销毁时释放该窗口创建的隧道，避免端口残留
+  // 窗口销毁时释放该窗口创建的隧道与在途服务器健康采集，避免端口与连接残留
   const ownerId = win.webContents.id
   win.on('closed', () => {
     void closeTunnelsByOwner(ownerId)
+    cancelServerHealthByOwner(`win:${ownerId}`)
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -177,12 +186,14 @@ else void app.whenReady().then(async () => {
   registerRedisController(ipc)
   registerMongodbController(ipc)
   registerSshController(ipc)
+  registerServerHealthController(ipc)
   registerStorageController(ipc)
   registerScriptController(ipc)
   registerServiceController(ipc)
   registerWorkflowController(ipc)
   registerTaskHistoryController(ipc)
   await recoverRunbooks().catch(() => console.error('手册历史恢复失败，请检查本地记录'))
+  await recoverInterruptedLlmDeployments().catch(() => console.error('大模型部署历史恢复失败，请检查本地记录'))
   registerRunbookController(ipc)
   registerReleaseController(ipc)
   registerDockerController(ipc)
@@ -190,6 +201,12 @@ else void app.whenReady().then(async () => {
   registerPostmortemController(ipc)
   registerKnowledgeController(ipc)
   registerAiController(ipc)
+  try {
+    agentTaskService.recoverInterruptedTasks()
+  } catch {
+    console.error('任务记录暂不可用，未恢复中断任务')
+  }
+  registerAgentTaskController(ipc)
   registerActivityController(ipc) // 欢迎页活跃热力图统计
   if (!headless) createWindow()
 
@@ -217,6 +234,7 @@ app.on('before-quit', (event) => {
   stopWorker()
   stopIncidents()
   shutdownFaultController()
+  cancelAllServerHealth()
   void Promise.allSettled([drainScheduler(), aiEngine.stop(), closeAllTunnels()]).then(async ([drain]) => {
     if (!headless && await handoffEnabled()) {
       if (drain.status !== 'fulfilled' || !drain.value) await recordNode('drainTimeout').catch(() => {})

@@ -1,3 +1,6 @@
+import { isWriteToolDenied } from '../../governance.model'
+import { assertServiceUnit } from '../../../services/service.model'
+import { learnedRunbook, learnedRunbooks } from '../../../services/learning.service'
 import type { McpToolDefinition } from '../server'
 import { readConnections } from '../../../models/connection.repository'
 import { getRunbook, listRunbooks, runRunbook } from '../../../services/runbook.service'
@@ -52,7 +55,7 @@ export function createWorkflowTools(context: OpsToolContext): McpToolDefinition[
         '列出版本化处理手册（只读）。返回内置与自定义手册的名称、版本、参数与步骤工具；不执行任何步骤。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       handler: guarded('ops_runbook_list', async () => ({
-        runbooks: (await listRunbooks()).map(summarizeRunbook)
+        runbooks: [...await listRunbooks(),...await learnedRunbooks(options.scope()).catch(()=>[])].map(summarizeRunbook)
       }))
     },
     {
@@ -70,7 +73,8 @@ export function createWorkflowTools(context: OpsToolContext): McpToolDefinition[
       handler: guarded('ops_runbook_detail', async (input) => {
         const runbookId = requiredString(input, 'runbookId')
         const version = optionalNumber(input, 'version')
-        return summarizeRunbook(await getRunbook(runbookId, version))
+        return summarizeRunbook(runbookId.startsWith('learning:') ?
+          await learnedRunbook(runbookId,options.scope(),version) : await getRunbook(runbookId, version))
       })
     },
     {
@@ -95,7 +99,8 @@ export function createWorkflowTools(context: OpsToolContext): McpToolDefinition[
       handler: guardedWrite('ops_runbook_run', async (input, markApproval) => {
         const runbookId = requiredString(input, 'runbookId')
         const connectionId = requiredString(input, 'connectionId')
-        const definition = await getRunbook(runbookId)
+        const learned=runbookId.startsWith('learning:')
+        const definition = learned ? await learnedRunbook(runbookId,options.scope()) : await getRunbook(runbookId)
         assertInScope(options.scope(), connectionId)
         const connection = (await readConnections()).find((item) => item.id === connectionId)
         if (!connection) throw new Error('连接不存在')
@@ -104,19 +109,33 @@ export function createWorkflowTools(context: OpsToolContext): McpToolDefinition[
             ? (input.values as Record<string, string | number | boolean>)
             : {}
 
+        const signal=options.taskSignal?.()
+        const checkLearned=()=>{
+          const policy=options.getPolicy?.()
+          if (!signal || signal.aborted || signal!==options.taskSignal?.() || options.taskWriteBlock?.() ||
+            (policy && isWriteToolDenied(policy,'ops_runbook_run')) ||
+            options.scopeRevision?.(connectionId)!==connection.updatedAt ||
+            Object.keys(values).some(k=>!definition.parameters.some(p=>p.name===k))) throw Error('经验手册参数、授权或目标无效')
+        }
+        if (learned) checkLearned()
+        const unit=learned && definition.parameters.length ? assertServiceUnit(values.unit) : undefined
         const approved = await options.requestApproval({
           title: `执行处理手册「${definition.name}」`,
           kind: 'execute',
           connectionId,
-          detail: runbookApprovalDetail(definition, connection.name, connection.env, values)
+          detail: runbookApprovalDetail(definition, connection.name, connection.env, values) + (unit ? `\n服务单元 ${unit}` : '')
         })
         markApproval(approved ? 'allowed' : 'denied')
         if (!approved) throw new Error('用户拒绝执行处理手册，已取消')
         assertInScope(options.scope(), connectionId)
 
+        if (learned) {
+          await learnedRunbook(runbookId,options.scope(),definition.version)
+          checkLearned()
+        }
         const summary = await runRunbook(
           { runbookId, version: definition.version, connectionId, expectedUpdatedAt: connection.updatedAt, values },
-          { origin: 'agent', approvedWrite: true }
+          { origin: 'agent', approvedWrite: true, ...(learned && {signal}) }
         )
         options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
         return {

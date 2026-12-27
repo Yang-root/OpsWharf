@@ -1,3 +1,4 @@
+import { governanceOverview } from '../ai/governance-overview'
 import type { IpcMain } from 'electron'
 import type {
   AiApprovalInput,
@@ -9,7 +10,8 @@ import type {
   AiPromptInput,
   AiProviderSaveInput,
   AiSessionInput,
-  AiSetApiKeyInput
+  AiSetApiKeyInput,
+  RevokeApprovalGrantInput
 } from '../../shared/api'
 import { aiEngine } from '../ai/engine'
 import { exportAiAudit, listAiAudit } from '../ai/audit-export'
@@ -34,9 +36,14 @@ export function registerAiController(ipc: IpcMain): void {
   ipc.handle('ai:start', (event) => aiEngine.start(event.sender))
   ipc.handle('ai:copilot', (_event, input: AiCopilotInput) => aiEngine.copilot(input))
   ipc.handle('ai:prompt', (_event, input: AiPromptInput) => aiEngine.prompt(input))
-  ipc.handle('ai:approval', (_event, input: AiApprovalInput) => aiEngine.respondApproval(input))
+  ipc.handle('ai:approval', (event, input: AiApprovalInput) => aiEngine.respondApproval(input,event.sender))
+  ipc.handle('ai:listApprovalGrants', (event) => aiEngine.listApprovalGrants(event.sender))
+  ipc.handle('ai:revokeApprovalGrant', (event, input: RevokeApprovalGrantInput) =>
+    aiEngine.revokeApprovalGrant(input, event.sender)
+  )
   ipc.handle('ai:cancel', (_event, input: AiSessionInput) => aiEngine.cancel(input))
-  ipc.handle('ai:exportAudit', () => exportAiAudit())
+  ipc.handle('ai:governanceOverview', () => governanceOverview())
+  ipc.handle('ai:exportAudit', (_event,input?:AiAuditQueryInput) => exportAiAudit(input))
   ipc.handle('ai:audit', (_event, input?: AiAuditQueryInput) => listAiAudit(input))
   ipc.handle('ai:usage', () => aiEngine.getUsage())
   ipc.handle('ai:memory', () => aiEngine.getMemory())

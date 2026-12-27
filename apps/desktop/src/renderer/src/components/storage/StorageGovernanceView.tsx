@@ -14,6 +14,7 @@ import type {
   StorageScanReport,
   StorageScanRoot
 } from '@shared/api'
+import { useUiStore } from '../../stores/ui.store'
 import { useConnectionStore } from '../../stores/connection.store'
 
 const ROOT_STATUS: Record<StorageScanRoot['status'], { label: string; chip: string }> = {
@@ -127,6 +128,28 @@ export function StorageGovernanceView() {
       setConnectionId(sshConnections[0]?.id ?? '')
     }
   }, [sshConnections, connectionId])
+
+  const destination = useUiStore(s => s.destination)
+  useEffect(() => {
+    if (destination?.section !== 'policy' || scanning || executing) return
+    const p = destination.policy
+    if (!sshConnections.some(c => c.id === p.connectionId)) return
+    setConnectionId(p.connectionId)
+    setRootsText(p.roots.join('\n'))
+    setMaxDepth(p.maxDepth ?? 3)
+    setActiveMinutes(p.activeMinutes ?? 60)
+    setGrowthDays(p.growthDays ?? 7)
+    setLogRetentionDays(p.logRetentionDays ?? 7)
+    setArchiveRetentionDays(p.archiveRetentionDays ?? 30)
+    setLargeFileMb(p.largeFileMb ?? 512)
+    setLargeFileAgeDays(p.largeFileAgeDays ?? 7)
+    setReport(null)
+    setSelected(new Set())
+    setPreview(null)
+    setResult(null)
+    setConfirmedName('')
+    useUiStore.getState().setView('storage')
+  }, [destination, sshConnections, scanning, executing])
 
   const scanParams = useCallback(
     () => ({

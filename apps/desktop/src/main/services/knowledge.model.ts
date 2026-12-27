@@ -831,7 +831,7 @@ export function isKnowledgeDocumentInScope(
   return document.connectionIds.some((id) => scope.has(id))
 }
 
-function conflictKey(
+export function conflictKey(
   document: Pick<
     KnowledgeDocument,
     'kind' | 'sourceRef' | 'title' | 'env' | 'project' | 'connectionIds'
@@ -909,7 +909,8 @@ export function searchKnowledgeDocuments(
   }[] = []
 
   for (const document of documents) {
-    if (!isKnowledgeDocumentInScope(document, context.scope)) {
+    if (!isKnowledgeDocumentInScope(document, context.scope) ||
+      (context.scope && document.connectionIds.some(id => !context.scope!.has(id)))) {
       stats.excludedByScope += 1
       continue
     }
@@ -930,7 +931,7 @@ export function searchKnowledgeDocuments(
       .sort((a, b) => b.score - a.score)
       .slice(0, KNOWLEDGE_MAX_CITATIONS)
     const sectionScore = matches.reduce((total, item) => total + item.score, 0)
-    const score = titleScore + sectionScore
+    const score = (titleScore + sectionScore) * (document.learningConfidence === undefined ? 1 : document.learningConfidence / 100)
     if (score <= 0) continue
     // 仅标题命中时仍需给出来源章节，片段取首段开头，避免只有标题没有上下文。
     const citations =

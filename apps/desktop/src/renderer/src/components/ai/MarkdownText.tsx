@@ -1,3 +1,4 @@
+import { isTableSeparator, splitRow } from '../../../../shared/markdown-table'
 import { Check, Copy, Loader2, Play } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
@@ -19,20 +20,7 @@ function isHr(line: string): boolean {
   return /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)
 }
 
-function splitRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
-    .map((cell) => cell.trim())
-}
-
-function isTableSeparator(line: string): boolean {
-  return /^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.includes('-')
-}
-
-function parseBlocks(source: string): Block[] {
+export function parseBlocks(source: string): Block[] {
   const lines = source.replace(/\r\n/g, '\n').split('\n')
   const blocks: Block[] = []
   let index = 0
@@ -103,12 +91,14 @@ function parseBlocks(source: string): Block[] {
       continue
     }
 
-    if (line.includes('|') && index + 1 < lines.length && isTableSeparator(lines[index + 1])) {
+    if (line.includes('|') && index + 1 < lines.length && isTableSeparator(lines[index + 1]) && splitRow(line).length === splitRow(lines[index + 1]).length) {
       const header = splitRow(line)
       index += 2
       const rows: string[][] = []
       while (index < lines.length && lines[index].includes('|') && !/^\s*$/.test(lines[index])) {
-        rows.push(splitRow(lines[index]))
+        const row = splitRow(lines[index])
+        if (row.length !== header.length || BLOCK_START.test(lines[index])) break
+        rows.push(row)
         index += 1
       }
       blocks.push({ type: 'table', header, rows })
@@ -348,6 +338,10 @@ export function MarkdownText({
         if (block.type === 'table') {
           return (
             <div key={key} className="my-2 overflow-x-auto rounded-lg border border-line">
+              <button type="button" className="btn btn-ghost text-xs" onClick={() => {
+                const text = [block.header, ...block.rows].map(row => row.join('\t')).join('\n')
+                void navigator.clipboard.writeText(text)
+              }}>复制表格</button>
               <table className="min-w-full border-collapse text-[12px]">
                 <thead className="bg-panel-soft">
                   <tr>
@@ -367,7 +361,7 @@ export function MarkdownText({
                       {block.header.map((_, cellIndex) => (
                         <td
                           key={`${key}-r-${rowIndex}-${cellIndex}`}
-                          className="whitespace-nowrap px-2.5 py-1.5 text-ink"
+                          className="min-w-24 max-w-64 break-words [overflow-wrap:anywhere] px-2.5 py-1.5 text-ink"
                         >
                           {renderInline(row[cellIndex] ?? '', `${key}-r-${rowIndex}-${cellIndex}`)}
                         </td>

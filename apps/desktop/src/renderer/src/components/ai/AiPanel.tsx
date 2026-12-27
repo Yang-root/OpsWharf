@@ -1,4 +1,5 @@
 import { confirmAction, notify } from '../../lib/feedback'
+import { AgentTaskHistory } from './AgentTaskHistory'
 import { useConnectionStore } from '../../stores/connection.store'
 import { TaskScopePicker } from './TaskScopePicker'
 import { attachmentKey, resolveTargets } from './task-targets'
@@ -12,6 +13,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   ArrowDown,
+  Check,
+  ChevronDown,
   CloudUpload,
   Download,
   History,
@@ -24,7 +27,7 @@ import {
   Square,
   X
 } from 'lucide-react'
-import type { AiApprovalRisk, AiWorkspaceContext, Environment } from '@shared/api'
+import type { AiWorkspaceContext } from '@shared/api'
 import { useAiStore, type AiMessage } from '../../stores/ai.store'
 import { useLayoutStore, type AiMode } from '../../stores/layout.store'
 import { SegmentedControl } from '../ui/SegmentedControl'
@@ -34,6 +37,7 @@ import { AiAuditDialog } from './AiAuditDialog'
 import { AiGovernancePopover } from './AiGovernancePopover'
 import { AiMessageItem } from './AiMessage'
 import { ExpertRoleSelect } from './ExpertRoleSelect'
+import { SessionApprovalGrantsBar } from './SessionApprovalGrantsBar'
 import { useAttachmentDraft } from './AttachmentDraft'
 import type { AttachmentMeta } from '@shared/api'
 
@@ -56,18 +60,6 @@ const HINT: Record<AiMode, { title: string; body: string }> = {
 const PLACEHOLDER: Record<AiMode, string> = {
   copilot: '描述你想要的操作，Enter 发送 · Shift + Enter 换行 · 支持拖入或粘贴附件',
   agent: '描述你想要的操作，Enter 发送 · Shift + Enter 换行 · 支持拖入或粘贴附件'
-}
-
-const RISK_LABEL: Record<AiApprovalRisk, string> = {
-  low: '低风险',
-  medium: '中风险',
-  high: '高风险'
-}
-
-const ENV_LABEL: Record<Environment, string> = {
-  prod: '生产',
-  test: '测试',
-  local: '本地'
 }
 
 const RING_RADIUS = 6
@@ -131,12 +123,14 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const send = useAiStore((s) => s.send)
   const cancel = useAiStore((s) => s.cancel)
   const start = useAiStore((s) => s.start)
-  const approval = useAiStore((s) => s.approval)
-  const respondApproval = useAiStore((s) => s.respondApproval)
   const dismissSuggestion = useAiStore((s) => s.dismissSuggestion)
   const usage = useAiStore((s) => s.usage)
   const role = useAiStore((s) => s.role)
   const setRole = useAiStore((s) => s.setRole)
+  const approvalGrants = useAiStore((s) => s.approvalGrants)
+  const revokeApprovalGrant = useAiStore((s) => s.revokeApprovalGrant)
+  const modelSettings = useAiStore((s) => s.modelSettings)
+  const applyActiveModel = useAiStore((s) => s.applyActiveModel)
 
   const tabs = useWorkspaceStore((s) => s.tabs)
   const activeId = useWorkspaceStore((s) => s.activeId)
@@ -236,7 +230,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
         !key.startsWith('agent:') || key === attachmentKey('agent', taskEpoch)))
     }))
   }, [taskEpoch])
-  async function applyScope(targets: typeof taskScope.targets) {
+  async function applyScope(targets: typeof taskScope.targets, moduleAdmin: boolean) {
     const clear = !!attachments.length || (!!taskScope.incident && !!draft)
     if (clear && !await confirmAction({
       title:'切换任务范围？', message:'切换将清空当前草稿和附件。取消可返回原任务。', confirmLabel:'清空并切换'
@@ -244,7 +238,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
     const store = useAiStore.getState()
     if (store.taskEpoch !== taskEpoch || store.streaming.agent) return
     if (clear) store.setDraft('agent','')
-    store.setTaskScope({targets})
+    store.setTaskScope({targets, moduleAdmin})
     setEditingEpoch(undefined)
   }
 
@@ -326,7 +320,6 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const setAuditNotice = (message: string | null, kind: 'success' | 'error' = 'success'): void => { if (message) notify(message, kind) }
   const [governanceOpen, setGovernanceOpen] = useState(false)
   const [auditOpen, setAuditOpen] = useState(false)
-  const [prodConfirmed, setProdConfirmed] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const governanceTrigger = useRef<HTMLButtonElement>(null)
   const auditTrigger = useRef<HTMLButtonElement>(null)
@@ -340,6 +333,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const [navHovered, setNavHovered] = useState(false)
   const [warnAt, setWarnAt] = useState<ContextWarnThreshold | null>(readContextWarnThreshold)
   const [warnOpen, setWarnOpen] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
+  const [modelBusy, setModelBusy] = useState(false)
 
   const modeUsage = usage?.[aiMode] ?? null
   const contextPercent = modeUsage?.percent ?? null
@@ -355,6 +350,33 @@ export function AiPanel({ onClose }: AiPanelProps) {
       : null
   const configured = status?.configured === true
   const ready = status?.state === 'ready'
+  const availableProviders = (modelSettings?.providers ?? []).filter(
+    (provider) => provider.available && provider.models.length > 0
+  )
+  const activeProviderId = modelSettings?.active?.providerId ?? status?.provider ?? null
+  const activeModelId = modelSettings?.active?.modelId ?? status?.model ?? null
+  const activeModelConfig = availableProviders
+    .find((provider) => provider.providerId === activeProviderId)
+    ?.models.find((model) => model.id === activeModelId)
+  const currentModelLabel =
+    activeModelConfig?.label?.trim() || activeModelConfig?.id || activeModelId || status?.model || '未选择模型'
+  const canSwitchModel = availableProviders.length > 0 && !streaming && !starting && !modelBusy
+  const switchModel = async (providerId: string, modelId: string): Promise<void> => {
+    if (streaming || starting || modelBusy) return
+    if (providerId === activeProviderId && modelId === activeModelId) {
+      setModelOpen(false)
+      return
+    }
+    setModelBusy(true)
+    try {
+      await applyActiveModel({ providerId, modelId })
+      setModelOpen(false)
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : '切换模型失败')
+    } finally {
+      setModelBusy(false)
+    }
+  }
 
   // 输入框内的附件草稿：回形针按钮、拖拽、粘贴共用同一套导入逻辑
   const attachmentDraft = useAttachmentDraft({
@@ -435,9 +457,6 @@ export function AiPanel({ onClose }: AiPanelProps) {
     return () => observer.disconnect()
   }, [configured])
 
-  useEffect(() => {
-    setProdConfirmed(false)
-  }, [approval?.id])
 
   const submit = (): void => {
     const hasText = draft.trim().length > 0
@@ -469,12 +488,12 @@ export function AiPanel({ onClose }: AiPanelProps) {
         </span>
         <div className="min-w-0">
           <p className="text-[14px] font-semibold tracking-[-0.01em] text-ink">AI 助手</p>
-          <p className="truncate text-[11px] text-muted">
-            {hint.title} · {status?.model ?? 'deepseek'}
-          </p>
+          <p className="truncate text-[11px] text-muted">{hint.title}</p>
         </div>
 
         <div className="ai-header-actions ml-auto flex shrink-0 items-center gap-1">
+          {aiMode==='agent' && <AgentTaskHistory/>}
+          <div className="flex items-center gap-0.5">
           <button
             ref={governanceTrigger}
             type="button"
@@ -486,7 +505,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
             title="AI 治理与用量"
             aria-label="AI 治理与用量"
             aria-expanded={governanceOpen}
-            className={`icon-btn h-7 w-7 ${governanceOpen ? 'text-brand' : ''}`}
+            className={`icon-btn h-7 w-6 ${governanceOpen ? 'text-brand' : ''}`}
           >
             <ShieldCheck size={13} />
           </button>
@@ -501,7 +520,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
             title="会话审计与回溯"
             aria-label="会话审计与回溯"
             aria-expanded={auditOpen}
-            className={`icon-btn h-7 w-7 ${auditOpen ? 'text-brand' : ''}`}
+            className={`icon-btn h-7 w-6 ${auditOpen ? 'text-brand' : ''}`}
           >
             <History size={13} />
           </button>
@@ -510,11 +529,12 @@ export function AiPanel({ onClose }: AiPanelProps) {
             onClick={() => void exportAudit()}
             title="导出审计日志"
             aria-label="导出审计日志"
-            className="icon-btn h-7 w-7"
+            className="icon-btn h-7 w-6"
           >
             <Download size={13} />
           </button>
-          <SegmentedControl
+        </div>
+        <SegmentedControl
             aria-label="AI 模式"
             size="sm"
             value={aiMode}
@@ -592,6 +612,13 @@ export function AiPanel({ onClose }: AiPanelProps) {
         </div>
       ) : (
         <>
+          {aiMode === 'agent' && (
+            <SessionApprovalGrantsBar
+              grants={approvalGrants}
+              onRevoke={(grantId) => void revokeApprovalGrant({ grantId })}
+              onRevokeAll={() => void revokeApprovalGrant({ all: true })}
+            />
+          )}
           <div className="relative flex min-h-0 flex-1">
           {userMessages.length >= 2 && (
             <>
@@ -767,76 +794,6 @@ export function AiPanel({ onClose }: AiPanelProps) {
           )}
           </div>
 
-          {approval ? (
-            <div className="mx-3 mb-2 shrink-0 rounded-2xl bg-warn-bg px-3 py-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <p className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-ink">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
-                  <span className="truncate">审批请求：{approval.title}</span>
-                </p>
-                <div className="flex shrink-0 items-center gap-1">
-                  {approval.env ? (
-                    <span className="chip px-1.5 py-0 text-[12px]">
-                      {ENV_LABEL[approval.env]}
-                    </span>
-                  ) : null}
-                  <span
-                    className={`chip px-1.5 text-[11px] ${
-                      approval.risk === 'high'
-                        ? 'chip-danger'
-                        : approval.risk === 'medium'
-                          ? 'chip-warn'
-                          : ''
-                    }`}
-                  >
-                    {RISK_LABEL[approval.risk]}
-                  </span>
-                </div>
-              </div>
-              {approval.detail ? (
-                <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-panel px-2.5 py-2 font-mono text-[12px] leading-4 text-ink">
-                  {approval.detail}
-                </pre>
-              ) : null}
-              {approval.requiresProdConfirm ? (
-                <label className="mt-1.5 flex items-center gap-1.5 text-[12px] text-danger">
-                  <input
-                    type="checkbox"
-                    className="checkbox"
-                    checked={prodConfirmed}
-                    onChange={(event) => setProdConfirmed(event.target.checked)}
-                  />
-                  我确认在生产环境执行
-                </label>
-              ) : null}
-              <div className="mt-1.5 flex items-center justify-between gap-2">
-                <p className="text-[12px] text-muted">60 秒内未处理将自动拒绝。</p>
-                <div className="flex flex-wrap justify-end gap-1">
-                  {approval.options
-                    .filter((option) => option.kind === 'allow_once' || option.kind === 'allow_always')
-                    .map((option) => (
-                      <button
-                        key={option.optionId}
-                        type="button"
-                        disabled={approval.requiresProdConfirm === true && !prodConfirmed}
-                        onClick={() => void respondApproval(option.optionId, prodConfirmed)}
-                        className="btn btn-primary h-6 px-2.5 text-[12px]"
-                      >
-                        {option.kind === 'allow_always' ? '始终允许' : '允许一次'}
-                      </button>
-                    ))}
-                  <button
-                    type="button"
-                    onClick={() => void respondApproval(null)}
-                    className="btn btn-ghost h-6 px-2 text-[12px]"
-                  >
-                    拒绝
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : null}
-
           {notice ? (
             <div className="mx-3 mb-2 flex shrink-0 items-start gap-2 rounded-2xl bg-warn-bg px-3 py-2 text-[12px] leading-4 text-warn">
               <AlertCircle size={12} className="mt-0.5 shrink-0" />
@@ -956,7 +913,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                         disabled={streaming || attachmentDraft.busy}
                         open={picking}
                         changeOpen={(open) => setEditingEpoch(open ? taskEpoch : undefined)}
-                        apply={(targets) => void applyScope(targets)}
+                        apply={(targets, admin) => void applyScope(targets, admin)}
                       />
                     </>
                   ) : (
@@ -975,9 +932,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       onClick={() => setWarnOpen((open) => !open)}
                       aria-expanded={warnOpen}
                       aria-label="上下文占用与提醒阈值"
-                      className={`flex h-[22px] items-center gap-1.5 rounded-full bg-panel-soft pl-2 ${
-                        contextPercent === null ? 'pr-2' : 'pr-2.5'
-                      } text-[12px] leading-none transition-colors hover:bg-line ${
+                      className={`flex h-[22px] items-center gap-1 text-[12px] leading-none transition-colors hover:text-ink ${
                         contextWarn ? 'text-amber-500' : 'text-muted'
                       }`}
                       title={
@@ -1047,6 +1002,76 @@ export function AiPanel({ onClose }: AiPanelProps) {
                       </button>
                     ) : null}
                   </span>
+                  <div className="relative flex items-center">
+                    {modelOpen ? (
+                      <div
+                        className="fixed inset-0 z-30"
+                        aria-hidden
+                        onClick={() => setModelOpen(false)}
+                      />
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={!canSwitchModel}
+                      onClick={() => {
+                        setWarnOpen(false)
+                        setModelOpen((open) => !open)
+                      }}
+                      aria-label="选择模型"
+                      aria-expanded={modelOpen}
+                      title={
+                        canSwitchModel
+                          ? `当前模型：${currentModelLabel}，点击切换`
+                          : `当前模型：${currentModelLabel}`
+                      }
+                      className="flex h-7 min-w-0 max-w-[128px] items-center gap-1 rounded-lg px-1.5 text-[12px] text-muted transition-colors hover:bg-panel-soft hover:text-ink disabled:cursor-default disabled:opacity-55"
+                    >
+                      <span className="truncate">{currentModelLabel}</span>
+                      <ChevronDown size={11} className="shrink-0 opacity-70" aria-hidden />
+                    </button>
+                    {modelOpen ? (
+                      <div className="absolute bottom-full right-0 z-40 mb-1.5 max-h-64 w-56 overflow-y-auto rounded-2xl border border-line bg-panel p-1.5 shadow-[var(--app-shadow-pop)]">
+                        <p className="px-2 pb-1 pt-1 text-[11px] text-muted">选择模型</p>
+                        {availableProviders.length === 0 ? (
+                          <p className="px-2 py-1.5 text-[12px] leading-4 text-muted">
+                            请先在设置中配置并启用模型
+                          </p>
+                        ) : (
+                          availableProviders.map((provider) => (
+                            <div key={provider.providerId} className="mb-1 last:mb-0">
+                              {availableProviders.length > 1 ? (
+                                <p className="truncate px-2 pb-0.5 pt-1 text-[10.5px] text-muted/80">
+                                  {provider.label}
+                                </p>
+                              ) : null}
+                              {provider.models.map((model) => {
+                                const active =
+                                  provider.providerId === activeProviderId && model.id === activeModelId
+                                const label = model.label?.trim() || model.id
+                                return (
+                                  <button
+                                    key={model.id}
+                                    type="button"
+                                    onClick={() => void switchModel(provider.providerId, model.id)}
+                                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] transition-colors ${
+                                      active
+                                        ? 'bg-brand-soft text-brand'
+                                        : 'text-ink/80 hover:bg-panel-soft hover:text-ink'
+                                    }`}
+                                  >
+                                    <span className="min-w-0 truncate" title={label}>
+                                      {label}
+                                    </span>
+                                    {active ? <Check size={12} className="shrink-0" aria-hidden /> : null}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
                   {streaming ? (
                     <button
                       type="button"
@@ -1089,11 +1114,11 @@ export function AiPanel({ onClose }: AiPanelProps) {
                 {attachmentDraft.error}
               </p>
             ) : null}
-            <p className="mt-1 px-1 text-[11px] leading-4 text-muted" data-model-notice>
-              {aiMode === 'copilot'
-                ? copilotNotice
-                : aiMode === 'agent' ? '消息、附件和工具结果可能发给所选模型。' : '消息和附件可能发给所选模型。'}
-            </p>
+            {aiMode === 'copilot' ? (
+              <p className="mt-1 px-1 text-[11px] leading-4 text-muted" data-model-notice>
+                {copilotNotice}
+              </p>
+            ) : null}
           </div>
         </>
       )}

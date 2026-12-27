@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { maskSensitive } from './mask'
 
 describe('maskSensitive', () => {
+  it('完整遮盖带空格的凭据与环境变量', () => {
+    expect(maskSensitive('DB_PASSWORD="two words"')).toBe('DB_PASSWORD="***"')
+    expect(maskSensitive('{"access_token":"sensitive value"}')).toBe('{"access_token":"***"}')
+  })
   it('脱敏密码字段', () => {
     expect(maskSensitive('password=abc123, host=db')).toBe('password=***, host=db')
     expect(maskSensitive('api_key: "sk-123456"')).toBe('api_key: "***"')
@@ -44,5 +48,17 @@ describe('maskSensitive', () => {
     expect(maskSensitive(filter)).toBe('{"password": "***", "status": "ok"}')
     expect(maskSensitive('AUTH my-token')).toBe('AUTH ***')
     expect(maskSensitive('AUTH default my-token')).toBe('AUTH ***')
+  })
+
+  it('脱敏 HuggingFace、ModelScope 与 OpsWharf 随机部署令牌', () => {
+    const hf = 'hf_AbCdEfGhIjKlMnOpQrStUvWxYz1234'
+    const ms = 'ms-12345678-abcd-efgh-ijkl-9876543210'
+    const ow = 'sk-ow-AbCdEfGhIjKlMnOpQrStUvWxYz12'
+    const text = `pull ${hf} and ${ms} with ${ow}`
+    const masked = maskSensitive(text)
+    expect(masked).not.toContain(hf)
+    expect(masked).not.toContain(ms)
+    expect(masked).not.toContain(ow)
+    expect(masked).toContain('[已脱敏令牌]')
   })
 })

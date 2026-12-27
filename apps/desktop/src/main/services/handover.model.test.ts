@@ -428,6 +428,12 @@ describe('buildHandoverReport', () => {
       runs: [run({ id: 'cur', startedAt: at(1), items: [connectionItem('conn-a', false)] })]
     })
     const markdown = handoverToMarkdown(report)
+    expect(markdown).not.toContain('图谱证据')
+    const withGraph = handoverToMarkdown({...report,graphEvidence:{
+      clusterId:'c',nodeId:'n',observedAt:0,summary:'{"clusterId":"c","nodeId":"n"}'
+    }})
+    expect(withGraph).toContain('## Kubernetes 图谱证据')
+    expect(withGraph).toContain('"nodeId":"n"')
     expect(markdown).toContain('## 数据源')
     expect(markdown).toContain('## 周期对比')
     expect(markdown).toContain('## 新增异常')

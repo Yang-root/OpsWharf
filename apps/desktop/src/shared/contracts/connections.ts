@@ -38,6 +38,7 @@ export interface ConnectionSummary {
   tlsCa: string
   /** SSH 主机公钥 SHA-256 指纹，格式 `SHA256:<base64>`；空表示尚未固定 */
   hostKeyFingerprint: string
+  credentialRotatedAt?: string
   hasSecret: boolean
   hasPrivateKey: boolean
   createdAt: string
@@ -48,6 +49,8 @@ export interface ConnectionInput {
   id?: string
   /** 编辑时提交打开表单时的连接修订，避免覆盖另一个窗口的更改。 */
   expectedUpdatedAt?: string
+  /** 整组替换本机凭据，空项不会复用。 */
+  rotateCredentials?: boolean
   name: string
   type: ConnectionType
   host: string

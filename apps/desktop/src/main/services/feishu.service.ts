@@ -127,12 +127,13 @@ function reserve(store: FeishuStore, event: Signal, independent: boolean): Deliv
   return delivery
 }
 
-async function deliver(revision: string, events: Signal[], independent: boolean) {
+async function deliver(revision: string, events: Signal[], independent: boolean, reserved?: (id:string) => void) {
   const pending = withFeishuStore(store => {
     checkRevision(store, revision)
     const batch = []
     for (const event of events) {
       const delivery = reserve(store, event, independent)
+      if (delivery) reserved?.(delivery.id)
       if (delivery?.status === 'unknown') batch.push({ event, delivery, encrypted: store.encrypted })
     }
     return batch
@@ -191,12 +192,12 @@ export const feishu = {
     Object.assign(store, defaults(), { revision: randomUUID(), attempts: store.attempts })
     return state(store)
   }, true)),
-  test: (revision: string) => result(async () => {
+  test: (revision: string, reserved?: (id:string) => void) => result(async () => {
     withFeishuStore(store => {
       checkRevision(store, revision)
       if (!store.encrypted) throw new InputError('请先保存机器人配置。')
     })
-    await deliver(revision, [{ kind: 'test', source: '', text: preview, at: Date.now() }], false)
+    await deliver(revision, [{ kind: 'test', source: '', text: preview, at: Date.now() }], false, reserved)
     return withFeishuStore(state)
   })
 }

@@ -1,15 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { ShieldCheck, X } from 'lucide-react'
-import type { AiUsageStats } from '@shared/api'
+import type { AiUsageStats, GovernanceOverview } from '@shared/api'
+import { APPROVAL_RISK_LABELS } from '../../../../shared/contracts/approval'
 import { useAiStore } from '../../stores/ai.store'
+import { formatGrantRemainingMinutes } from './SessionApprovalGrantsBar'
 
-const WRITE_TOOLS = [
-  { name: 'ops_mysql_write', label: 'MySQL 写操作', hint: 'INSERT / UPDATE / DELETE' },
-  { name: 'ops_postgres_write', label: 'PostgreSQL 写操作', hint: 'INSERT / UPDATE / DELETE' },
-  { name: 'ops_redis_write', label: 'Redis 写命令', hint: 'SET / DEL / HSET 等白名单' },
-  { name: 'ops_sftp_write', label: 'SSH 文件写入', hint: '写入用户主目录内的文本文件' },
-  { name: 'ops_create_inspection_plan', label: '创建巡检计划', hint: '审批后启用仅在工作台留存结果的定时巡检' }
-] as const
+import { WRITE_TOOLS } from '@shared/contracts/write-tools'
 
 function formatTokens(value: number): string {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
@@ -29,18 +25,31 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
   const usage = useAiStore((s) => s.usage)
   const policy = useAiStore((s) => s.policy)
   const memory = useAiStore((s) => s.memory)
+  const approvalGrants = useAiStore((s) => s.approvalGrants)
+  const loadApprovalGrants = useAiStore((s) => s.loadApprovalGrants)
+  const revokeApprovalGrant = useAiStore((s) => s.revokeApprovalGrant)
   const loading = useAiStore((s) => s.governanceLoading)
   const error = useAiStore((s) => s.governanceError)
   const loadGovernance = useAiStore((s) => s.loadGovernance)
   const setPolicy = useAiStore((s) => s.setPolicy)
   const clearMemory = useAiStore((s) => s.clearMemory)
 
+  const [metrics,setMetrics]=useState<GovernanceOverview|null>()
+  useEffect(()=>{
+    let active=true
+    const refresh=()=>window.api.ai.governanceOverview().then(data=>{if(active) setMetrics(data)})
+      .catch(()=>{if(active) setMetrics(null)})
+    void refresh()
+    const timer=setInterval(refresh,60000)
+    return ()=>{active=false;clearInterval(timer)}
+  },[])
   const [confirmClear, setConfirmClear] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     void loadGovernance()
-  }, [loadGovernance])
+    void loadApprovalGrants()
+  }, [loadGovernance, loadApprovalGrants])
 
   useEffect(() => {
     const onMouseDown = (event: MouseEvent): void => {
@@ -75,7 +84,7 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
   return (
     <div
       ref={rootRef}
-      className="absolute right-2 top-11 z-30 w-[300px] rounded-2xl border border-line bg-panel p-3 shadow-[var(--app-shadow-pop)]"
+      className="absolute right-2 top-11 z-30 w-[min(330px,95%)] max-h-[calc(100vh-120px)] overflow-y-auto rounded-2xl border border-line bg-panel p-3 shadow-[var(--app-shadow-pop)]"
     >
       <div className="flex items-center justify-between">
         <p className="flex items-center gap-1.5 text-[12px] font-semibold text-ink">
@@ -93,6 +102,21 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
         </button>
       </div>
 
+      <section data-governance-summary className="mt-2 space-y-1 rounded-xl border border-line p-2.5 text-[12px]">
+        <p className="font-medium text-ink">Agent 近 24 小时</p>
+        {metrics ? <>
+          <div className="grid grid-cols-2 gap-1 text-ink">
+            <span>调用 {metrics.calls} 次</span><span>失败 {metrics.failures} 次</span>
+            <span>拒绝 {metrics.denied} 次</span><span>限流 {metrics.throttled} 次</span>
+            <span>待核对回执 {metrics.manual}</span><span>P95 {metrics.p95Ms===null?'—':metrics.p95Ms+' ms'}</span>
+          </div>
+          {!metrics.calls && <p className="text-muted">窗口内暂无调用记录</p>}
+          <p className="text-muted">凭据满 90 天 {metrics.overdue} 项 · 日期未知 {metrics.unknownAge} 项</p>
+          {metrics.partial && <p className="text-danger">仅统计最近 4 MiB 中可解析的记录</p>}
+          {metrics.alerts.map(alert=><p role="alert" key={alert} className="text-danger">{alert}</p>)}
+        </> : <p className="text-muted">{metrics===null?'指标读取失败，请检查本机审计与凭据存储':'读取中…'}</p>}
+      </section>
+
       <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">
         <p className="text-[12px] font-medium text-muted">本次启动用量</p>
         <div className="mt-1 grid grid-cols-2 gap-1 text-[12px] text-ink">
@@ -109,6 +133,50 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
         <p className="mt-1 text-[12px] leading-3 text-muted">
           token 用量来自 ACP usage_update，费用以 DeepSeek 控制台为准。
         </p>
+      </section>
+
+      <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[12px] font-medium text-muted">当前任务临时授权</p>
+          {approvalGrants.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void revokeApprovalGrant({ all: true })}
+              className="btn btn-ghost h-6 px-2 text-[11.5px] text-danger"
+            >
+              全部撤销
+            </button>
+          )}
+        </div>
+        {approvalGrants.length === 0 ? (
+          <p className="mt-1 text-[12px] text-muted">暂无活跃的「本次对话允许」临时授权</p>
+        ) : (
+          <ul className="mt-1.5 space-y-1.5">
+            {approvalGrants.map((grant) => (
+              <li
+                key={grant.grantId}
+                className="flex flex-wrap items-center gap-1 rounded-lg bg-panel px-2 py-1.5 text-[11.5px]"
+              >
+                <span className="font-medium text-ink">{grant.connectionName}</span>
+                <span className="chip">{grant.categoryLabel}</span>
+                <span className="chip chip-info">{APPROVAL_RISK_LABELS[grant.maxRisk]}</span>
+                <span className="font-mono text-muted">
+                  已用 {grant.hitCount}/{grant.maxHits} 次
+                </span>
+                <span className="text-muted">
+                  · {formatGrantRemainingMinutes(grant.expiresAt)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void revokeApprovalGrant({ grantId: grant.grantId })}
+                  className="btn btn-ghost ml-auto h-5 px-1.5 text-[11px] text-danger"
+                >
+                  撤销
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">

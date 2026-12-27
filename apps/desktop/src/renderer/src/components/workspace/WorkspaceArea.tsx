@@ -20,7 +20,8 @@ import {
   Sparkles,
   X
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { notify } from '../../lib/feedback'
 import { cx } from '../../lib/cx'
 import { useConnectionStore } from '../../stores/connection.store'
@@ -75,7 +76,7 @@ function WelcomeHome() {
       />
       <div className="relative w-full max-w-[640px] pb-4">
         <div aria-hidden className="h-7" />
-        <div className="text-center">
+        <div className="relative top-[10px] text-center">
           {visible && (
             <div className="relative mx-auto mb-3 h-[60px] w-[60px]">
               <span className="absolute inset-0 -z-10 rounded-[24px] bg-brand/25 blur-2xl" aria-hidden />
@@ -90,9 +91,6 @@ function WelcomeHome() {
             </div>
           )}
           <h1 className="text-[30px] font-semibold leading-9 tracking-[-0.03em] text-ink">OpsWharf</h1>
-          <p className="mx-auto mt-2 max-w-sm text-body text-muted">
-            本地直连的 AI 运维工作台
-          </p>
         </div>
         {visible && collapsed && <HomeAgentDraft />}
         <div className="my-5 flex flex-wrap items-center justify-center gap-2">
@@ -172,11 +170,16 @@ export function WorkspaceArea() {
   const view = useUiStore((s) => s.view)
   const renameTab = useWorkspaceStore((s) => s.renameTab)
   const setTabPinned = useWorkspaceStore((s) => s.setTabPinned)
+  const moveTab = useWorkspaceStore((s) => s.moveTab)
   const setAiCollapsed = useLayoutStore((s) => s.setAiCollapsed)
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftTitle, setDraftTitle] = useState('')
   const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null)
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const suppressClickUntilRef = useRef(0)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  const settleCleanupRef = useRef<(() => void) | null>(null)
   const setNotice = (message: string | null, kind: 'success' | 'error' = 'success'): void => {
     if (message) notify(message, kind)
   }
@@ -228,6 +231,7 @@ export function WorkspaceArea() {
     if (!node) return
     const onWheel = (event: WheelEvent): void => {
       if (event.ctrlKey || event.metaKey) return
+      if (dragCleanupRef.current) return
       if (node.scrollWidth <= node.clientWidth + 1) return
       if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
       if (!event.deltaY) return
@@ -258,6 +262,13 @@ export function WorkspaceArea() {
     }
   }, [menu])
 
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+      settleCleanupRef.current?.()
+    }
+  }, [])
+
   const exportable = tabs.filter(
     (tab): tab is SqlTab => tab.kind === 'sql' && tab.result !== null
   )
@@ -266,6 +277,204 @@ export function WorkspaceArea() {
   function beginRename(id: string, title: string): void {
     setEditingId(id)
     setDraftTitle(title)
+  }
+
+  // 按住标签拖动排序：被拖标签跟随指针滑动，其余标签平滑让位，松手回落到位
+  function beginTabDrag(event: ReactPointerEvent<HTMLButtonElement>, tabId: string): void {
+    if (event.button !== 0 || editingId === tabId) return
+    dragCleanupRef.current?.()
+    settleCleanupRef.current?.()
+    const pointerId = event.pointerId
+    const tabElement = event.currentTarget
+    const list = tabListRef.current
+    if (!list) return
+
+    const startX = event.clientX
+    const startY = event.clientY
+    const startScroll = list.scrollLeft
+    const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth)
+    const itemEls = Array.from(list.querySelectorAll<HTMLElement>('[data-tab-id]'))
+    const fromIndex = itemEls.findIndex((el) => el.dataset.tabId === tabId)
+    if (fromIndex < 0) return
+    const dragEl = itemEls[fromIndex]
+    const metrics = itemEls.map((el) => {
+      const rect = el.getBoundingClientRect()
+      return {
+        el,
+        left: rect.left,
+        right: rect.right,
+        width: rect.width,
+        center: rect.left + rect.width / 2
+      }
+    })
+    const dragMetrics = metrics[fromIndex]
+    const shiftDistance = dragMetrics.width + (metrics.length > 1 ? Math.max(0, metrics[1].left - metrics[0].right) : 0)
+
+    let active = false
+    let lastX = startX
+    let raf = 0
+    let targetIndex = fromIndex
+
+    const applyShifts = (target: number): void => {
+      metrics.forEach((item, index) => {
+        if (index === fromIndex) return
+        let offset = 0
+        if (target > fromIndex && index > fromIndex && index <= target) offset = -shiftDistance
+        else if (target < fromIndex && index >= target && index < fromIndex) offset = shiftDistance
+        item.el.style.transform = offset ? `translate3d(${offset}px, 0, 0)` : ''
+      })
+    }
+
+    const updateDrag = (clientX: number): void => {
+      const scrollDelta = list.scrollLeft - startScroll
+      const dx = clientX - startX + scrollDelta
+      dragEl.style.transform = `translate3d(${dx}px, 0, 0) scale(1.03)`
+      const desiredCenter = dragMetrics.center + (clientX - startX)
+      let nextTarget = 0
+      metrics.forEach((item, index) => {
+        if (index === fromIndex) return
+        if (item.center - scrollDelta < desiredCenter) nextTarget += 1
+      })
+      if (nextTarget !== targetIndex) {
+        targetIndex = nextTarget
+        applyShifts(targetIndex)
+      }
+    }
+
+    const autoScrollTick = (): void => {
+      if (!active) return
+      const rect = list.getBoundingClientRect()
+      let nextScroll = list.scrollLeft
+      if (lastX < rect.left + 28) nextScroll = Math.max(0, nextScroll - 14)
+      else if (lastX > rect.right - 28) nextScroll = Math.min(maxScroll, nextScroll + 14)
+      if (nextScroll !== list.scrollLeft) {
+        list.scrollLeft = nextScroll
+        updateDrag(lastX)
+      }
+      raf = window.requestAnimationFrame(autoScrollTick)
+    }
+
+    const removeListeners = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      if (raf) window.cancelAnimationFrame(raf)
+      raf = 0
+    }
+
+    const restoreChrome = (): void => {
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      list.style.overflowX = ''
+      try {
+        if (tabElement.hasPointerCapture(pointerId)) tabElement.releasePointerCapture(pointerId)
+      } catch {
+        // 元素已卸载时忽略
+      }
+    }
+
+    const clearInlineStyles = (): void => {
+      for (const item of metrics) {
+        item.el.style.transition = ''
+        item.el.style.transform = ''
+      }
+      dragEl.style.willChange = ''
+      dragEl.style.zIndex = ''
+    }
+
+    function finish(upEvent: PointerEvent): void {
+      if (upEvent.pointerId !== pointerId) return
+      removeListeners()
+      if (!active) {
+        if (dragCleanupRef.current === cancel) dragCleanupRef.current = null
+        return
+      }
+      active = false
+      const visualLeft = dragEl.getBoundingClientRect().left
+
+      // 同帧完成「清掉让位偏移 + 更新排序」，避免中间态闪烁
+      flushSync(() => {
+        clearInlineStyles()
+        dragEl.style.transition = 'none'
+        dragEl.style.transform = ''
+        moveTab(tabId, targetIndex)
+        setDraggingId(null)
+      })
+      restoreChrome()
+      suppressClickUntilRef.current = performance.now() + 200
+
+      const finalLeft = dragEl.getBoundingClientRect().left
+      const delta = visualLeft - finalLeft
+      const clearSettle = (): void => {
+        dragEl.removeEventListener('transitionend', onSettled)
+        dragEl.style.transition = ''
+        dragEl.style.transform = ''
+        dragEl.style.willChange = ''
+        dragEl.style.zIndex = ''
+        if (settleCleanupRef.current === clearSettle) settleCleanupRef.current = null
+      }
+      const onSettled = (): void => {
+        window.clearTimeout(settleTimer)
+        clearSettle()
+      }
+      let settleTimer = 0
+      if (Math.abs(delta) > 0.5) {
+        dragEl.style.transform = `translate3d(${delta}px, 0, 0) scale(1.03)`
+        void dragEl.offsetWidth
+        dragEl.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)'
+        dragEl.style.transform = 'translate3d(0, 0, 0) scale(1)'
+        dragEl.addEventListener('transitionend', onSettled, { once: true })
+        settleTimer = window.setTimeout(clearSettle, 240)
+        settleCleanupRef.current = clearSettle
+      } else {
+        clearSettle()
+      }
+      if (dragCleanupRef.current === cancel) dragCleanupRef.current = null
+    }
+
+    const cancel = (): void => {
+      removeListeners()
+      if (active) {
+        active = false
+        clearInlineStyles()
+        restoreChrome()
+      }
+      if (dragCleanupRef.current === cancel) dragCleanupRef.current = null
+    }
+
+    const onMove = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== pointerId) return
+      lastX = moveEvent.clientX
+      if (!active) {
+        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 6) return
+        active = true
+        setMenu(null)
+        setDraggingId(tabId)
+        document.body.style.cursor = 'grabbing'
+        document.body.style.userSelect = 'none'
+        list.style.overflowX = 'hidden'
+        dragEl.style.zIndex = '20'
+        dragEl.style.transition = 'none'
+        dragEl.style.willChange = 'transform'
+        for (const item of metrics) {
+          if (item.el === dragEl) continue
+          item.el.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)'
+        }
+        try {
+          tabElement.setPointerCapture(pointerId)
+        } catch {
+          // 指针捕获不可用时仍可通过窗口监听完成拖动
+        }
+        raf = window.requestAnimationFrame(autoScrollTick)
+      }
+      moveEvent.preventDefault()
+      updateDrag(moveEvent.clientX)
+    }
+
+    window.addEventListener('pointermove', onMove, { passive: false })
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    dragCleanupRef.current = cancel
   }
 
   function commitRename(): void {
@@ -319,6 +528,13 @@ export function WorkspaceArea() {
           ref={tabListRef}
           role="tablist"
           aria-label="工作区标签"
+          onClickCapture={(event) => {
+            if (performance.now() < suppressClickUntilRef.current) {
+              suppressClickUntilRef.current = 0
+              event.preventDefault()
+              event.stopPropagation()
+            }
+          }}
           className="scrollbar-none flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-2xl bg-panel-soft p-1"
         >
           {tabs.map((tab, tabIndex) => {
@@ -335,6 +551,7 @@ export function WorkspaceArea() {
               <div
                 key={tab.id}
                 role="presentation"
+                data-tab-id={tab.id}
                 onContextMenu={(event) => {
                   event.preventDefault()
                   const menuWidth = 168
@@ -346,10 +563,12 @@ export function WorkspaceArea() {
                   })
                 }}
                 className={cx(
-                  'group relative flex h-8 shrink-0 items-center rounded-[10px] transition-all duration-150',
+                  'group relative flex h-8 shrink-0 select-none items-center rounded-[10px] transition-all duration-150',
                   isActive
                     ? 'bg-panel text-ink shadow-[0_1px_2px_rgb(0_0_0/8%),0_1px_1px_rgb(0_0_0/4%)]'
-                    : 'text-muted hover:bg-panel/70 hover:text-ink'
+                    : 'text-muted hover:bg-panel/70 hover:text-ink',
+                  draggingId === tab.id &&
+                    'z-10 cursor-grabbing bg-panel text-ink shadow-[0_4px_12px_rgb(0_0_0/12%)] ring-1 ring-brand/30'
                 )}
               >
                 {editingId === tab.id ? (
@@ -378,6 +597,7 @@ export function WorkspaceArea() {
                     aria-selected={isActive}
                     aria-controls={`workspace-panel-${tab.id}`}
                     tabIndex={isActive ? 0 : -1}
+                    onPointerDown={(event) => beginTabDrag(event, tab.id)}
                     onClick={() => setActive(tab.id)}
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing) return

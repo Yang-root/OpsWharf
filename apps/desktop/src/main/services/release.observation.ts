@@ -15,7 +15,7 @@ import {
 } from '../connectors/docker.connector'
 import { connectSshClient } from '../connectors/ssh.connector'
 import { getReleaseRecord, readReleaseRecords, upsertReleaseRecord } from '../models/release.repository'
-import { evaluateComposeHealth } from './deploy.model'
+import { evaluateAgentServices, evaluateComposeHealth } from './deploy.model'
 import { normalizeReleaseObservationConfig } from './release.model'
 import { resolveSshTarget } from './ssh.service'
 
@@ -32,6 +32,7 @@ export interface ObservationLogResult {
 }
 
 export interface ObservationDeps {
+  project?: { revision:string; services:string[]; check:()=>void; localSocket:boolean }
   connect?: (connectionId: string) => Promise<Client>
   listComposePs?: (client: Client, project: string) => Promise<ComposePsRecord[]>
   listContainers?: (client: Client, project: string) => Promise<DockerContainerInfo[]>
@@ -197,7 +198,7 @@ async function collectSample(
   deps: ObservationDeps,
   now: () => number
 ): Promise<ReleaseObservationSample> {
-  const listComposePs = deps.listComposePs ?? listDockerComposePsRecords
+  const listComposePs = deps.listComposePs ?? ((c:Client,p:string)=>listDockerComposePsRecords(c,p,deps.project?.localSocket))
   const probeHttp = deps.probeHttp ?? probeHttpHealthTimed
   let containersTotal = 0
   let containersRunning = 0
@@ -210,10 +211,11 @@ async function collectSample(
     containersTotal = records.length
     containersRunning = records.filter((record) => record.state === 'running').length
     containersUnhealthy = records.filter((record) => record.health === 'unhealthy').length
-    const health = evaluateComposeHealth(records)
+    const health = deps.project ? evaluateAgentServices(records,deps.project.services) : evaluateComposeHealth(records)
     containersOk = health.ok
     details.push(health.detail)
   } catch (error) {
+    if (deps.project) throw Error('无法采集容器状态')
     details.push(`容器状态读取失败：${message(error)}`)
   }
 
@@ -232,6 +234,7 @@ async function collectSample(
           : `HTTP ${probe.status}${probe.latencyMs === null ? '' : ` · ${probe.latencyMs}ms`}`
       )
     } catch (error) {
+      if (deps.project) throw Error('HTTP 探针采集失败')
       details.push(`HTTP 探针失败：${message(error)}`)
     }
   }
@@ -273,6 +276,9 @@ async function collectErrorLogs(
     return result
   }
 
+  if (deps.project && (!containers.length || containers.length > MAX_LOG_CONTAINERS)) {
+    result.warnings.push('未能完整覆盖项目容器日志')
+  }
   for (const container of containers.slice(0, MAX_LOG_CONTAINERS)) {
     try {
       const text = await readLogs(client, container.id)
@@ -342,13 +348,16 @@ async function runObservation(
     if (deps.connect) {
       client = await deps.connect(application.connectionId)
     } else {
-      const { target } = await resolveSshTarget(application.connectionId)
+      const { target } = await resolveSshTarget(application.connectionId,deps.project?.revision)
       client = await connectSshClient(target)
     }
     const deadline = now() + config.windowSec * 1000
+    const complete: ReleaseObservationSample[] = []
     let consecutiveFailures = 0
     for (;;) {
+      deps.project?.check()
       const sample = await collectSample(client, application.project, probeUrl, deps, now)
+      if (deps.project) complete.push(sample)
       result.samples.push(sample)
       if (result.samples.length > MAX_SAMPLES) result.samples.shift()
       consecutiveFailures = isObservationSampleFailure(sample) ? consecutiveFailures + 1 : 0
@@ -363,8 +372,19 @@ async function runObservation(
       await sleep(Math.min(config.intervalSec * 1000, remaining))
     }
     logs = await collectErrorLogs(client, application.project, config.errorKeywords, deps)
+    if (deps.project) {
+      deps.project.check()
+      if (logs.warnings.length || complete.length < 2 || complete.some(s => s.httpAttempted &&
+        (s.httpStatus == null || (isHttpSuccess(s.httpStatus) && s.latencyMs == null)))) collectionError = '观察证据不完整'
+      const outcome = evaluateObservationOutcome(config,complete,logs,collectionError)
+      if (outcome.status === 'passed' && (now() < deadline || consecutiveFailures >= STOP_AFTER_FAILURES)) {
+        collectionError = '未完成观察窗口'
+      }
+      // Evaluate the entire window before retaining only the most recent samples.
+      result.samples = complete
+    }
   } catch (error) {
-    collectionError = message(error)
+    collectionError = deps.project ? '项目观察采集中断' : message(error)
   } finally {
     client?.end()
   }
@@ -375,8 +395,9 @@ async function runObservation(
     ...result,
     ...outcome,
     status: outcome.status,
-    finishedAt: new Date().toISOString(),
-    errorLogMatches: logs.matches
+    finishedAt: new Date(now()).toISOString(),
+    samples: result.samples.slice(-MAX_SAMPLES),
+    errorLogMatches: deps.project ? [] : logs.matches
   }
   await persist(releaseId, final)
 }

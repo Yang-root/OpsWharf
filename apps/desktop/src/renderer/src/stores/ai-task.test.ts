@@ -38,3 +38,14 @@ it('显式入口替换旧事件范围，后续沿用连接修订',async()=>{
   await state().send('agent','继续')
   expect(prompt.mock.calls[1][0].scopeConnectionIds).toEqual(['sql'])
 })
+it('Agent 回复绑定主进程返回的任务编号，供回复流内进度块使用',async()=>{
+  prompt.mockResolvedValueOnce({accepted:true,taskId:'task-1'})
+  await state().send('agent','检查主机健康')
+  const messages=state().messages.agent
+  const userMessage=messages[messages.length-2]
+  const assistantMessage=messages[messages.length-1]
+  expect(userMessage.role).toBe('user')
+  expect(userMessage.taskId).toBeUndefined()
+  expect(assistantMessage.role).toBe('assistant')
+  expect(assistantMessage.taskId).toBe('task-1')
+})

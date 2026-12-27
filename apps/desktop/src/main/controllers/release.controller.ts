@@ -1,4 +1,5 @@
 import type { IpcMain } from 'electron'
+import { registerProjectPipeline } from './project-release.controller'
 import type {
   ReleaseApplicationInput,
   ReleaseBatchExecuteInput,
@@ -51,6 +52,7 @@ function requireId(value: unknown, label: string): string {
 }
 
 export function registerReleaseController(ipc: IpcMain): void {
+  registerProjectPipeline(ipc)
   ipc.handle('releases:applications', () => listReleaseApplications())
   ipc.handle('releases:saveApplication', (_event, input: ReleaseApplicationInput) =>
     saveReleaseApplication(input)

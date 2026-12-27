@@ -11,9 +11,11 @@ import { useEffect, useRef, useState } from 'react'
 import { diffLines, stripSqlSuggestion } from '../../lib/sql-suggestion'
 import { cx } from '../../lib/cx'
 import { stabilizeStreamingMarkdown, useSmoothText } from '../../lib/use-smooth-text'
-import type { AiMessage } from '../../stores/ai.store'
+import { useAiStore, type AiMessage } from '../../stores/ai.store'
 import type { SqlTab } from '../../stores/workspace.store'
+import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentThinkingSteps, type AgentThinkingStep } from './AgentThinkingSteps'
+import { AgentTaskProgress } from './AgentTaskProgress'
 import { AgentToolCalls } from './AgentToolCalls'
 import { MarkdownText } from './MarkdownText'
 
@@ -58,11 +60,15 @@ export function AiMessageItem({
   onDismiss,
   onRunSql
 }: AiMessageItemProps) {
+  const [reviewed, setReviewed] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [thoughtOpenSet, setThoughtOpenSet] = useState<boolean | null>(null)
   const [answerCollapsed, setAnswerCollapsed] = useState(false)
   const [elapsed, setElapsed] = useState<number | null>(null)
   const startRef = useRef<number | null>(streaming ? Date.now() : null)
+  const respondApproval = useAiStore((s) => s.respondApproval)
+  const approvalGrants = useAiStore((s) => s.approvalGrants)
+  const revokeApprovalGrant = useAiStore((s) => s.revokeApprovalGrant)
 
   useEffect(() => {
     if (streaming) {
@@ -80,7 +86,10 @@ export function AiMessageItem({
 
   if (message.role === 'user') {
     return (
-      <div className="flex animate-[rise-in_180ms_ease-out] justify-end pl-8">
+      <div
+        data-ai-message="user"
+        className="flex animate-[rise-in_180ms_ease-out] justify-end pl-8"
+      >
         <div className="max-w-full rounded-[18px] rounded-br-md border border-line/70 bg-panel-soft px-4 py-2.5 text-[12.5px] leading-6 text-ink shadow-[var(--app-shadow-card)]">
           <p className="whitespace-pre-wrap break-words">{message.text}</p>
           {message.attachments?.length ? (
@@ -141,14 +150,40 @@ export function AiMessageItem({
   if (message.thought) summaryParts.push('思考过程')
 
   return (
-    <div className="flex animate-[rise-in_180ms_ease-out] items-start gap-2.5 pr-1">
+    <div
+      data-ai-message="assistant"
+      className="flex animate-[rise-in_180ms_ease-out] items-start gap-2.5 pr-1"
+    >
       <span className="brand-tile mt-0.5 h-7 w-7 shrink-0 rounded-full">
         <Sparkles size={13} />
       </span>
 
       <div className="min-w-0 flex-1 pt-1">
+        {/* 当前阶段状态（思考 / 调用工具 / 写下答案）置顶展示 */}
+        {live && !message.autoRan ? <AgentThinkingSteps active={thinkingStep} /> : null}
+        {message.taskId ? <AgentTaskProgress taskId={message.taskId} /> : null}
         {message.tools.length > 0 && (
-          <AgentToolCalls tools={message.tools} streaming={streaming} stopped={stopped} />
+          <AgentToolCalls compact={!!message.taskId && !failedCount} tools={message.tools} streaming={streaming} stopped={stopped} />
+        )}
+        {message.approvals && message.approvals.length > 0 && (
+          <div className="my-1.5 space-y-2">
+            {message.approvals.map((item) => (
+              <AgentApprovalCard
+                key={item.approvalId}
+                item={item}
+                canRevise
+                grantActive={
+                  item.kind === 'resolved' &&
+                  Boolean(item.grantId) &&
+                  approvalGrants.some((g) => g.grantId === item.grantId)
+                }
+                onRevokeGrant={(grantId) => void revokeApprovalGrant({ grantId })}
+                respond={(optionId, confirmedProd, revise, reviseFeedback) =>
+                  respondApproval(optionId, confirmedProd, item.approvalId, revise, reviseFeedback)
+                }
+              />
+            ))}
+          </div>
         )}
 
         {message.tools.length > 0 && message.thought ? (
@@ -267,9 +302,6 @@ export function AiMessageItem({
           </div>
         )}
 
-        {/* 当前阶段状态：思考 / 调用工具 / 写下答案，只显示正在发生的那一个 */}
-        {live && !message.autoRan && <AgentThinkingSteps active={thinkingStep} />}
-
         {displayText ? (
           <div>
             <div
@@ -302,6 +334,13 @@ export function AiMessageItem({
           <p className="agent-shimmer inline-block text-[12px] font-medium">
             {hasDetails ? '正在执行…' : '思考中…'}
           </p>
+        )}
+
+        {message.reviewOnly && !live && !message.interrupted && message.text && (
+          <button type="button" className="btn btn-ghost text-xs" disabled={reviewed}
+            onClick={() => setReviewed(true)}>
+            {reviewed ? '方案已确认，未授予执行权限' : '确认方案，暂不执行'}
+          </button>
         )}
 
         {message.autoRan && (

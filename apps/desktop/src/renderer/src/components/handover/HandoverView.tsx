@@ -9,6 +9,7 @@ import {
   ShieldAlert
 } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useUiStore } from '../../stores/ui.store'
 import type {
   HandoverItem,
   HandoverOverall,
@@ -156,6 +157,9 @@ function Section({
 }
 
 export function HandoverView() {
+  const destination = useUiStore(s => s.destination)
+  const graph = destination?.section === 'k8s' ? destination.evidence : undefined
+  const [includeGraph, setIncludeGraph] = useState(false)
   const [periodHours, setPeriodHours] = useState(24)
   const [report, setReport] = useState<HandoverReport | null>(null)
   const [loading, setLoading] = useState(false)
@@ -194,7 +198,9 @@ export function HandoverView() {
       const result = await window.api.handover.exportReport({
         defaultName: `交接班报告-${stamp}`,
         format,
-        report
+        report: graph && includeGraph ? { ...report, graphEvidence: {
+          clusterId: graph.clusterId, nodeId: graph.nodeId, observedAt: graph.observedAt, summary: graph.summary
+        } } : report
       })
       if (result.saved && result.path) setNotice(`已导出：${result.path}`)
     } catch (cause) {
@@ -220,6 +226,9 @@ export function HandoverView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
+          {graph && <label className="text-[12px]">
+            <input type="checkbox" checked={includeGraph} onChange={e=>setIncludeGraph(e.target.checked)} /> 导出时附上图谱证据
+          </label>}
           {PERIODS.map((hours) => (
             <button
               key={hours}
@@ -264,6 +273,7 @@ export function HandoverView() {
           )}
         </div>
       </header>
+      <HandoverNotes />
 
       {error && (
         <div className="mt-4 flex items-start gap-2 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">
@@ -448,4 +458,39 @@ export function HandoverView() {
       )}
     </div>
   )
+}
+
+function HandoverNotes() {
+  const [items,setItems] = useState<import('@shared/api').HandoverNote[]>([])
+  const [error,setError] = useState(false)
+  const [now,setNow] = useState(Date.now)
+  useEffect(() => {
+    let mounted = true
+    const load = async () => {
+      try {
+        const rows = await window.api.handover.notes()
+        if (mounted) {setItems(rows);setError(false);setNow(Date.now())}
+      } catch { if (mounted) setError(true) }
+    }
+    void load()
+    const timer = setInterval(load,60000)
+    return () => {mounted = false;clearInterval(timer)}
+  },[])
+  if (error) return <p className="text-danger">交接事项读取失败，请稍后刷新</p>
+  if (!items.length) return null
+  return <section className="mt-4 rounded-xl border border-line bg-panel p-4">
+    <h2 className="text-section-title">交接待办 · {items.filter(n => !n.confirmedAt).length} 项未确认</h2>
+    <div className="max-h-60 overflow-auto">
+      {items.map(n => <article key={n.id} className="mt-2 border-t border-line pt-2 text-xs">
+        <div className="flex flex-wrap gap-2 text-muted">
+          <strong className={n.confirmedAt ? '' : 'text-brand'}>{n.confirmedAt ? '已确认' : '待确认'}</strong>
+          <span>连接 {n.connectionId}</span>
+          {n.dueAt && <span className={!n.confirmedAt && Date.parse(n.dueAt) <= now ? 'text-danger' : ''}>
+            到期 {new Date(n.dueAt).toLocaleString()}</span>}
+          {n.evidenceRef && <span>{n.evidenceRef}</span>}
+        </div>
+        <p className="mt-1 whitespace-pre-wrap break-words text-ink">{n.content}</p>
+      </article>)}
+    </div>
+  </section>
 }

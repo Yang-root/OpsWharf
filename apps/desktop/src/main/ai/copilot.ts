@@ -7,7 +7,8 @@ import { buildCopilotSchema } from './copilot-schema'
 export async function buildCopilotPrompt(
   input: AiCopilotInput,
   memoryBlock?: string,
-  knowledgeBlock?: string
+  knowledgeBlock?: string,
+  onRelations?: (links:string[]) => void
 ): Promise<string> {
   let connection: CopilotConnectionInfo | null = null
   const connectionId = input.context?.connectionId
@@ -31,8 +32,8 @@ export async function buildCopilotPrompt(
   let schemaBlock: string | null = null
   if (connection && connectionId && input.context?.kind === 'sql') {
     const label = `${connection.database || connection.filePath || '默认库'}（${CONNECTION_TYPE_LABEL[connection.type]}）`
-    const hint = [input.text, input.context.sql ?? ''].join('\n')
-    schemaBlock = await buildCopilotSchema(connectionId, label, hint)
+    const hint = [input.text, input.context.sql, input.context.selection].filter(Boolean).join('\n')
+    schemaBlock = await buildCopilotSchema(connectionId, label, hint, !!input.context.error || !!input.context.recheck, onRelations)
   }
 
   return composeCopilotPrompt(input, connection, memoryBlock, schemaBlock, knowledgeBlock)

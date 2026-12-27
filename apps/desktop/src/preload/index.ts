@@ -6,6 +6,7 @@ import type {
   AiApprovalInput,
   AiCopilotInput,
   AiEvent,
+  RevokeApprovalGrantInput,
   AiModelActiveInput,
   AiModelKeyInput,
   AiPolicyInput,
@@ -13,6 +14,14 @@ import type {
   AiProviderSaveInput,
   AiSessionInput,
   AiSetApiKeyInput,
+  AgentTaskApproveInput,
+  AgentTaskCancelInput,
+  AgentTaskEventsInput,
+  AgentTaskEventPush,
+  AgentTaskListInput,
+  AgentTaskQueryInput,
+  AgentTaskRetryInput,
+  AgentTaskTakeoverInput,
   AlertCorrelationQueryInput,
   AlertRuleInput,
   AlertRuleToggleInput,
@@ -95,6 +104,9 @@ import type {
   ServiceActionPrepareInput,
   ServiceLogsInput,
   ServiceStatusInput,
+  ServerHealthCancelInput,
+  ServerHealthHistoryInput,
+  ServerHealthSnapshotInput,
   SshCloseEvent,
   SshConnectInput,
   SshDataEvent,
@@ -166,6 +178,28 @@ async function invokeTask<T>(channel: string, input: unknown, listener?: Progres
 }
 
 const api: DesktopApi = {
+  learning: {
+    overview: () => invoke('learning:overview'),
+    change: input => invoke('learning:change',input),
+    setAuto: enabled => invoke('learning:setAuto',enabled)
+  },
+  agentTask: {
+    list: (input?: AgentTaskListInput) => invoke('agentTask:list', input),
+    get: (input: AgentTaskQueryInput) => invoke('agentTask:get', input),
+    events: (input: AgentTaskEventsInput) => invoke('agentTask:events', input),
+    cancel: (input: AgentTaskCancelInput) => invoke('agentTask:cancel', input),
+    approve: (input: AgentTaskApproveInput) => invoke('agentTask:approve', input),
+    retryStep: (input: AgentTaskRetryInput) => invoke('agentTask:retryStep', input),
+    background: (input: AgentTaskQueryInput) => invoke('agentTask:background', input),
+    takeover: (input: AgentTaskTakeoverInput) => invoke('agentTask:takeover', input),
+    onEvent: (listener: (event: AgentTaskEventPush) => void) => {
+      const handler = (_event: IpcRendererEvent, payload: AgentTaskEventPush) => listener(payload)
+      ipcRenderer.on('agentTask:event', handler)
+      return () => {
+        ipcRenderer.removeListener('agentTask:event', handler)
+      }
+    }
+  },
   taskHistory: {
     list: () => invoke('tasks:list'),
     detail: ref => invoke('tasks:detail', ref)
@@ -182,6 +216,18 @@ const api: DesktopApi = {
   maintenance: createMaintenanceApi(invoke),
   insights: createInsightsApi(invoke),
   infra: createInfraApi(invoke),
+  k8sGraph: {
+    snapshot: () => invoke('k8sGraph:snapshot'),
+    refresh: () => invoke('k8sGraph:refresh'),
+    choose: local => invoke('k8sGraph:choose', local),
+    add: input => invoke('k8sGraph:add', input),
+    remove: id => invoke('k8sGraph:remove', id)
+  },
+  serverHealth: {
+    snapshot: (input: ServerHealthSnapshotInput) => invoke('serverHealth:snapshot', input),
+    history: (input: ServerHealthHistoryInput) => invoke('serverHealth:history', input),
+    cancel: (input: ServerHealthCancelInput) => invoke('serverHealth:cancel', input)
+  },
   attachments: {
     pick: (input?: AttachmentPickInput) => invoke('attachments:pick', input),
     add: (input: { files: AttachmentFileInput[] }) => invoke('attachments:add', input),
@@ -190,6 +236,15 @@ const api: DesktopApi = {
     readImage: (id: string) => invoke('attachments:readImage', id)
   },
   app: {
+    onPreferences: (handler) => {
+      const listen = (_e:IpcRendererEvent, request:import('../shared/preferences').PreferenceRequest) => {
+        let value
+        try { value = handler(request) } catch { value = null }
+        ipcRenderer.send('preferences:receipt',request.id,value)
+      }
+      ipcRenderer.on('preferences:request',listen)
+      return () => ipcRenderer.removeListener('preferences:request',listen)
+    },
     getInfo: () => invoke('app:getInfo'),
     setTitleBarTheme: (input: { theme: 'light' | 'dark' }) => invoke('app:setTitleBarTheme', input),
     pathForFile: (file: File) => webUtils.getPathForFile(file)
@@ -238,6 +293,7 @@ const api: DesktopApi = {
     exportReport: (input: InspectionExportInput) => invoke('inspection:exportReport', input)
   },
   handover: {
+    notes: () => invoke('handover:notes'),
     generate: (input?: HandoverGenerateInput) => invoke('handover:generate', input),
     exportReport: (input: HandoverExportInput) => invoke('handover:exportReport', input)
   },
@@ -419,6 +475,16 @@ const api: DesktopApi = {
     review: (runId: string, outcome: 'confirmed' | 'not-applied') => invoke('runbooks:review', runId, outcome),
     runDetail: (runId: string) => invoke('runbooks:runDetail', runId)
   },
+  projects: {
+    containers:spec=>invoke('project:containers',spec),
+    targets:()=>invoke('project:targets'),
+    history:()=>invoke('project:history'),
+    plan:input=>invoke('project:plan',input),
+    execute:input=>invoke('project:execute',input),
+    rollback:id=>invoke('project:rollback',id),
+    verify:id=>invoke('project:verify',id),
+    ticket:(input,reason)=>invoke('project:ticket',input,reason)
+  },
   releases: {
     applications: () => invoke('releases:applications'),
     saveApplication: (input: ReleaseApplicationInput) =>
@@ -522,8 +588,11 @@ const api: DesktopApi = {
     copilot: (input: AiCopilotInput) => invoke('ai:copilot', input),
     prompt: (input: AiPromptInput) => invoke('ai:prompt', input),
     approval: (input: AiApprovalInput) => invoke('ai:approval', input),
+    listApprovalGrants: () => invoke('ai:listApprovalGrants'),
+    revokeApprovalGrant: (input: RevokeApprovalGrantInput) => invoke('ai:revokeApprovalGrant', input),
     cancel: (input: AiSessionInput) => invoke('ai:cancel', input),
-    exportAudit: () => invoke('ai:exportAudit'),
+    governanceOverview: () => invoke('ai:governanceOverview'),
+    exportAudit: (input) => invoke('ai:exportAudit',input),
     audit: (input) => invoke('ai:audit', input),
     usage: () => invoke('ai:usage'),
     memory: () => invoke('ai:memory'),

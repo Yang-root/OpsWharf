@@ -13,7 +13,8 @@ export async function validateTaskScope(request: ScopeRequest) {
   if (!Array.isArray(scopeConnectionIds) || scopeConnectionIds.some(id => typeof id !== 'string' || !id.trim())) throw invalid
   const scope = normalizeScope(scopeConnectionIds)
   if (taskScope !== undefined) {
-    if (!taskScope || !Array.isArray(taskScope.targets) || taskScope.targets.length !== scope.size ||
+    if (!taskScope || (taskScope.moduleAdmin !== undefined && typeof taskScope.moduleAdmin !== 'boolean') ||
+        (taskScope.moduleAdmin && taskScope.incident) || !Array.isArray(taskScope.targets) || taskScope.targets.length !== scope.size ||
         taskScope.targets.some(t => !t || !scope.has(t.id) || typeof t.updatedAt !== 'string') ||
         new Set(taskScope.targets.map(t => t.id)).size !== scope.size) throw invalid
   }
@@ -23,7 +24,7 @@ export async function validateTaskScope(request: ScopeRequest) {
     const connection = connections.find(c => c.id === id)
     if (!connection || (taskScope && !taskScope.targets.some(t => t.id === id && t.updatedAt === connection.updatedAt)))
       throw invalid
-    return {id,updatedAt:connection.updatedAt}
+    return {id,updatedAt:connection.updatedAt,env:connection.env}
   })
   let context = ''
   if (incident !== undefined) {
@@ -49,5 +50,7 @@ export async function validateTaskScope(request: ScopeRequest) {
   }
   const notice = scope.size ? '本轮仅可使用以下连接编号，按需通过 ops_list_connections 核对环境。' + JSON.stringify([...scope])
     : '本轮未授权任何连接。仅作本地解释，若需访问资源请先提示用户选择任务范围。'
-  return {scope, targets, notice:notice + context}
+  const admin = taskScope?.moduleAdmin === true
+  return {scope, targets, notice: (admin && !scope.size ? '未选择已有连接。' : notice) + context +
+    (admin ? '已授权本轮模块管理，可使用模块目录中的本地管理操作，已有连接仍须在范围内。' : '')}
 }

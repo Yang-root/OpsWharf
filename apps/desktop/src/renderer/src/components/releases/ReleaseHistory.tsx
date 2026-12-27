@@ -64,6 +64,7 @@ export function ReleaseHistory({ releases, busy, onPrepareRollback }: ReleaseHis
                   Agent
                 </span>
               )}
+              {item.projectRunId && <span className="chip shrink-0" title={item.projectRunId}>流水线 {item.projectRunId.slice(0,8)}</span>}
               {item.planId && (
                 <span className="rounded bg-brand-soft px-1 text-[11px] text-brand">
                   批次 {item.planBatchIndex ?? '-'}
