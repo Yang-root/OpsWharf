@@ -506,6 +506,12 @@ describe('AgentTaskService 内部运行时审批、取消与重试', () => {
     expect(() =>
       service.approve({ taskId, approvalId: approval.id, optionId: 'allow_once' })
     ).toThrow(/生产确认/)
+    expect(() =>
+      service.approve({ taskId, approvalId: approval.id, optionId: 'allow_session', confirmedProd: true })
+    ).toThrow(/暂不支持本次对话允许/)
+    expect(() =>
+      service.approve({ taskId, approvalId: approval.id, optionId: 'allow_always', confirmedProd: true })
+    ).toThrow(/不允许永久自动授权/)
     expect(service.get({ taskId }).approval?.id).toBe(approval.id)
 
     const approved = service.approve({
@@ -724,4 +730,65 @@ it('A19 重开任务库后收敛已审批但没有回执的任务，不重放或
   expect(detail.plan?.steps[0].summary).not.toContain('未执行')
   expect(restarted.get({taskId:completed}).task.status).toBe('succeeded')
   expect(restarted.recoverInterruptedTasks()).toBe(0)
+})
+
+describe('137 后台任务',()=>{
+  const scope={targets:[{id:'ssh-demo',updatedAt:'r1'}]}
+  it('SQLite 重开保留后台进度、原始回执与未决审批，不恢复旧授权',()=>{
+    const {service,pushes}=makeService()
+    const taskId=service.beginAcpTask({goal:'检查服务后重启',scope,verifyOnly:true})
+    const planHash=service.background({taskId}).plan!.planHash
+    service.background({taskId})
+    expect(pushes.filter(p=>p.event.type==='background')).toHaveLength(1)
+    service.recordAcpToolResult(taskId,{tool:'ops_service_status',ok:true,durationMs:1})
+    service.recordAcpApproval(taskId,{approvalId:'old-ticket',title:'重启服务',status:'requested'})
+    expect(pushes.at(-1)).toMatchObject({background:true,event:{type:'approval'}})
+    closeAgentTaskDb()
+    const restarted=makeService().service
+    expect(restarted.recoverInterruptedTasks()).toBe(1)
+    expect(restarted.recoverInterruptedTasks()).toBe(0)
+    const detail=restarted.get({taskId})
+    expect(detail.approval).toBeNull()
+    expect(detail.task.backgroundAt).toBeDefined()
+    expect(detail.task.result?.evidenceRefs.length).toBeGreaterThan(0)
+    const request={taskId,planHash,confirmed:true as const}
+    const checkpoint=restarted.checkpoint(request,scope)
+    expect(checkpoint.verifyOnly).toBe(true)
+    expect(checkpoint.context).toContain('ops_service_status')
+    expect(checkpoint.context).not.toContain('old-ticket')
+    expect(()=>restarted.checkpoint({...request,planHash:'wrong'},scope)).toThrow('计划')
+    expect(checkpoint.context).toContain('expired')
+    expect(()=>restarted.checkpoint({...request,confirmed:false},scope)).toThrow('确认')
+    expect(()=>restarted.checkpoint(request,{targets:[{id:'ssh-demo',updatedAt:'r2'}]})).toThrow('修订')
+    expect(()=>restarted.checkpoint(request,{...scope,moduleAdmin:true})).toThrow('范围')
+    expect(()=>restarted.approve({taskId,approvalId:'old-ticket',optionId:'allow_once'})).toThrow()
+  })
+  it('后台取消仅中断一次，不能续跑已取消任务',()=>{
+    const {service,pushes}=makeService()
+    const cancel=vi.fn()
+    service.setAcpCancelHandler(cancel)
+    const taskId=service.beginAcpTask({goal:'查询内存',scope})
+    const planHash=service.background({taskId}).plan!.planHash
+    service.cancel({taskId})
+    service.cancel({taskId})
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(pushes.at(-1)).toMatchObject({background:true,event:{type:'finished',payload:{status:'cancelled'}}})
+    expect(()=>service.background({taskId})).toThrow()
+    expect(()=>service.checkpoint({taskId,planHash,confirmed:true},scope)).toThrow()
+  })
+  it('正常退出记录中断，续查独立收口，不改原任务，缺新证据不算成功',()=>{
+    const {service}=makeService()
+    const taskId=service.beginAcpTask({goal:'核实部署状态',scope})
+    service.background({taskId})
+    service.interruptBackground(taskId)
+    service.finishAcpTask(taskId,{status:'cancelled',summary:'引擎关闭'})
+    expect(service.get({taskId}).task.status).toBe('manual_takeover')
+    for (const tool of ['none','ops_list_connections','ops_deploy_status']) {
+      const id=service.beginAcpTask({goal:'核实部署状态',scope,resumedFrom:taskId})
+      if (tool!=='none') service.recordAcpToolResult(id,{tool,ok:true,durationMs:1})
+      service.finishAcpTask(id,{status:'succeeded',summary:'已查询'})
+      expect(service.get({taskId:id}).task).toMatchObject({resumedFrom:taskId,status:tool==='ops_deploy_status'?'succeeded':'failed'})
+    }
+    expect(service.get({taskId}).task.status).toBe('manual_takeover')
+  })
 })

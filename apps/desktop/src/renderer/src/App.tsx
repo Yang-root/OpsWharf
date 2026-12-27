@@ -1,4 +1,5 @@
 import { AgentApprovalHost } from './components/ai/ApprovalDialog'
+import { BackgroundTaskNotices } from './components/ai/AgentTaskHistory'
 import { subscribeModuleEvents } from './lib/module-events'
 import { workbenchLayout } from './lib/workbench-layout'
 import { MaintenanceView } from './components/maintenance/MaintenanceView'
@@ -103,6 +104,8 @@ export default function App() {
       if (event.key !== 'Escape') return
       if (useUiStore.getState().paletteOpen) return
       if (document.querySelector('.dialog-backdrop, [aria-modal="true"]')) return
+      // M144-6：存在待审批卡片或顶部提醒条时，Esc 仅用于审批拒绝/收起退回输入，不收起 AI 面板
+      if (useAiStore.getState().approval !== null) return
 
       const target = event.target as HTMLElement | null
       const typing =
@@ -211,6 +214,7 @@ export default function App() {
 
       {paletteOpen && <CommandPalette />}
       <AgentApprovalHost />
+      <BackgroundTaskNotices />
       <Feedback />
     </div>
   )

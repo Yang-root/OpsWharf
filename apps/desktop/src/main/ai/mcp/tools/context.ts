@@ -364,7 +364,7 @@ export function createToolContext(options: OpsToolOptions): OpsToolContext {
         // 未通过白名单校验的输入可能包含日志、SQL 或凭据，不得写入审计。
         validate?.(input)
         base.connectionId = typeof input.connectionId === 'string' ? input.connectionId : undefined
-        base.args = name === 'ops_change_preview' || /^ops_(?:lb_|llm_|server_|module_|file_|host_|network_|ssh_|systemd_|process_|service_)/.test(name) || name === 'ops_deploy_plan' || name === 'ops_env_init_plan' || name.startsWith('ops_k8s_') || name.startsWith('ops_project_release_') ? '{}' : summarizeAuditArgs(input)
+        base.args = name === 'ops_change_preview' || /^ops_(?:log_|lb_|llm_|server_|module_|file_|host_|network_|ssh_|systemd_|process_|service_)/.test(name) || name === 'ops_deploy_plan' || name === 'ops_env_init_plan' || name.startsWith('ops_k8s_') || name.startsWith('ops_project_release_') ? '{}' : summarizeAuditArgs(input)
         if (base.connectionId) assertInScope(options.scope(), base.connectionId)
         const result = await handler(input)
         if (name === 'ops_change_preview' && result && typeof result === 'object') {

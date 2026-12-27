@@ -67,6 +67,8 @@ describe('工具聚合注册', () => {
       llmDeploy: 10,
       serverHealth: 2,
       changePreview: 1,
+      hostProfile: 2,
+      logDiagnostics: 1,
       docker: 15,
       kubernetes: 9,
       k8sGraph: 9,
@@ -92,7 +94,7 @@ describe('工具聚合注册', () => {
     const names = tools.map((tool) => tool.name)
     expect(names).toEqual([...EXPECTED_TOOL_ORDER])
     expect(new Set(names).size).toBe(names.length)
-    expect(names.length).toBe(128)
+    expect(names.length).toBe(131)
     expect(tools.filter(t=>t.write).map(t=>t.name).sort()).toEqual([...DENIABLE_WRITE_TOOLS].sort())
   })
 })

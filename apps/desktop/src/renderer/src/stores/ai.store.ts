@@ -3,7 +3,9 @@ import { create } from 'zustand'
 import { attachmentKey } from '../lib/draft-files'
 import type {
   AttachmentMeta,
+  AiApprovalGrantLevel,
   AiApprovalRequest,
+  AiApprovalRisk,
   AgentTaskScope,
   AiEvent,
   AiExpertRole,
@@ -16,8 +18,13 @@ import type {
   AiProviderSaveInput,
   AiStatus,
   AiUsageSummary,
-  AiWorkspaceContext
+  AiWorkspaceContext,
+  ApprovalOperationCategory,
+  PersistedApprovalReceipt,
+  RevokeApprovalGrantInput,
+  SessionApprovalGrantView
 } from '@shared/api'
+import type { ApprovalCardItem } from '../components/ai/AgentApprovalCard'
 import { applyAiWorkspaceAction, type AiWorkspaceRef } from '../lib/ai-workspace'
 import { defaultChartSpec, isChartIntent } from '../lib/chart-data'
 import { extractSqlSuggestion } from '../lib/sql-suggestion'
@@ -66,6 +73,8 @@ export interface AiMessage {
   taskId?: string
   /** 本次提问携带的附件名（仅用于展示，不含内容） */
   attachments?: string[]
+  /** 144 对话内风险审批卡片（挂起与终态回执；持久化前裁剪为脱敏最小终态回执） */
+  approvals?: ApprovalCardItem[]
 }
 
 // Only the active turn may continue. Neither rows nor retry state enter persisted chat history.
@@ -168,6 +177,7 @@ async function finishCopilotRead(turn: CopilotReadTurn, sql: string | null): Pro
 }
 
 export interface AiSendOptions {
+  resume?: {taskId:string;planHash:string;scope:AgentTaskScope}
   context?: AiWorkspaceContext
   /** Agent 本次任务允许访问的连接 */
   scopeConnectionIds?: string[]
@@ -208,13 +218,99 @@ let approvalTimer: ReturnType<typeof setTimeout> | null = null
 let hydrated = false
 let initPromise: Promise<void> | null = null
 
+/** 持久化前清洗审批条目（M144-7）：丢弃 pending 与大段脚本/diff/反馈原文，仅留最小脱敏终态回执。 */
+export function sanitizeApprovalsForPersist(
+  items: readonly ApprovalCardItem[] | undefined
+): PersistedApprovalReceipt[] | undefined {
+  if (!items || items.length === 0) return undefined
+  const out: PersistedApprovalReceipt[] = []
+  for (const item of items.slice(-20)) {
+    if (item.kind === 'pending') continue
+    if (item.kind === 'blocked') {
+      out.push({
+        approvalId: item.approvalId,
+        title: item.title.slice(0, 120),
+        ...(item.toolName ? { toolName: item.toolName } : {}),
+        ...(item.category ? { category: item.category } : {}),
+        finalRisk: 'critical',
+        level: 'hard_blocked',
+        ...(item.ruleId ? { ruleId: item.ruleId } : {}),
+        resolvedAt: item.blockedAt
+      })
+    } else {
+      out.push({
+        approvalId: item.approvalId,
+        title: item.title.slice(0, 120),
+        ...(item.toolName ? { toolName: item.toolName } : {}),
+        ...(item.category ? { category: item.category } : {}),
+        finalRisk: item.finalRisk,
+        level: item.level,
+        ...(item.autoMatched ? { autoMatched: true } : {}),
+        resolvedAt: item.resolvedAt
+      })
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function restorePersistedApprovals(raw: unknown): ApprovalCardItem[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const validLevels = new Set<AiApprovalGrantLevel>([
+    'once',
+    'session',
+    'denied',
+    'timeout',
+    'revise',
+    'hard_blocked'
+  ])
+  const validRisks = new Set<AiApprovalRisk>(['low', 'medium', 'high', 'critical'])
+  const out: ApprovalCardItem[] = []
+  for (const entry of raw.slice(-20)) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    if (typeof item.approvalId !== 'string' || typeof item.title !== 'string') continue
+    const level = item.level as AiApprovalGrantLevel
+    const finalRisk = item.finalRisk as AiApprovalRisk
+    if (!validLevels.has(level) || !validRisks.has(finalRisk)) continue
+    const at = typeof item.resolvedAt === 'number' ? item.resolvedAt : Date.now()
+    if (level === 'hard_blocked') {
+      out.push({
+        kind: 'blocked',
+        approvalId: item.approvalId,
+        title: item.title.slice(0, 120),
+        ...(typeof item.toolName === 'string' ? { toolName: item.toolName } : {}),
+        ...(typeof item.category === 'string' ? { category: item.category as ApprovalOperationCategory } : {}),
+        ...(typeof item.ruleId === 'string' ? { ruleId: item.ruleId } : {}),
+        blockedAt: at
+      })
+    } else {
+      out.push({
+        kind: 'resolved',
+        approvalId: item.approvalId,
+        title: item.title.slice(0, 120),
+        ...(typeof item.toolName === 'string' ? { toolName: item.toolName } : {}),
+        ...(typeof item.category === 'string' ? { category: item.category as ApprovalOperationCategory } : {}),
+        finalRisk,
+        level,
+        ...(item.autoMatched === true ? { autoMatched: true } : {}),
+        resolvedAt: at
+      })
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
 function trimMessages(messages: AiMessage[]): AiMessage[] {
-  return messages.slice(-MAX_HISTORY_MESSAGES).map((message) => ({
-    ...message,
-    text: message.text.slice(0, MAX_MESSAGE_CHARS),
-    thought: message.thought.slice(0, 4000),
-    tools: message.tools.slice(-20)
-  }))
+  return messages.slice(-MAX_HISTORY_MESSAGES).map((message) => {
+    const persistedApprovals = sanitizeApprovalsForPersist(message.approvals)
+    return {
+      ...message,
+      text: message.text.slice(0, MAX_MESSAGE_CHARS),
+      thought: message.thought.slice(0, 4000),
+      tools: message.tools.slice(-20),
+      approvals: persistedApprovals as unknown as ApprovalCardItem[] | undefined
+    }
+  })
 }
 
 function schedulePersist(messages: Record<AiMode, AiMessage[]>): void {
@@ -260,6 +356,7 @@ function normalizeList(value: unknown): AiMessage[] | null {
       connectionId: typeof item.connectionId === 'string' ? item.connectionId : undefined,
       taskId: typeof item.taskId === 'string' ? item.taskId : undefined,
       interrupted: item.interrupted === true,
+      approvals: restorePersistedApprovals(item.approvals),
       suggestion: null
     })
   }
@@ -324,6 +421,8 @@ interface AiState {
   /** 用户主动停止后，不把部分回复当作完整建议 */
   cancelled: Record<AiMode, boolean>
   approval: AiApprovalRequest | null
+  /** 当前任务活跃「本次对话允许」授权（仅存内存态，永不写入 localStorage） */
+  approvalGrants: SessionApprovalGrantView[]
   starting: boolean
   error: string | null
   /** 轻量提示（例如图片被跳过/退回），不写入消息历史 */
@@ -350,7 +449,15 @@ interface AiState {
   applyActiveModel: (input: AiModelActiveInput) => Promise<void>
   start: () => Promise<void>
   send: (mode: AiMode, text: string, options?: AiSendOptions) => Promise<void>
-  respondApproval: (optionId: string | null, confirmedProd?: boolean, requestId?: string, revise?: boolean) => Promise<void>
+  respondApproval: (
+    optionId: string | null,
+    confirmedProd?: boolean,
+    requestId?: string,
+    revise?: boolean,
+    reviseFeedback?: string
+  ) => Promise<void>
+  loadApprovalGrants: () => Promise<void>
+  revokeApprovalGrant: (input: RevokeApprovalGrantInput) => Promise<void>
   cancel: (mode: AiMode) => Promise<void>
   dismissSuggestion: (mode: AiMode, messageId: string) => void
   loadGovernance: () => Promise<void>
@@ -383,6 +490,7 @@ export const useAiStore = create<AiState>((set, get) => ({
   streaming: emptyStreaming(),
   cancelled: { copilot: false, agent: false },
   approval: null,
+  approvalGrants: [],
   starting: false,
   error: null,
   notice: null,
@@ -520,10 +628,11 @@ export const useAiStore = create<AiState>((set, get) => ({
       const result = await window.api.ai.start()
       set({
         ...(sessions.agent && sessions.agent !== result.sessionId ?
-          {taskScope:{targets:[]},taskEpoch:get().taskEpoch+1} : {}),
+          {taskScope:{targets:[]},taskEpoch:get().taskEpoch+1,approvalGrants:[]} : {}),
         sessions: { copilot: result.copilotSessionId, agent: result.sessionId },
         starting: false
       })
+      void get().loadApprovalGrants()
       await get().refresh()
     } catch (error) {
       set({ error: toMessage(error), starting: false })
@@ -558,7 +667,7 @@ export const useAiStore = create<AiState>((set, get) => ({
         get().setTaskScope({targets})
       }
     }
-    const taskScope = get().taskScope
+    const taskScope = options?.resume?.scope ?? get().taskScope
     const context = options?.context
     const reply =
       mode === 'copilot'
@@ -634,6 +743,7 @@ export const useAiStore = create<AiState>((set, get) => ({
       } else {
         const result = await window.api.ai.prompt({
           sessionId,
+          ...(options?.resume && {resume:{taskId:options.resume.taskId,planHash:options.resume.planHash,confirmed:true as const}}),
           text: content,
           scopeConnectionIds: taskScope.targets.map(t => t.id),
           taskScope,
@@ -661,14 +771,17 @@ export const useAiStore = create<AiState>((set, get) => ({
     }
   },
 
-  respondApproval: async (optionId, confirmedProd, requestId, revise) => {
+  respondApproval: async (optionId, confirmedProd, requestId, revise, reviseFeedback) => {
     const approval = get().approval
     if (!approval || (requestId && approval.id !== requestId)) return
     try {
       await window.api.ai.approval({
         id: approval.id,
         optionId,
-        ...(revise && optionId === null ? {revise: true} : {}),
+        ...(revise && optionId === null ? { revise: true } : {}),
+        ...(revise && optionId === null && reviseFeedback?.trim()
+          ? { reviseFeedback: reviseFeedback.trim() }
+          : {}),
         ...(confirmedProd ? { confirmedProd: true } : {})
       })
     } catch (error) {
@@ -682,12 +795,30 @@ export const useAiStore = create<AiState>((set, get) => ({
         return
       }
       set({ error: message })
-      return
+      throw error
     }
     if (get().approval?.id !== approval.id) return
     if (approvalTimer) clearTimeout(approvalTimer)
     approvalTimer = null
     set({ approval: null })
+  },
+
+  loadApprovalGrants: async () => {
+    try {
+      const grants = await window.api.ai.listApprovalGrants()
+      set({ approvalGrants: grants })
+    } catch {
+      // 忽略启动早期查询异常
+    }
+  },
+
+  revokeApprovalGrant: async (input) => {
+    try {
+      const res = await window.api.ai.revokeApprovalGrant(input)
+      set({ approvalGrants: res.grants })
+    } catch (error) {
+      set({ error: toMessage(error) })
+    }
   },
 
   cancel: async (mode) => {
@@ -869,7 +1000,127 @@ export const useAiStore = create<AiState>((set, get) => ({
         approvalTimer = null
         set({ approval: null })
       }, event.request.expiresAt ? Math.max(0,event.request.expiresAt-Date.now()) : 60_000)
-      set({ approval: event.request })
+      set((state) => {
+        const messages = [...state.messages.agent]
+        let last = messages[messages.length - 1]
+        if (!last || last.role !== 'assistant') {
+          last = assistantMessage()
+          messages.push(last)
+        }
+        const existing = last.approvals ?? []
+        const nextApprovals: ApprovalCardItem[] = existing.some((a) => a.approvalId === event.request.id)
+          ? existing
+          : [...existing, { kind: 'pending', approvalId: event.request.id, request: event.request }]
+        messages[messages.length - 1] = { ...last, approvals: nextApprovals }
+        return {
+          approval: event.request,
+          messages: { ...state.messages, agent: messages }
+        }
+      })
+      return
+    }
+
+    if (event.type === 'approval_resolved') {
+      if (get().approval?.id === event.approvalId) {
+        if (approvalTimer) clearTimeout(approvalTimer)
+        approvalTimer = null
+      }
+      set((state) => {
+        let updated = false
+        const messages = state.messages.agent.map((message) => {
+          if (!message.approvals?.some((item) => item.approvalId === event.approvalId)) return message
+          updated = true
+          return {
+            ...message,
+            approvals: message.approvals.map((item): ApprovalCardItem =>
+              item.approvalId === event.approvalId
+                ? {
+                    kind: 'resolved',
+                    approvalId: event.approvalId,
+                    title: event.title,
+                    toolName: event.toolName,
+                    category: event.category,
+                    finalRisk: event.finalRisk,
+                    level: event.level,
+                    ...(event.autoMatched ? { autoMatched: true } : {}),
+                    ...(event.grantId ? { grantId: event.grantId } : {}),
+                    ...(event.hitCount !== undefined ? { hitCount: event.hitCount } : {}),
+                    ...(event.maxHits !== undefined ? { maxHits: event.maxHits } : {}),
+                    ...(event.reviseFeedback ? { reviseFeedback: event.reviseFeedback } : {}),
+                    resolvedAt: event.resolvedAt
+                  }
+                : item
+            )
+          }
+        })
+        if (!updated) {
+          const next = [...messages]
+          let last = next[next.length - 1]
+          if (!last || last.role !== 'assistant') {
+            last = assistantMessage()
+            next.push(last)
+          }
+          const receipt: ApprovalCardItem = {
+            kind: 'resolved',
+            approvalId: event.approvalId,
+            title: event.title,
+            toolName: event.toolName,
+            category: event.category,
+            finalRisk: event.finalRisk,
+            level: event.level,
+            ...(event.autoMatched ? { autoMatched: true } : {}),
+            ...(event.grantId ? { grantId: event.grantId } : {}),
+            ...(event.hitCount !== undefined ? { hitCount: event.hitCount } : {}),
+            ...(event.maxHits !== undefined ? { maxHits: event.maxHits } : {}),
+            ...(event.reviseFeedback ? { reviseFeedback: event.reviseFeedback } : {}),
+            resolvedAt: event.resolvedAt
+          }
+          next[next.length - 1] = { ...last, approvals: [...(last.approvals ?? []), receipt] }
+          return {
+            approval: state.approval?.id === event.approvalId ? null : state.approval,
+            messages: { ...state.messages, agent: next }
+          }
+        }
+        return {
+          approval: state.approval?.id === event.approvalId ? null : state.approval,
+          messages: { ...state.messages, agent: messages }
+        }
+      })
+      schedulePersist(get().messages)
+      return
+    }
+
+    if (event.type === 'approval_blocked') {
+      set((state) => {
+        const messages = [...state.messages.agent]
+        let last = messages[messages.length - 1]
+        if (!last || last.role !== 'assistant') {
+          last = assistantMessage()
+          messages.push(last)
+        }
+        const blockedItem: ApprovalCardItem = {
+          kind: 'blocked',
+          approvalId: `blocked-${event.blockedAt}-${Math.random().toString(36).slice(2, 8)}`,
+          title: event.title,
+          toolName: event.toolName,
+          category: event.category,
+          ruleId: event.ruleId,
+          reason: event.reason,
+          ...(event.saferAlternatives ? { saferAlternatives: event.saferAlternatives } : {}),
+          blockedAt: event.blockedAt
+        }
+        messages[messages.length - 1] = {
+          ...last,
+          approvals: [...(last.approvals ?? []), blockedItem]
+        }
+        return { messages: { ...state.messages, agent: messages } }
+      })
+      schedulePersist(get().messages)
+      return
+    }
+
+    if (event.type === 'approval_grants') {
+      set({ approvalGrants: event.grants })
       return
     }
 

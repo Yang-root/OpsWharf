@@ -156,14 +156,14 @@ export async function getDockerOverview(input: DockerOverviewInput, expectedRevi
   }
 }
 
-export async function getDockerLogs(input: DockerLogsInput): Promise<DockerLogsResult> {
+export async function getDockerLogs(input: DockerLogsInput, revision?: string): Promise<DockerLogsResult> {
   if (!input || typeof input !== 'object') throw new Error('日志参数无效')
   const connectionId = assertConnectionId(input.connectionId)
   if (typeof input.containerId !== 'string' || !input.containerId.trim()) {
     throw new Error('容器 ID 不能为空')
   }
 
-  const { target } = await resolveSshTarget(connectionId)
+  const { target } = await resolveSshTarget(connectionId, revision)
   const client = await connectSshClient(target)
   try {
     return await readDockerContainerLogs(client, input.containerId, input.tail)

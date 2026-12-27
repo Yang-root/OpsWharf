@@ -48,6 +48,23 @@ it('服务器状态监测关键词命中只读监测提示段，且不破坏概�
   expect(concept.promptBlock).not.toContain('ops_server_health')
 })
 
+it('136 主机与应用画像关键词命中只读画像提示，不误伤概念问答', () => {
+  for (const text of [
+    '看看这台主机 8080 端口是什么服务',
+    '先了解目标服务器环境和部署目录',
+    '检查主机上的 cron 和证书配置'
+  ]) {
+    const contract = buildAgentTaskContract({ text, authorizedCount: 1 })
+    expect(contract.mode).toBe('read_only')
+    expect(contract.promptBlock).toContain('ops_host_profile')
+    expect(contract.promptBlock).toContain('ops_host_profile_find')
+    expect(contract.promptBlock).toContain('不可信')
+  }
+  const concept = buildAgentTaskContract({ text: '什么叫端口？' })
+  expect(concept.promptBlock).toContain('仅提供说明')
+  expect(concept.promptBlock).not.toContain('ops_host_profile')
+})
+
 it('生成部署计划时禁止写入，明确安装或执行时仍需审批', () => {
   for (const text of ['请生成 Docker 部署计划', '只要 Compose 部署预览', '给我 Docker 初始化计划，先不安装', '配置 Docker，不执行']) {
     expect(analyzeAgentIntent(text).readOnlyLocked).toBe(true)

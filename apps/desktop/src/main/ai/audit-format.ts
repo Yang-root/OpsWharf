@@ -1,4 +1,11 @@
-import type { AiAuditQueryInput, AiAuditRecord } from '../../shared/api'
+import type {
+  AiApprovalGrantLevel,
+  AiApprovalRisk,
+  AiAuditQueryInput,
+  AiAuditRecord
+} from '../../shared/api'
+import { APPROVAL_GRANT_LEVEL_LABELS } from '../../shared/contracts/approval'
+import { isSha256Hex } from '../services/change-preview.model'
 import { maskSensitive } from './mask'
 
 export type AiAuditEntry = AiAuditRecord
@@ -47,6 +54,17 @@ const APPROVAL_LABEL: Record<NonNullable<AiAuditEntry['approval']>, string> = {
   not_required: '无需审批'
 }
 
+const VALID_APPROVAL_LEVELS = new Set<AiApprovalGrantLevel>([
+  'once',
+  'session',
+  'denied',
+  'timeout',
+  'revise',
+  'hard_blocked'
+])
+
+const VALID_RISKS = new Set<AiApprovalRisk>(['low', 'medium', 'high', 'critical'])
+
 export const AUDIT_CSV_COLUMNS = [
   '时间',
   '来源',
@@ -76,9 +94,12 @@ function cleanText(text:string) {
     .replace(/(["']?\b(?:passphrase|private[_-]?key|access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token)\b["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;}]+)/gi,'$1***'))
 }
 
-/** 只复制审计契约字段，历史记录在查询与导出时也重新脱敏。 */
+/** 只复制审计契约字段，历史记录在查询与导出时也重新脱敏；64 位 hex 哈希豁免手机号误伤。 */
 export function safeAuditEntry(entry:AiAuditEntry):AiAuditEntry {
   const text=(v:unknown)=>typeof v==='string'?cleanText(v).slice(0,512):undefined
+  const hexHash=(v:unknown)=>isSha256Hex(v)?v.toLowerCase():undefined
+  const risk=(v:unknown)=>typeof v==='string' && VALID_RISKS.has(v as AiApprovalRisk)?v as AiApprovalRisk:undefined
+  const level=(v:unknown)=>typeof v==='string' && VALID_APPROVAL_LEVELS.has(v as AiApprovalGrantLevel)?v as AiApprovalGrantLevel:undefined
   let args:string|undefined
   if(typeof entry.args==='string') {
     try {
@@ -86,10 +107,38 @@ export function safeAuditEntry(entry:AiAuditEntry):AiAuditEntry {
       args=value && typeof value==='object'?summarizeAuditArgs(value):text(entry.args)
     } catch { args=text(entry.args) }
   }
-  return {at:text(entry.at)??'',tool:text(entry.tool)??'',source:entry.source,status:entry.status,
-    sessionId:text(entry.sessionId),taskId:text(entry.taskId),connectionId:text(entry.connectionId),
+  const approvalLevel = level(entry.approvalLevel)
+  const staticRisk = risk(entry.staticRisk)
+  const aiRisk = risk(entry.aiRisk)
+  const finalRisk = risk(entry.finalRisk)
+  const grantId = text(entry.grantId)
+  const hardBlockRuleId = text(entry.hardBlockRuleId)
+  const planHash = hexHash(entry.planHash)
+  const actionHash = hexHash(entry.actionHash)
+  const previewHash = hexHash(entry.previewHash)
+  return {
+    at:text(entry.at)??'',
+    tool:text(entry.tool)??'',
+    source:entry.source,
+    status:entry.status,
+    sessionId:text(entry.sessionId),
+    taskId:text(entry.taskId),
+    connectionId:text(entry.connectionId),
     durationMs:Number.isFinite(entry.durationMs)?Math.max(0,entry.durationMs):0,
-    args,error:text(entry.error),approval:entry.approval && Object.hasOwn(APPROVAL_LABEL,entry.approval)?entry.approval:undefined,confirmedBy:text(entry.confirmedBy)}
+    args,
+    error:text(entry.error),
+    approval:entry.approval && Object.hasOwn(APPROVAL_LABEL,entry.approval)?entry.approval:undefined,
+    confirmedBy:text(entry.confirmedBy),
+    ...(approvalLevel ? { approvalLevel } : {}),
+    ...(staticRisk ? { staticRisk } : {}),
+    ...(aiRisk ? { aiRisk } : {}),
+    ...(finalRisk ? { finalRisk } : {}),
+    ...(grantId ? { grantId } : {}),
+    ...(hardBlockRuleId ? { hardBlockRuleId } : {}),
+    ...(planHash ? { planHash } : {}),
+    ...(actionHash ? { actionHash } : {}),
+    ...(previewHash ? { previewHash } : {})
+  }
 }
 
 export function formatAuditLine(entry: AiAuditEntry): string {
@@ -115,7 +164,11 @@ export function buildAuditCsv(entries: readonly AiAuditEntry[]): string {
         entry.tool,
         entry.connectionId,
         STATUS_LABEL[entry.status],
-        entry.approval ? APPROVAL_LABEL[entry.approval] : '',
+        entry.approvalLevel
+          ? APPROVAL_GRANT_LEVEL_LABELS[entry.approvalLevel]
+          : entry.approval
+            ? APPROVAL_LABEL[entry.approval]
+            : '',
         entry.confirmedBy,
         entry.durationMs,
         entry.args,

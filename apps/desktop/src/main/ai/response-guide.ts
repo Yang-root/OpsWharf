@@ -1,4 +1,5 @@
 import { isConceptQuestion } from './answer-routing'
+import { isBatchAdvice, sentenceTarget } from './dialogue'
 
 /** Presentation only. Never use model-generated formatting as authorization. */
 export function responseGuide(text: string): string {
@@ -6,6 +7,22 @@ export function responseGuide(text: string): string {
     '直接回应本轮问题，按用户指定的篇幅、格式和熟悉程度回答。简单问题一句话即可，省略空栏目。追问只补差异，从卡住的步骤接着讲；换目标后重新核实上下文。',
     '区分事实和推断，关键风险、未完成项和证据缺口不能省略。引用知识时注明来源、适用版本与冲突，不编造数据、日志、链接或执行结果。保护凭据。'
   ]
+  const sentences = sentenceTarget(text)
+  if (sentences) {
+    lines.push('严格用 ' + sentences + ' 句话回答，每句约 30 字，以句号结束。只讲核心含义，不展开实现细节、示例和括号补充。不加标题、列表、前言或追问。')
+    return lines.join('\n')
+  }
+  if (isBatchAdvice(text)) {
+    lines.push('这是处置方法咨询。直接用三到四个短步骤说明保留成功项、核实失败与未知项、重新审批和单独复验。不要整批重放，不要展开工具清单和环境说明，不声称执行过任何操作。')
+    return lines.join('\n')
+  }
+  if (/^新手(?:怎么|如何)(?:安装|部署)\s*[a-z0-9._-]+[？?。]*$/i.test(text)) {
+    lines.push('系统版本未知，给出最多四步的安装路线和成功判断，最后只问操作系统和版本。不要默认发行版，也不要在确认前给出改软件源、安装软件的命令。')
+    return lines.join('\n')
+  }
+  if (/新手|如何|怎么|步骤|教程/.test(text) && !/详细|完整|展开|手册|报告|对比/.test(text)) {
+    lines.push('从最常用的一条路径开始，只写必要步骤和验证方法。简单查询给一条命令并说明看哪一列。新手安装先给最短流程，环境不同再问系统版本。省略工具内部名称、权限声明和进阶选项。')
+  }
   if (/继续讲|第.{1,3}步|没找到|再简单|换成/.test(text)) {
     lines.push('追问只接续可见的上轮答复。只有上轮问题时不要虚构已讲过的步骤，只问当前进度或用一句话给最可能的下一步。')
   }
@@ -29,7 +46,7 @@ export function responseGuide(text: string): string {
   if (/表格|列表|对比|比较|区别|差异|汇总|分别|各台|多台|巡检|排行|趋势|批量|[两三四五六七八九\d]台/.test(text)) {
     lines.push('多对象同指标优先 Markdown 表格，通常 3 至 5 列，统一单位和精度，注明时间和口径。区分 0、缺失、过期和超时。大表先列异常及展示数/总数。日志和命令放表外，数据库原始行留在工作区。只有真实带时间样本才画趋势。')
   }
-  if (!/怎么|如何|为什么|怎样|只给命令/.test(text) && /报告|方案|计划|步骤|初稿|文档|脚本|配置|排查|诊断|部署|修复|发布|恢复|验证|执行|审批|审稿/.test(text)) {
+  if (!/怎么|如何|为什么|怎样|只给命令|按步骤说明|分步说明/.test(text) && /报告|方案|计划|步骤|初稿|文档|脚本|配置|排查|诊断|部署|修复|发布|恢复|验证|执行|审批|审稿/.test(text)) {
     lines.push('明确交付目标、范围与验收条件，拟稿后逐项自检遗漏、引用、依赖和矛盾，失败先诊断再修订复验，不降低标准。只要草稿就止于草稿。区分静态检查、隔离测试与现场验证，不能验证时标明未验证。只讲必要依据，不展开内部推理。')
   }
   if (/超时|断线|审批|批准|回滚|发布成功|采样/.test(text)) {

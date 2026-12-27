@@ -7,16 +7,21 @@ import { AcpCycle, type ToolAttempt } from './agent-task/acp-cycle'
 import { defaultTaskBudget } from '../models/agent-task.repository'
 import { aiEngine } from './engine'
 
-const state = vi.hoisted(() => ({ batch:false,revision:1, stopped:false, gone:false, approvals:vi.fn(), finished:vi.fn() }))
+const state = vi.hoisted(() => ({ empty:false,batch:false,revision:1, stopped:false, gone:false, approvals:vi.fn(), finished:vi.fn() }))
 vi.mock('electron', () => ({ app:{getPath:()=>{throw Error('no disk')}}, BrowserWindow:{} }))
 vi.mock('../services/agent-task.service',()=>({agentTaskService:{
+  checkpoint:()=>({taskId:'original',goal:'重启测试服务',verifyOnly:true,context:'已完成前置检查，缺少回执'}),
   beginAcpTask:()=>'task',acpBinding:()=>({stepId:'run',planVersion:state.revision,planHash:'a'.repeat(64)}),
   recordAcpApproval:state.approvals,finishAcpTask:state.finished,updateAcpBudget:vi.fn(),recordAcpThought:vi.fn()
 }}))
 vi.mock('../models/connection.repository',()=>({readConnections: async ()=>state.batch ? ['A','B'].map(id=>({id,name:id,type:'ssh',updatedAt:'1'})) : [{id:'host',name:'demo',env:'prod'}]}))
 vi.mock('./usage.store',()=>({writePersistedUsage:async()=>{}}))
 vi.mock('./audit',()=>({appendAiAudit:vi.fn(),summarizeAuditArgs:()=>''}))
-vi.mock('./task-scope',()=>({validateTaskScope: async()=>{if(state.stopped) throw Error('范围已改变');if(state.batch)return {scope:new Set(['A','B']),targets:['A','B'].map(id=>({id,updatedAt:'1'})),notice:'测试'};return {scope:new Set(['host']),targets:[{id:'host',updatedAt:'1'}],notice:'授权 host'}}}))
+vi.mock('./task-scope',()=>({validateTaskScope: async()=>{
+  if(state.stopped) throw Error('范围已改变')
+  const ids = state.empty ? [] : state.batch ? ['A','B'] : ['host']
+  return {scope:new Set(ids),targets:ids.map(id=>({id,updatedAt:'1'})),notice:'测试'}
+}}))
 
 interface Harness {
   cycle: AcpCycle
@@ -36,7 +41,7 @@ beforeEach(()=>{
   request.mockReset()
   state.approvals.mockReturnValue(true)
   events.length=0
-  Object.assign(state,{batch:false,revision:1,stopped:false,gone:false})
+  Object.assign(state,{empty:false,batch:false,revision:1,stopped:false,gone:false})
   Object.assign(engine,{
     agentStarts:new AdmissionWindow(20),readMetrics:undefined,intendedHost:undefined,lastComparison:undefined,localTurn:undefined,delivered:undefined,definition:undefined,copilotSessionId:'copilot',owner:{isDestroyed:()=>state.gone,send:(_:string,event:AiEvent)=>events.push(event)},
     client:{request,notify:vi.fn()},agentSessionId:'session',agentTaskId:'task',policyLoaded:true,
@@ -210,6 +215,73 @@ function chunks(sessionId:string,answer:string) {
     engine.handleNotification('session/update',{sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}})
   }
 }
+it.each(['none','ops_list_connections','ops_service_status'])('137 只读续查拒绝重放和审批，需要新的目标回执 %s',async tool=>{
+  Object.assign(engine,{agentTaskId:null})
+  let denied=''
+  request.mockImplementationOnce(async()=>{
+    try {engine.cycle.start('ops_service_action',{},true)}
+    catch(error) {denied=String(error)}
+    if (tool!=='none') {
+      const check=engine.cycle.start(tool,{connectionId:'host'},false)
+      engine.cycle.finish(check,tool,false)
+    }
+    chunks('session','原操作仍待核对。')
+    return {stopReason:'end_turn'}
+  })
+  await aiEngine.prompt({sessionId:'session',text:'立即发送变更指令',scopeConnectionIds:['host'],
+    taskScope:{targets:[{id:'host',updatedAt:'1'}]},resume:{taskId:'original',planHash:'a'.repeat(64),confirmed:true}})
+  await vi.waitFor(()=>expect(events.some(event=>event.type==='done')).toBe(true))
+  expect(denied).toContain('只读续查')
+  expect(JSON.stringify(request.mock.calls)).toContain('缺少回执')
+  expect(JSON.stringify(request.mock.calls)).not.toContain('立即发送变更指令')
+  expect(state.approvals).not.toHaveBeenCalled()
+  expect(state.finished).toHaveBeenCalledWith('task',expect.objectContaining({status:tool==='ops_service_status'?'succeeded':'failed'}))
+})
+const round5 = JSON.parse(readFileSync('../../specs/116-ai-adaptive-response/round5-live.json','utf8')).turns as
+  Array<{id:number;i:number;text:string;body:string;stop:string}>
+function sample5(id:number,i=0) {
+  return round5.find(turn=>turn.id===id && turn.i===i)!
+}
+it.each([[1,'你好'],[40,'选中目标主机'],[45,'不算']] as const)('第五轮 %i 本地澄清或概念答复不生成执行任务',async(id,expected)=>{
+  state.empty=true
+  Object.assign(engine,{agentTaskId:null})
+  const result=await aiEngine.prompt({sessionId:'session',text:sample5(id).text})
+  expect(result.taskId).toBeUndefined()
+  expect(events).toMatchObject([{type:'delta',text:expect.stringContaining(expected)},{type:'done',stopReason:'end_turn'}])
+  expect(request).not.toHaveBeenCalled()
+  expect(state.finished).not.toHaveBeenCalled()
+})
+it('第五轮 25 IPC 入口只交付行数 SQL',async()=>{
+  await aiEngine.copilot({text:sample5(25).text,context:{kind:'sql',connectionId:'demo',sql:'SELECT private_value'}})
+  expect(events).toMatchObject([{type:'delta',text:'```sql\nSELECT COUNT(*) AS total FROM orders;\n```'},{type:'done'}])
+  expect(request).not.toHaveBeenCalled()
+})
+it.each([
+  [7,'TTL 表示数据在失效前还能保留多久。'],
+  [49,'先确定备份范围。再执行备份并校验文件。最后用隔离环境演练恢复。'],
+  [46,'保留 A 的成功结果，核对 B 的日志和状态。只为失败项重新规划、审批并复验。']
+] as const)('第五轮 %i 隐藏不符合格式或截断的初稿，复验后交付',async(id,answer)=>{
+  Object.assign(engine,{agentTaskId:null})
+  const sample=sample5(id)
+  request.mockImplementationOnce(async()=>{chunks('session',sample.body);return {stopReason:sample.stop}})
+    .mockImplementationOnce(async()=>{chunks('session',answer);return {stopReason:'end_turn'}})
+  await aiEngine.prompt({sessionId:'session',text:sample.text})
+  await vi.waitFor(()=>expect(events.some(e=>e.type==='done')).toBe(true))
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(events.filter(e=>(e.type==='revision'||e.type==='delta') && e.text)).toMatchObject([{text:answer}])
+  expect(state.approvals).not.toHaveBeenCalled()
+})
+it('第五轮 51 复验教程正文，不展示自检说明',async()=>{
+  Object.assign(engine,{agentTaskId:null})
+  await aiEngine.prompt({sessionId:'session',text:sample5(51).text})
+  events.length=0
+  request.mockImplementationOnce(async()=>{chunks('session','草稿中断');return {stopReason:'max_tokens'}})
+    .mockImplementationOnce(async()=>{chunks('session',sample5(51,1).body);return {stopReason:'end_turn'}})
+  await aiEngine.prompt({sessionId:'session',text:sample5(51,1).text})
+  await vi.waitFor(()=>expect(events.some(e=>e.type==='done')).toBe(true))
+  expect(JSON.stringify(events)).not.toMatch(/修订说明|上一版|完整修订版|草稿中断/)
+  expect(events.some(e=>e.type==='revision' && e.text.includes('docker image inspect'))).toBe(true)
+})
 async function runTurn(text:string,answer:string) {
   events.length=0
   request.mockImplementationOnce(async()=>{

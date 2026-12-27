@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { ShieldCheck, X } from 'lucide-react'
 import type { AiUsageStats, GovernanceOverview } from '@shared/api'
+import { APPROVAL_RISK_LABELS } from '../../../../shared/contracts/approval'
 import { useAiStore } from '../../stores/ai.store'
+import { formatGrantRemainingMinutes } from './SessionApprovalGrantsBar'
 
 import { WRITE_TOOLS } from '@shared/contracts/write-tools'
 
@@ -23,6 +25,9 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
   const usage = useAiStore((s) => s.usage)
   const policy = useAiStore((s) => s.policy)
   const memory = useAiStore((s) => s.memory)
+  const approvalGrants = useAiStore((s) => s.approvalGrants)
+  const loadApprovalGrants = useAiStore((s) => s.loadApprovalGrants)
+  const revokeApprovalGrant = useAiStore((s) => s.revokeApprovalGrant)
   const loading = useAiStore((s) => s.governanceLoading)
   const error = useAiStore((s) => s.governanceError)
   const loadGovernance = useAiStore((s) => s.loadGovernance)
@@ -43,7 +48,8 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
 
   useEffect(() => {
     void loadGovernance()
-  }, [loadGovernance])
+    void loadApprovalGrants()
+  }, [loadGovernance, loadApprovalGrants])
 
   useEffect(() => {
     const onMouseDown = (event: MouseEvent): void => {
@@ -127,6 +133,50 @@ export function AiGovernancePopover({ onClose }: AiGovernancePopoverProps) {
         <p className="mt-1 text-[12px] leading-3 text-muted">
           token 用量来自 ACP usage_update，费用以 DeepSeek 控制台为准。
         </p>
+      </section>
+
+      <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[12px] font-medium text-muted">当前任务临时授权</p>
+          {approvalGrants.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void revokeApprovalGrant({ all: true })}
+              className="btn btn-ghost h-6 px-2 text-[11.5px] text-danger"
+            >
+              全部撤销
+            </button>
+          )}
+        </div>
+        {approvalGrants.length === 0 ? (
+          <p className="mt-1 text-[12px] text-muted">暂无活跃的「本次对话允许」临时授权</p>
+        ) : (
+          <ul className="mt-1.5 space-y-1.5">
+            {approvalGrants.map((grant) => (
+              <li
+                key={grant.grantId}
+                className="flex flex-wrap items-center gap-1 rounded-lg bg-panel px-2 py-1.5 text-[11.5px]"
+              >
+                <span className="font-medium text-ink">{grant.connectionName}</span>
+                <span className="chip">{grant.categoryLabel}</span>
+                <span className="chip chip-info">{APPROVAL_RISK_LABELS[grant.maxRisk]}</span>
+                <span className="font-mono text-muted">
+                  已用 {grant.hitCount}/{grant.maxHits} 次
+                </span>
+                <span className="text-muted">
+                  · {formatGrantRemainingMinutes(grant.expiresAt)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void revokeApprovalGrant({ grantId: grant.grantId })}
+                  className="btn btn-ghost ml-auto h-5 px-1.5 text-[11px] text-danger"
+                >
+                  撤销
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="mt-2 rounded-xl bg-panel-soft/60 p-2.5">

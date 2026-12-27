@@ -119,12 +119,20 @@ export function reviewAcpEvents(events: AgentTaskEvent[]) {
       }
     }
     if (event.type === 'approval') {
-      const { approvalId, status } = event.payload
+      const { approvalId, status, hardBlockRuleId } = event.payload
       if (status === 'requested') pending.add(approvalId)
       else pending.delete(approvalId)
       if (status === 'allowed') approved.add(approvalId)
       if (status === 'denied') issues.add('审批已拒绝，变更未执行')
       if (status === 'expired') issues.add('审批已过期，变更未执行')
+      if (status === 'revised') issues.add('已退回修改，变更未执行')
+      if (status === 'hard_blocked') {
+        issues.add(
+          hardBlockRuleId
+            ? `命中安全红线（${hardBlockRuleId}），已硬拒绝且未执行`
+            : '命中安全红线，已硬拒绝且未执行'
+        )
+      }
     }
   }
   if (pending.size) issues.add('审批尚未完成，请核对变更状态')

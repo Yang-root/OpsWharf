@@ -318,21 +318,23 @@ export async function previewChange(
   let adapterOut: AdapterOutput
   const extraConflicts: ChangeConflict[] = [...connConflicts, ...lockConflicts]
 
-  // 7 步管线 Step 2 槽位（144 前置硬拒绝）：预演中同样体现为 blocking 冲突
+  // 7 步管线 Step 2 槽位（144 前置硬拒绝）：预演中同样体现为 blocking 冲突且零远端探查
   const hardConflict = hardBlockHook?.(tool, params, ctx) ?? null
   if (hardConflict) extraConflicts.push(hardConflict)
 
-  if (connConflicts.length > 0 || (lockConflicts.length > 0 && tool.startsWith('ops_k8s_'))) {
+  if (hardConflict || connConflicts.length > 0 || (lockConflicts.length > 0 && tool.startsWith('ops_k8s_'))) {
     const conn = primaryConnectionId ? connections.get(primaryConnectionId) : undefined
-    const lockSkipped = connConflicts.length === 0 && lockConflicts.length > 0
+    const lockSkipped = !hardConflict && connConflicts.length === 0 && lockConflicts.length > 0
     adapterOut = {
       source: 'dry_run_135',
       operationKind: 'execute',
       target: baseTarget(lockSkipped ? 'k8s_workload' : 'module_config', conn, { resourceId: tool }),
       fullTargetRevision: conn ? fullConnectionRevision(conn) : '',
-      intentSummary: lockSkipped
-        ? `预演 ${tool}（目标主机变更锁被占用，已跳过远端 K8s 探查）`
-        : `预演 ${tool}（目标连接修订已变化或不可用）`,
+      intentSummary: hardConflict
+        ? `预演 ${tool}（已触发高危硬拒绝规则，零远端探查）`
+        : lockSkipped
+          ? `预演 ${tool}（目标主机变更锁被占用，已跳过远端 K8s 探查）`
+          : `预演 ${tool}（目标连接修订已变化或不可用）`,
       changes: [],
       diffs: [],
       packageChanges: [],
@@ -341,13 +343,29 @@ export async function previewChange(
         checked: false,
         alreadySatisfied: false,
         confidence: 'not_applicable',
-        reason: lockSkipped ? '目标主机正有其他变更执行中，已跳过远端 K8s 探查' : '目标连接修订不匹配，已终止深入探查'
+        reason: hardConflict
+          ? '命中灾难性/越权硬拒绝规则，已零执行阻断'
+          : lockSkipped
+            ? '目标主机正有其他变更执行中，已跳过远端 K8s 探查'
+            : '目标连接修订不匹配，已终止深入探查'
       },
       conflicts: [],
       verification: { mode: 'manual', checks: [] },
-      rollback: { supported: false, automatic: false, backupWillBeCreated: false, summary: lockSkipped ? '请等待当前变更释放锁后重新预演' : '请先刷新任务范围' },
+      rollback: {
+        supported: false,
+        automatic: false,
+        backupWillBeCreated: false,
+        summary: hardConflict
+          ? '该操作已被硬拒绝，禁止审批或执行'
+          : lockSkipped
+            ? '请等待当前变更释放锁后重新预演'
+            : '请先刷新任务范围'
+      },
       warnings: [],
-      observedBaselineDigest: sha256Hex([lockSkipped ? 'lock_busy' : 'revision_mismatch', primaryConnectionId]),
+      observedBaselineDigest: sha256Hex([
+        hardConflict ? 'hard_blocked' : lockSkipped ? 'lock_busy' : 'revision_mismatch',
+        primaryConnectionId
+      ]),
       expectedStateDigest: canonicalParamsHash
     }
   } else {

@@ -1,4 +1,5 @@
 import { confirmAction, notify } from '../../lib/feedback'
+import { AgentTaskHistory } from './AgentTaskHistory'
 import { useConnectionStore } from '../../stores/connection.store'
 import { TaskScopePicker } from './TaskScopePicker'
 import { attachmentKey, resolveTargets } from './task-targets'
@@ -36,6 +37,7 @@ import { AiAuditDialog } from './AiAuditDialog'
 import { AiGovernancePopover } from './AiGovernancePopover'
 import { AiMessageItem } from './AiMessage'
 import { ExpertRoleSelect } from './ExpertRoleSelect'
+import { SessionApprovalGrantsBar } from './SessionApprovalGrantsBar'
 import { useAttachmentDraft } from './AttachmentDraft'
 import type { AttachmentMeta } from '@shared/api'
 
@@ -125,6 +127,8 @@ export function AiPanel({ onClose }: AiPanelProps) {
   const usage = useAiStore((s) => s.usage)
   const role = useAiStore((s) => s.role)
   const setRole = useAiStore((s) => s.setRole)
+  const approvalGrants = useAiStore((s) => s.approvalGrants)
+  const revokeApprovalGrant = useAiStore((s) => s.revokeApprovalGrant)
   const modelSettings = useAiStore((s) => s.modelSettings)
   const applyActiveModel = useAiStore((s) => s.applyActiveModel)
 
@@ -488,6 +492,7 @@ export function AiPanel({ onClose }: AiPanelProps) {
         </div>
 
         <div className="ai-header-actions ml-auto flex shrink-0 items-center gap-1">
+          {aiMode==='agent' && <AgentTaskHistory/>}
           <div className="flex items-center gap-0.5">
           <button
             ref={governanceTrigger}
@@ -607,6 +612,13 @@ export function AiPanel({ onClose }: AiPanelProps) {
         </div>
       ) : (
         <>
+          {aiMode === 'agent' && (
+            <SessionApprovalGrantsBar
+              grants={approvalGrants}
+              onRevoke={(grantId) => void revokeApprovalGrant({ grantId })}
+              onRevokeAll={() => void revokeApprovalGrant({ all: true })}
+            />
+          )}
           <div className="relative flex min-h-0 flex-1">
           {userMessages.length >= 2 && (
             <>

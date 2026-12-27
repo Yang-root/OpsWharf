@@ -16,7 +16,7 @@ const T0 = 1_800_000_000_000
 const at = () => T0 + 1000
 const state = { detail: null, events: [], seq: 0 }
 const decisions = []
-const calls = { approve: [], cancel: 0, takeover: 0, events: [] }
+const calls = { approve: [], cancel: 0, takeover: 0, events: [], resumes: [] }
 let wc = null
 let nextTaskId = 't1'
 
@@ -118,7 +118,7 @@ function appendQuiet(type, payload, stepId) {
 
 function pushEvent(type, payload, stepId) {
   const event = appendQuiet(type, payload, stepId)
-  wc.send('agentTask:event', { taskId: state.detail.task.id, event })
+  wc.send('agentTask:event', { taskId: state.detail.task.id, event, background: !!state.detail.task.backgroundAt })
   return event
 }
 
@@ -135,7 +135,19 @@ const overrides = {
   }),
   'ai:start': () => ({ sessionId: 'mock-agent', copilotSessionId: 'mock-copilot' }),
   'ai:approval': (_, input) => decisions.push(input),
-  'ai:prompt': () => ({ accepted: true, taskId: nextTaskId }),
+  'ai:listApprovalGrants': () => [],
+  'ai:prompt': (_,input) => {
+    if (input.resume) calls.resumes.push(input)
+    return { accepted: true, taskId: nextTaskId }
+  },
+  'agentTask:list': () => state.detail ? [{...state.detail.task,stepCount:state.detail.plan.steps.length,
+    doneCount:state.detail.plan.steps.filter(s=>s.status==='done').length}] : [],
+  'agentTask:background': (_, input) => {
+    assert.equal(input.taskId,state.detail.task.id)
+    state.detail.task.backgroundAt=Date.now()
+    pushEvent('background',{at:state.detail.task.backgroundAt})
+    return state.detail
+  },
   'ai:usage': () => ({
     agent: { used: null, size: null, percent: 7, peakUsed: null, samples: 0, requests: 1, toolCalls: 1, updatedAt: null },
     copilot: { used: null, size: null, percent: 3, peakUsed: null, samples: 0, requests: 0, toolCalls: 0, updatedAt: null }
@@ -420,6 +432,9 @@ app.once('browser-window-created', (_, win) => {
       await check(card('t1') + '?.innerText.includes("改用日志确认负载")')
       assert.equal(await js('document.querySelectorAll("[data-task-id=t1] [data-step-id]").length'), 1)
 
+      await clickText('[data-task-id=t1] button','转入后台')
+      await check('!document.querySelector(".ai-panel")')
+      assert.equal(calls.cancel,0)
       // 成功收敛
       const s4 = state.detail.plan.steps[0]
       s4.status = 'done'
@@ -435,6 +450,13 @@ app.once('browser-window-created', (_, win) => {
       }
       pushEvent('step_updated', { stepId: 's4', status: 'done', title: s4.title, summary: s4.summary, attempts: 1 }, 's4')
       pushEvent('finished', { status: 'succeeded', summary: '任务已完成' })
+      await check('document.body.innerText.includes("后台任务已完成")')
+      await require('./navigation.cjs').openView(js,'打开 AI 助手')
+      await check('document.querySelector(".ai-panel [aria-label=任务记录]")')
+      await click('.ai-panel [aria-label=任务记录]')
+      await check('document.querySelector("[data-task-history]")?.innerText.includes("后台 · 已完成")')
+      await click('[aria-label=关闭任务记录]')
+      console.log('PASS 137: background survives drawer close, completion notice and task history')
       await check(card('t1') + '?.dataset.taskStatus === "succeeded"')
       await check(card('t1') + '?.innerText.includes("已完成 · 1/1")')
       // 任务完成后自动收起步骤列表，但可手动重新展开
@@ -483,8 +505,9 @@ app.once('browser-window-created', (_, win) => {
         status: 'requested'
       }, 'w1')
       await check('document.querySelector("[data-task-id=t2] [data-approval=\'ap-smoke\']")')
-      await check('document.querySelector("[data-task-id=t2] [data-approval]")?.innerText.includes("审批请求：执行修复脚本")')
-      await check('document.querySelector("[data-task-id=t2] [data-approval]")?.innerText.includes("计划 cccccccc")')
+      await check('document.querySelector("[data-task-id=t2] [data-approval]")?.innerText.includes("执行修复脚本（ops_ssh_run_script）")')
+      await clickText('[data-task-id="t2"] [data-approval] button', '校验指纹与任务绑定')
+      await check('document.querySelector("[data-task-id=t2] [data-approval]")?.innerText.includes("计划哈希：' + 'c'.repeat(64) + '")')
       await clickText('[data-task-id="t2"] [data-approval] button', '拒绝')
       await check('document.querySelector("[data-task-id=t2] [data-approval]") === null')
       await check(card('t2') + '?.dataset.taskStatus === "failed"')
@@ -516,33 +539,71 @@ app.once('browser-window-created', (_, win) => {
       console.log('PASS 104: per-turn progress block, fold, detail, gap catch-up, replan, approval reject, cancel')
       await finishTurn()
       const send = (type, data) => wc.send('ai:event',{mode:'agent',sessionId:'mock-agent',type,...data})
+      nextTaskId = undefined
+      await sendPrompt('给出表格与长篇答复')
       send('revision',{text:'| 目标 | 说明 |\n| --- | --- |\n| 非常长的主机名 | `A|B` |\n| 下一行'})
       await check('document.querySelector("[data-ai-message=assistant] tbody td:last-child")?.innerText === "A|B"')
       send('delta',{text:' | 已批准 |'})
       await check('document.querySelectorAll("[data-ai-message=assistant] tbody tr").length === 2')
-      assert.equal(await js('document.querySelectorAll("dialog[open][data-approval]").length'),0)
+      send('delta',{text:'\n\n' + '长回答内容。'.repeat(250) + '末尾验证标记'})
+      await finishTurn()
+      await check('document.querySelector(".ai-panel").innerText.includes("末尾验证标记")')
+      const pending = '[data-approval-card=pending]'
+      assert.equal(await js('document.querySelectorAll("' + pending + '").length'),0)
+      const resolveCard = async (approvalId, level) => {
+        send('approval_resolved',{approvalId,level,title:'变更验证',toolName:'ops_service_action',
+          category:'generic_write',finalRisk:'high',resolvedAt:Date.now()})
+        await check('document.querySelector("[data-approval-card=resolved][data-approval-id=' + approvalId + ']")')
+        await check('!document.querySelector("' + pending + '")')
+      }
       const request = {id:'one',kind:'execute',title:'变更验证',env:'prod',risk:'high',requiresProdConfirm:true,
         options:[{optionId:'allow_once',kind:'allow_once',name:'批准'},{optionId:'always',kind:'allow_always',name:'永久允许'}]}
       send('approval',{request})
       send('approval',{request})
-      await check('document.querySelectorAll("dialog[open][data-approval]").length === 1')
-      await check('document.querySelector("dialog[open] .btn-primary").disabled')
-      await js('document.querySelector("dialog[open]").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))')
+      await check('document.querySelectorAll("[data-approval-card=pending]").length === 1')
+      await check('document.querySelector("[data-approval=one] .btn-primary").disabled')
+      await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",ctrlKey:true,bubbles:true,cancelable:true}))')
       assert.deepEqual(decisions,[])
-      await click('dialog[open] input[type=checkbox]')
-      await js('(()=>{const b=document.querySelector("dialog[open] .btn-primary");b.click();b.click()})()')
-      await check('!document.querySelector("dialog[open][data-approval]")')
+      await click('[data-approval=one] input[type=checkbox]')
+      await js('(()=>{const b=document.querySelector("[data-approval=one] .btn-primary");b.click();b.click()})()')
+      await wait(160)
       assert.deepEqual(decisions,[{id:'one',optionId:'allow_once',confirmedProd:true}])
+      await resolveCard('one','once')
       send('approval',{request:{...request,id:'two'}})
-      await check('document.querySelector("dialog[open][data-approval=two]")')
-      await js('document.querySelector("dialog[open]").dispatchEvent(new Event("cancel",{cancelable:true}))')
-      await check('!document.querySelector("dialog[open][data-approval]")')
+      await check('document.querySelector("[data-approval=two]")')
+      await js('window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))')
+      await wait(160)
       assert.deepEqual(decisions[1],{id:'two',optionId:null})
+      await resolveCard('two','denied')
       send('approval',{request:{...request,id:'three'}})
-      await check('document.querySelector("dialog[open][data-approval=three]")')
-      await clickText('dialog[open] button','退回修改')
+      await check('document.querySelector("[data-approval=three]")')
+      await clickText('[data-approval=three] button','退回修改')
+      await clickText('[data-approval=three] button','确认退回修改')
       assert.deepEqual(decisions[2],{id:'three',optionId:null,revise:true})
-      console.log('PASS 116: streaming table, single-use dialog, production, cancel and revision')
+      await resolveCard('three','revise')
+      assert.equal(decisions.length,3)
+      console.log('PASS 116: streaming table, full answer, inline approval, production, cancel and revision')
+      // 恢复一条不在当前会话中的任务。打开记录或取消确认均不提交请求。
+      const scope={targets:[{id:'demo-host',updatedAt:'r1'}]}
+      const old=detail({id:'previous',driver:'acp',title:'重启后核对服务',status:'manual_takeover',
+        backgroundAt:T0,scope},[step('check',0,'核对服务','cancelled')])
+      await click('.ai-panel [aria-label=任务记录]')
+      await check('document.querySelector("[data-task-history]")?.innerText.includes("重启后核对服务")')
+      await clickText('[data-task-history] button','重启后核对服务')
+      await check(card('previous'))
+      await clickText('[data-task-history] button','只读续查')
+      await check('document.querySelector("[data-confirm-dialog]")?.innerText.includes("demo-host")')
+      await click('[data-confirm-dialog] [data-dialog-close]')
+      assert.deepEqual(calls.resumes,[])
+      await clickText('[data-task-history] button','只读续查')
+      await clickText('[data-confirm-dialog] button','确认只读续查')
+      await check('!document.querySelector("[data-task-history]")')
+      assert.equal(calls.resumes.length,1)
+      assert.deepEqual(calls.resumes[0].resume,{taskId:'previous',planHash:old.plan.planHash,confirmed:true})
+      assert.deepEqual(calls.resumes[0].taskScope,scope)
+      assert.deepEqual(calls.resumes[0].scopeConnectionIds,['demo-host'])
+      assert.equal(decisions.length,3)
+      console.log('PASS 137: prior session history, cancel confirmation, scoped read-only resumption')
       app.exit(0)
     } catch (error) {
       try {

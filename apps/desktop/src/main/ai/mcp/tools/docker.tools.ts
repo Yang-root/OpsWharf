@@ -59,7 +59,9 @@ export function createDockerTools(context: OpsToolContext): McpToolDefinition[] 
         if (!Number.isInteger(tail) || tail < 1 || tail > 2_000) {
           throw new Error('参数 tail 需在 1-2000 之间')
         }
-        const result = await getDockerLogs({ connectionId, containerId, tail })
+        const guard = sshGuard(options, connectionId)
+        const result = await getDockerLogs({ connectionId, containerId, tail }, guard.revision)
+        guard.check()
         options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
         return summarizeDockerLogs(result, containerId, tail)
       })
@@ -212,7 +214,9 @@ export function createDockerTools(context: OpsToolContext): McpToolDefinition[] 
         const unit = requiredString(input, 'unit')
         const lines = optionalNumber(input, 'lines') ?? 200
         const file = typeof input.file === 'string' ? input.file : undefined
-        const result = await getServiceLogs({ connectionId, unit, lines, file }, options.scopeRevision?.(connectionId))
+        const guard = sshGuard(options, connectionId)
+        const result = await getServiceLogs({ connectionId, unit, lines, file }, guard.revision)
+        guard.check()
         options.publishWorkspace?.({ kind: 'open', connectionId, workspace: 'ssh' })
         return summarizeServiceLogs(result, unit, lines)
       })

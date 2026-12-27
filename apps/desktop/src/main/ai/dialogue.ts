@@ -39,6 +39,10 @@ export function stepExcerpt(text: string, wanted: number): string | undefined {
 export function routeDialogue(text: string, previous?: DeliveredTurn): ReplyRoute {
   const query = text.trim().replace(/[。！？?!]+$/,'')
   if (query.length > 110) return {}
+  if (/^(?:你好|您好|嗨|哈喽|早安|在吗)$/.test(query)) return {reply:'你好，想了解什么？'}
+  if (/^(?:回滚成功|成功回滚|恢复旧版)(?:就|也|是否)?(?:算|算是|等于|代表|意味着)(?:本次)?(?:发布|部署)成功(?:吗|么)?$/.test(query)) {
+    return {reply:'不算。回滚成功说明旧版本已恢复，新版本没有发布成功。还需要核对服务健康和关键业务是否恢复。'}
+  }
   const target = query.match(/^(?:目标)?(?:改成|换成|切换到|换到)\s*([\p{L}\d_.-][\p{L}\d_. -]{0,47}?)[，, ]+(?:先|暂时)?(?:别改|不要改|不改|别操作|不执行|不要执行|不做变更)$/u)
   if (target && /主机|服务器|环境|测试机|生产机|节点|^[A-Za-z0-9._-]+$/i.test(target[1])) {
     return {targetName:target[1].trim(),reply:'本轮未操作。要在 '+target[1].trim()+' 上查询或执行，请确认任务范围选中的是这台主机。'}
@@ -87,7 +91,20 @@ export function definitionAnswer(raw: string): string {
 
 /** Self-contained instruction requests don't require an inventory of the user's hosts. */
 export function isGeneralGuide(text: string): boolean {
+  if (isBatchAdvice(text) || sentenceTarget(text)) return true
   if (text.length > 100 || /这台|当前|现有|实际|日志里|本机|我的|我们|线上|生产|故障|报错|失败|帮我查|先检查|顺便|然后|再执行|部署到|保存到|发给|发送|导出|附件|连接|按.*环境|根据|结合/.test(text)) return false
   return /^(?:请|麻烦|想知道|教我|新手|我想学|\s)*(?:如何|怎么|怎样|在哪里|在哪儿|哪里|教我)/.test(text) ||
     /^(?:请|给我|帮我|按步骤|分步|逐步|写|编写|提供|一份|一个|通用|标准|日常|的|详细|\s)*(?:巡检|部署|安装|操作|备份)(?:操作)?(?:手册|步骤|教程)[。？?！!]*$/.test(text)
+}
+
+/** Match advice only. Never infer that a named live operation finished from this wording. */
+export function isBatchAdvice(text: string): boolean {
+  return /^批量(?:操作|发布|部署|任务)?[，,：: ]*[^。！？?\n]{0,40}(?:失败|未通过)[，, ]*(?:该|应)?(?:如何|怎么|怎样)(?:处理|办|恢复|重试)[？?。]*$/.test(text)
+}
+
+/** Only standalone explanations have a sentence budget. Reports, commands and live results keep all evidence. */
+export function sentenceTarget(text: string): number | undefined {
+  const match = text.trim().match(/^(?:请)?(?:用|只用)?([一二两三四五1-5])句话?\s*(?:说清楚?|说说|讲清楚?|概括|总结|介绍|解释|说明)\s*([^，,。；;！!？?\n]{1,50})[。！？?!]*$/)
+  if (!match || /当前|这次|刚才|我的|现场|上面|前文|上述|最近|这台|日志|结果|报告|命令|脚本|表格|然后|并执行/.test(match[2])) return
+  return Number(match[1]) || '一二三四五'.indexOf(match[1].replace('两','二')) + 1
 }

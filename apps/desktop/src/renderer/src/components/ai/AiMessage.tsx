@@ -11,8 +11,9 @@ import { useEffect, useRef, useState } from 'react'
 import { diffLines, stripSqlSuggestion } from '../../lib/sql-suggestion'
 import { cx } from '../../lib/cx'
 import { stabilizeStreamingMarkdown, useSmoothText } from '../../lib/use-smooth-text'
-import type { AiMessage } from '../../stores/ai.store'
+import { useAiStore, type AiMessage } from '../../stores/ai.store'
 import type { SqlTab } from '../../stores/workspace.store'
+import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentThinkingSteps, type AgentThinkingStep } from './AgentThinkingSteps'
 import { AgentTaskProgress } from './AgentTaskProgress'
 import { AgentToolCalls } from './AgentToolCalls'
@@ -65,6 +66,9 @@ export function AiMessageItem({
   const [answerCollapsed, setAnswerCollapsed] = useState(false)
   const [elapsed, setElapsed] = useState<number | null>(null)
   const startRef = useRef<number | null>(streaming ? Date.now() : null)
+  const respondApproval = useAiStore((s) => s.respondApproval)
+  const approvalGrants = useAiStore((s) => s.approvalGrants)
+  const revokeApprovalGrant = useAiStore((s) => s.revokeApprovalGrant)
 
   useEffect(() => {
     if (streaming) {
@@ -160,6 +164,26 @@ export function AiMessageItem({
         {message.taskId ? <AgentTaskProgress taskId={message.taskId} /> : null}
         {message.tools.length > 0 && (
           <AgentToolCalls compact={!!message.taskId && !failedCount} tools={message.tools} streaming={streaming} stopped={stopped} />
+        )}
+        {message.approvals && message.approvals.length > 0 && (
+          <div className="my-1.5 space-y-2">
+            {message.approvals.map((item) => (
+              <AgentApprovalCard
+                key={item.approvalId}
+                item={item}
+                canRevise
+                grantActive={
+                  item.kind === 'resolved' &&
+                  Boolean(item.grantId) &&
+                  approvalGrants.some((g) => g.grantId === item.grantId)
+                }
+                onRevokeGrant={(grantId) => void revokeApprovalGrant({ grantId })}
+                respond={(optionId, confirmedProd, revise, reviseFeedback) =>
+                  respondApproval(optionId, confirmedProd, item.approvalId, revise, reviseFeedback)
+                }
+              />
+            ))}
+          </div>
         )}
 
         {message.tools.length > 0 && message.thought ? (

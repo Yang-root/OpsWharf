@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { AiAuditRecord, AiMode } from '@shared/api'
+import { APPROVAL_GRANT_LEVEL_LABELS, APPROVAL_RISK_LABELS } from '../../../../shared/contracts/approval'
 import {
   buildAiTimeline,
   filterAuditRecords,
@@ -78,17 +79,48 @@ function AuditEntryCard({
         >
           {record.status === 'ok' ? '成功' : '失败'}
         </span>
-        {record.approval && (
+        {(record.approvalLevel || record.approval) && (
           <span
             className={`shrink-0 text-[12px] ${
+              record.approvalLevel === 'denied' ||
+              record.approvalLevel === 'timeout' ||
+              record.approvalLevel === 'hard_blocked' ||
               record.approval === 'denied'
                 ? 'text-danger'
-                : record.approval === 'allowed'
-                  ? 'text-success'
-                  : 'text-muted'
+                : record.approvalLevel === 'revise'
+                  ? 'text-info'
+                  : record.approvalLevel === 'once' ||
+                      record.approvalLevel === 'session' ||
+                      record.approval === 'allowed'
+                    ? 'text-success'
+                    : 'text-muted'
             }`}
           >
-            {APPROVAL_LABEL[record.approval]}
+            {record.approvalLevel
+              ? APPROVAL_GRANT_LEVEL_LABELS[record.approvalLevel]
+              : record.approval
+                ? APPROVAL_LABEL[record.approval]
+                : ''}
+          </span>
+        )}
+        {record.finalRisk && (
+          <span
+            className={`chip shrink-0 ${
+              record.finalRisk === 'critical'
+                ? 'chip-danger'
+                : record.finalRisk === 'high'
+                  ? 'chip-warn'
+                  : record.finalRisk === 'medium'
+                    ? 'chip-info'
+                    : 'chip-success'
+            }`}
+          >
+            {APPROVAL_RISK_LABELS[record.finalRisk]}
+          </span>
+        )}
+        {record.hardBlockRuleId && (
+          <span className="chip chip-danger shrink-0 font-mono text-[10.5px]">
+            {record.hardBlockRuleId}
           </span>
         )}
         <span className="ml-auto shrink-0 text-[12px] text-muted">

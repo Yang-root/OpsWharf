@@ -192,6 +192,11 @@ import type {
   ReleaseWebhookLogEntry
 } from './releases'
 import type {
+  RevokeApprovalGrantInput,
+  RevokeApprovalGrantResult,
+  SessionApprovalGrantView
+} from './approval'
+import type {
   GovernanceOverview,
   AiAuditRecord,
   AiAuditQueryInput,
@@ -314,6 +319,7 @@ export interface DesktopApi {
     cancel: (input: AgentTaskCancelInput) => Promise<AgentTaskDetail>
     approve: (input: AgentTaskApproveInput) => Promise<AgentTaskDetail>
     retryStep: (input: AgentTaskRetryInput) => Promise<AgentTaskDetail>
+    background: (input: AgentTaskQueryInput) => Promise<AgentTaskDetail>
     takeover: (input: AgentTaskTakeoverInput) => Promise<AgentTaskDetail>
     onEvent: (listener: (event: AgentTaskEventPush) => void) => () => void
   }
@@ -593,6 +599,8 @@ export interface DesktopApi {
     copilot: (input: AiCopilotInput) => Promise<{ accepted: true }>
     prompt: (input: AiPromptInput) => Promise<AiPromptResult>
     approval: (input: AiApprovalInput) => Promise<void>
+    listApprovalGrants: () => Promise<SessionApprovalGrantView[]>
+    revokeApprovalGrant: (input: RevokeApprovalGrantInput) => Promise<RevokeApprovalGrantResult>
     cancel: (input: AiSessionInput) => Promise<void>
     governanceOverview: () => Promise<GovernanceOverview>
     exportAudit: (input?: AiAuditQueryInput) => Promise<ExportCsvResult>

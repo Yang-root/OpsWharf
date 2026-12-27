@@ -7,6 +7,7 @@ import { resolveStepParams, resolveStepValues, validateResolvedStepParams, valid
 import { normalizeKnowledgeSearchInput, searchKnowledgeDocuments } from './knowledge.model'
 
 const labels:Record<string,string> = {
+  ops_log_diagnose:'检索脱敏日志并核对证据',
   ops_ssh_metrics:'采集主机指标',ops_host_overview:'核对主机概况',ops_docker_ps:'列出容器',
   ops_service_status:'检查服务状态',ops_service_logs:'检查服务日志',ops_service_action:'变更服务状态',
   ops_docker_logs:'查看容器日志',ops_run_diagnosis:'运行只读诊断',ops_deploy_verify:'验证部署',

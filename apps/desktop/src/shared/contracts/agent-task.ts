@@ -1,5 +1,11 @@
 import type { Environment } from './connections'
 import type { AgentTaskScope, AiApprovalOption, AiApprovalRisk, AiExpertRole } from './ai'
+import type {
+  AiApprovalGrantLevel,
+  ApprovalOperationCategory,
+  ApprovalRiskAssessment,
+  ApprovalTargetContext
+} from './approval'
 import type { ChangePreviewSummary } from './change-preview'
 
 /** 任务生命周期状态；succeeded/cancelled/manual_takeover 为终态，failed 可经重试恢复。 */
@@ -95,6 +101,9 @@ export interface AgentTaskResult {
 }
 
 export interface AgentTask {
+  backgroundAt?: number
+  resumedFrom?: string
+  verifyOnly?: boolean
   id: string
   title: string
   goal: string
@@ -114,6 +123,8 @@ export interface AgentTask {
 }
 
 export interface AgentTaskSummary {
+  backgroundAt?: number
+  resumedFrom?: string
   id: string
   title: string
   goal: string
@@ -135,6 +146,8 @@ export interface AgentTaskApprovalRequest {
   stepId: string
   planId: string
   planHash: string
+  previewPlanHash?: string
+  actionHash?: string
   title: string
   kind: string
   detail?: string
@@ -143,6 +156,13 @@ export interface AgentTaskApprovalRequest {
   requiresProdConfirm?: boolean
   /** 135 / 144 冻结共享结构化变更预演摘要（可选，向后兼容） */
   preview?: ChangePreviewSummary
+  toolName?: string
+  category?: ApprovalOperationCategory
+  target?: ApprovalTargetContext
+  assessment?: ApprovalRiskAssessment
+  /** 内部 ReAct 运行时一期恒为 false */
+  sessionGrantEligible?: boolean
+  sessionGrantScopeLabel?: string
   options: AiApprovalOption[]
   createdAt: number
   expiresAt: number
@@ -155,6 +175,7 @@ export interface AgentTaskDetail {
 }
 
 export interface AgentTaskEventPayloads {
+  background: { at: number }
   plan_updated: {
     version: number
     planHash: string
@@ -196,15 +217,22 @@ export interface AgentTaskEventPayloads {
     approvalId: string
     actionHash?: string
     revise?: boolean
+    reviseFeedback?: string
     stepId: string
     title: string
     risk: AiApprovalRisk
+    staticRisk?: AiApprovalRisk
+    aiRisk?: AiApprovalRisk
+    finalRisk?: AiApprovalRisk
+    grantLevel?: AiApprovalGrantLevel
+    grantId?: string
+    hardBlockRuleId?: string
     env?: Environment
     requiresProdConfirm?: boolean
     detail?: string
     planHash?: string
     previewHash?: string
-    status: 'requested' | 'allowed' | 'denied' | 'expired'
+    status: 'requested' | 'allowed' | 'denied' | 'expired' | 'revised' | 'hard_blocked'
   }
   artifact: { artifactRef: string }
   finished: { status: AgentTaskStatus; summary?: string; error?: string }
@@ -255,9 +283,11 @@ export interface AgentTaskCancelInput {
 export interface AgentTaskApproveInput {
   taskId: string
   approvalId: string
-  /** null 表示拒绝 */
+  /** null 表示拒绝；内部运行时一期不支持 allow_session */
   optionId: string | null
   confirmedProd?: boolean
+  revise?: boolean
+  reviseFeedback?: string
 }
 
 export interface AgentTaskRetryInput {
@@ -271,6 +301,7 @@ export interface AgentTaskTakeoverInput {
 }
 
 export interface AgentTaskEventPush {
+  background?: boolean
   taskId: string
   event: AgentTaskEvent
 }

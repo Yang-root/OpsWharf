@@ -20,6 +20,7 @@ export function registerAgentTaskController(ipc: IpcMain): void {
   if (typeof setImmediate === 'function') setImmediate(() => void autoLearnPending())
   ipc.handle('agentTask:list', (_event, input?: AgentTaskListInput) => agentTaskService.list(input))
   ipc.handle('agentTask:get', (_event, input: AgentTaskQueryInput) => agentTaskService.get(input))
+  ipc.handle('agentTask:background', (_event, input: AgentTaskQueryInput) => agentTaskService.background(input))
   ipc.handle('agentTask:events', (_event, input: AgentTaskEventsInput) =>
     agentTaskService.events(input)
   )

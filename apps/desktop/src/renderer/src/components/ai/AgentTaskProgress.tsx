@@ -1,5 +1,9 @@
-import { ApprovalDialog } from './ApprovalDialog'
-import { useEffect } from 'react'
+import { AgentApprovalCard } from './AgentApprovalCard'
+import { useEffect, useState } from 'react'
+import { confirmAction, notify } from '../../lib/feedback'
+import { useLayoutStore } from '../../stores/layout.store'
+import { useAiStore } from '../../stores/ai.store'
+import { useConnectionStore } from '../../stores/connection.store'
 import {
   AlertCircle,
   Ban,
@@ -26,7 +30,7 @@ import type {
 import { cx } from '../../lib/cx'
 import { useAgentTaskStore } from '../../stores/agent-task.store'
 
-const TASK_STATUS_LABEL: Record<AgentTaskStatus, string> = {
+export const TASK_STATUS_LABEL: Record<AgentTaskStatus, string> = {
   queued: '排队中',
   planning: '生成计划中',
   running: '执行中',
@@ -59,7 +63,9 @@ const APPROVAL_STATUS_LABEL: Record<string, string> = {
   requested: '待审批',
   allowed: '已允许',
   denied: '已拒绝',
-  expired: '已过期'
+  expired: '已过期',
+  revised: '已退回修改',
+  hard_blocked: '已硬拦截'
 }
 
 function isActiveTask(status: AgentTaskStatus): boolean {
@@ -167,13 +173,15 @@ function StepStatusChip({ status }: { status: AgentStepStatus }) {
 
 interface AgentTaskProgressProps {
   taskId: string
+  onResumed?: () => void
 }
 
 /**
  * 单轮助手回复内的任务进度块：收敛在对应 AI 消息容器内部，
  * 位于工具调用/思考过程与最终回复之前。
  */
-export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
+export function AgentTaskProgress({ taskId, onResumed }: AgentTaskProgressProps) {
+  const [busy,setBusy]=useState(false)
   const view = useAgentTaskStore((s) => s.views[taskId])
   const ensure = useAgentTaskStore((s) => s.ensure)
   const setCollapsed = useAgentTaskStore((s) => s.setCollapsed)
@@ -184,7 +192,7 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
   const clearError = useAgentTaskStore((s) => s.clearError)
 
   useEffect(() => {
-    void ensure(taskId)
+    void ensure(taskId, { catchUp: true })
   }, [ensure, taskId])
 
   const detail = view?.detail ?? null
@@ -196,9 +204,43 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
 
 
   // 旧消息对应任务被裁剪或读取失败时静默隐藏，不影响对话展示
-  if (!detail) return null
+  if (!detail) return onResumed ? <p className="text-xs text-muted">{error || '正在读取任务详情…'}</p> : null
 
   const { task, plan } = detail
+  const canResume=task.driver==='acp' && (task.status==='failed'||task.status==='manual_takeover') &&
+    !!plan && !!task.scope?.targets.length && !task.scope.moduleAdmin
+  async function background() {
+    if (busy) return
+    setBusy(true)
+    try {
+      await window.api.agentTask.background({taskId})
+      await useAgentTaskStore.getState().refresh(taskId)
+      useLayoutStore.getState().setAiCollapsed(true)
+      notify('任务在后台继续。退出应用会中断任务，可从 Agent 任务记录查看。','info')
+    } catch (cause) {notify(cause instanceof Error?cause.message:'无法转入后台','error')}
+    finally {setBusy(false)}
+  }
+  async function resume() {
+    if (busy || !canResume || !task.scope || !plan) return
+    const scope=task.scope
+    const connections=useConnectionStore.getState().items
+    const names=scope.targets.map(t=>connections.find(c=>c.id===t.id)?.name??t.id)
+    setBusy(true)
+    try {
+      if (!await confirmAction({title:'从原任务只读续查',confirmLabel:'确认只读续查',
+        message:'将使用原范围「'+names.join('、')+'」核对未完成项。会发起新的模型请求，不执行变更，不沿用旧审批。'})) return
+      const ai=useAiStore.getState()
+      if (ai.streaming.agent || ai.starting) throw Error('当前会话忙，请稍后再试')
+      if (ai.taskScope.moduleAdmin || (ai.taskScope.incident && JSON.stringify(ai.taskScope.incident)!==JSON.stringify(scope.incident)))
+        throw Error('当前任务上下文不同，请先核对目标范围')
+      if (ai.taskScope.targets.length && (ai.taskScope.targets.length!==scope.targets.length ||
+        ai.taskScope.targets.some(t=>!scope.targets.some(s=>s.id===t.id && s.updatedAt===t.updatedAt))))
+        throw Error('当前选择与原任务不一致，请先核对目标范围')
+      await ai.send('agent','只读续查「'+task.title+'」',{resume:{taskId,planHash:plan.planHash,scope}})
+      onResumed?.()
+    } catch (cause) {notify(cause instanceof Error?cause.message:'无法续查','error')}
+    finally {setBusy(false)}
+  }
   const steps = plan?.steps ?? []
   const remaining = steps.filter((step) => !isTerminalStep(step.status)).length
   const doneCount = steps.filter((step) => step.status === 'done' || step.status === 'skipped').length
@@ -365,10 +407,15 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
         ) : null}
       </div>
 
-      {active || (task.result?.summary && task.status !== 'succeeded') || task.result?.unresolved.length ? (
+      {expanded && task.backgroundAt!==undefined && events.filter(e=>e.type==='tool_result').slice(-1).map(e=>
+        <p key={e.seq} className="break-words text-xs text-muted">{formatEvent(e)}</p>)}
+      {task.resumedFrom && <p className="text-xs text-muted">只读续查 · 原任务 {task.resumedFrom.slice(0,8)}，未重放变更</p>}
+      {canResume && <button type="button" disabled={busy} onClick={()=>void resume()}
+        className="btn btn-ghost h-6 px-2 text-xs text-brand">只读续查</button>}
+      {active || task.result?.summary || task.result?.unresolved.length ? (
         <div className="mt-2 flex items-start justify-between gap-2 px-1">
           <div className="min-w-0">
-            {task.result?.summary && task.status !== 'succeeded' ? (
+            {task.result?.summary && (task.status !== 'succeeded' || (expanded && task.backgroundAt!==undefined)) ? (
               <p className="break-words text-[11.5px] leading-4 text-muted/85">
                 {task.result.summary}
               </p>
@@ -385,6 +432,9 @@ export function AgentTaskProgress({ taskId }: AgentTaskProgressProps) {
           </div>
           {active ? (
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              {task.backgroundAt!==undefined ? <span className="text-xs text-muted">后台</span> :
+                task.status==='running' && <button type="button" disabled={busy} onClick={()=>void background()}
+                  className="btn btn-ghost h-6 px-2 text-xs">转入后台</button>}
               <button
                 type="button"
                 aria-label="取消任务"
@@ -489,8 +539,18 @@ function StepDetail({
         </ul>
       ) : null}
 
-      {approval && <ApprovalDialog key={approval.id} request={approval}
-        respond={(option,confirmed) => onApprove(approval.id,option,confirmed)} />}
+      {approval && (
+        <AgentApprovalCard
+          key={approval.id}
+          item={{
+            kind: 'pending',
+            approvalId: approval.id,
+            request: { ...approval, sessionGrantEligible: false }
+          }}
+          canRevise={false}
+          respond={(option, confirmed) => onApprove(approval.id, option, confirmed)}
+        />
+      )}
 
       {canRetry ? (
         <div className="mt-2 flex items-center justify-end">

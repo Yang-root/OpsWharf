@@ -6,6 +6,7 @@ import type {
   AiApprovalInput,
   AiCopilotInput,
   AiEvent,
+  RevokeApprovalGrantInput,
   AiModelActiveInput,
   AiModelKeyInput,
   AiPolicyInput,
@@ -189,6 +190,7 @@ const api: DesktopApi = {
     cancel: (input: AgentTaskCancelInput) => invoke('agentTask:cancel', input),
     approve: (input: AgentTaskApproveInput) => invoke('agentTask:approve', input),
     retryStep: (input: AgentTaskRetryInput) => invoke('agentTask:retryStep', input),
+    background: (input: AgentTaskQueryInput) => invoke('agentTask:background', input),
     takeover: (input: AgentTaskTakeoverInput) => invoke('agentTask:takeover', input),
     onEvent: (listener: (event: AgentTaskEventPush) => void) => {
       const handler = (_event: IpcRendererEvent, payload: AgentTaskEventPush) => listener(payload)
@@ -586,6 +588,8 @@ const api: DesktopApi = {
     copilot: (input: AiCopilotInput) => invoke('ai:copilot', input),
     prompt: (input: AiPromptInput) => invoke('ai:prompt', input),
     approval: (input: AiApprovalInput) => invoke('ai:approval', input),
+    listApprovalGrants: () => invoke('ai:listApprovalGrants'),
+    revokeApprovalGrant: (input: RevokeApprovalGrantInput) => invoke('ai:revokeApprovalGrant', input),
     cancel: (input: AiSessionInput) => invoke('ai:cancel', input),
     governanceOverview: () => invoke('ai:governanceOverview'),
     exportAudit: (input) => invoke('ai:exportAudit',input),

@@ -32,6 +32,15 @@ beforeEach(()=>{
   useAiStore.setState({...useAiStore.getInitialState(),sessions:{agent:'a',copilot:'c'}})
 })
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals()})
+it('第五轮 25 只写行数 SQL 不读取或改动原编辑器，也不自动运行',async()=>{
+  const original=mock.tab.sql
+  await ask('只写 SQL，统计 orders 表行数')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(state().messages.copilot.at(-1)?.text).toBe('```sql\nSELECT COUNT(*) AS total FROM orders;\n```')
+  expect(mock.tab.sql).toBe(original)
+  expect(mock.run).not.toHaveBeenCalled()
+  expect(mock.call).not.toHaveBeenCalled()
+})
 it('业务目标先核对两个表，再执行最终 SQL，不把字段数当订单行数',async()=>{
   await ask()
   answer(show)

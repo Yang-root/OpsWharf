@@ -23,7 +23,13 @@ import type {
   AgentTaskSummary,
   AgentTaskTakeoverInput
 } from '../../shared/contracts/agent-task'
-import type { AgentTaskScope, AiApprovalRisk, AiExpertRole } from '../../shared/contracts/ai'
+import type {
+  AgentTaskScope,
+  AiApprovalGrantLevel,
+  AiApprovalRisk,
+  AiExpertRole
+} from '../../shared/api'
+import { isHighOrCriticalRisk } from '../../shared/contracts/approval'
 import type { Environment } from '../../shared/contracts/connections'
 import { readConnections } from '../models/connection.repository'
 import { readGovernancePolicy } from '../ai/governance.store'
@@ -148,6 +154,8 @@ function summarize(record: AgentTaskRecord): AgentTaskSummary {
     goal: record.task.goal,
     mode: record.task.mode,
     driver: record.task.driver,
+    backgroundAt: record.task.backgroundAt,
+    resumedFrom: record.task.resumedFrom,
     status: record.task.status,
     planVersion: record.task.planVersion,
     createdAt: record.task.createdAt,
@@ -216,7 +224,7 @@ export class AgentTaskService {
   recoverInterruptedTasks(): number {
     let recovered = 0
     for (const {task} of listAgentTasks(MAX_AGENT_TASKS)) {
-      if (!['planning','running','awaiting_approval'].includes(task.status)) continue
+      if (!['queued','planning','running','awaiting_approval','paused'].includes(task.status)) continue
       try {
         this.markTaskManualTakeover(task.id, '上次应用退出时任务中断，旧审批失效。请核对原记录和目标状态，勿重复提交')
         recovered++
@@ -236,6 +244,50 @@ export class AgentTaskService {
   get(input: AgentTaskQueryInput): AgentTaskDetail {
     const parsed = asObject(input, '查询参数')
     return this.detail(asId(parsed.taskId, '任务编号'))
+  }
+
+  background(input:AgentTaskQueryInput):AgentTaskDetail {
+    const detail=this.get(input)
+    const {task}=detail
+    if (!['planning','running','queued','awaiting_approval'].includes(task.status))
+      throw Error('仅进行中的任务可转入后台')
+    if (task.backgroundAt !== undefined) return detail
+    const at=this.now()
+    saveAgentTask({...task,backgroundAt:at})
+    this.recordEvent(task.id,{type:'background',payload:{at}})
+    return this.detail(task.id)
+  }
+
+  /** Never hydrate an old ACP session or restore an approval token. Only reconstruct read-only context. */
+  checkpoint(input: {taskId:string;planHash:string;confirmed:boolean}, scope:AgentTaskScope) {
+    if (input?.confirmed!==true || !input.planHash) throw Error('请先确认只读续查')
+    const {task,plan}=this.get(input)
+    if (task.driver!=='acp' || !['manual_takeover','failed'].includes(task.status) ||
+        !plan || plan.planHash!==input.planHash || task.planVersion!==plan.version)
+      throw Error('原任务或计划已变化，请重新核对')
+    const original=task.scope
+    if (!original?.targets.length || original.moduleAdmin || scope.moduleAdmin ||
+        original.targets.length!==scope.targets.length || original.targets.some((t,i)=>
+          t.id!==scope.targets[i].id || t.updatedAt!==scope.targets[i].updatedAt) ||
+        JSON.stringify(original.incident)!==JSON.stringify(scope.incident))
+      throw Error('原任务范围或连接修订不一致，不能续查')
+    const events=listAgentTaskEvents(task.id,0,MAX_TASK_EVENTS)
+    const receipts=events.flatMap(e=>e.type==='tool_result' && e.payload.ok && e.payload.evidenceRef ?
+      [{step:e.stepId,tool:e.payload.tool,ref:e.payload.evidenceRef,write:!!e.payload.write}]:[])
+    const verifyOnly=task.verifyOnly || events.some(e=>e.type==='approval' || e.type==='tool_result' && e.payload.write) ||
+      plan.steps.some(s=>s.risk!=='read' || s.approvalRequired) || events.length>=MAX_TASK_EVENTS
+    const completed=plan.steps.filter(s=>s.status==='done' || s.status==='skipped').map(s=>s.title)
+    const remaining=plan.steps.filter(s=>s.status!=='done' && s.status!=='skipped').map(s=>s.title)
+    return {taskId:task.id,goal:task.goal,verifyOnly,context:JSON.stringify({
+      taskId:task.id,completed,remaining,receipts:receipts.slice(-24),incomplete:events.length>=MAX_TASK_EVENTS,
+      pastApprovals:events.flatMap(e=>e.type==='approval' ? [{step:e.stepId,status:e.payload.status}]:[]).slice(-12)
+    })}
+  }
+
+  interruptBackground(taskId:string) {
+    const task=getAgentTask(taskId)?.task
+    if (task?.driver==='acp' && task.backgroundAt!==undefined && ['running','awaiting_approval'].includes(task.status))
+      this.markTaskManualTakeover(taskId,'应用或引擎停止，原审批失效。请只读核对未决结果，不要重复提交')
   }
 
   events(input: AgentTaskEventsInput): AgentTaskEvent[] {
@@ -291,12 +343,22 @@ export class AgentTaskService {
       })
       throw new Error('审批已过期，请重新发起')
     }
+    if (optionId === 'allow_session') {
+      throw new Error('内部运行时暂不支持本次对话允许，请使用允许一次')
+    }
+    if (optionId === 'allow_always') {
+      throw new Error('不允许永久自动授权，请逐次审批')
+    }
     const allow = optionId !== null && optionId !== 'reject_once'
     if (optionId !== null && !pending.request.options.some((option) => option.optionId === optionId)) {
       throw new Error('无效的审批选项')
     }
-    if (allow && pending.request.requiresProdConfirm === true && !confirmedProd) {
-      throw new Error('该操作作用于生产连接，请勾选生产确认后再允许')
+    const requiresConfirm =
+      pending.request.requiresProdConfirm === true ||
+      pending.request.env === 'prod' ||
+      isHighOrCriticalRisk(pending.request.risk)
+    if (allow && requiresConfirm && !confirmedProd) {
+      throw new Error('该操作作用于生产连接或高/极高风险目标，请勾选生产确认后再允许')
     }
     // 批准前重算当前计划哈希，计划变化即失效
     const currentHash = record.plan?.planHash ?? ''
@@ -347,6 +409,9 @@ export class AgentTaskService {
       throw new Error('仅失败或阻塞的步骤可以重试')
     }
     if (!this.internalRunner) throw new Error('内部运行时尚未接入，无法重试步骤')
+    if (plan.steps.some(s=>s.risk!=='read' || s.approvalRequired) ||
+        listAgentTaskEvents(taskId,0,MAX_TASK_EVENTS).some(e=>e.type==='approval'||e.type==='tool_result' && e.payload.write))
+      throw Error('涉及变更或审批的任务不可重放，请先核对原回执')
     if(this.activeRuns.has(taskId)) throw Error('任务正在执行，请等待原回执')
     if(this.activeRuns.size>=3) throw Error('限流，同时运行的内部任务已达到 3 个')
     const task: AgentTask = {
@@ -397,6 +462,8 @@ export class AgentTaskService {
    * 外部会话无法预知未来步骤，因此只映射真实发生的工具调用与结果，不伪造未来步骤。
    */
   beginAcpTask(input: {
+    resumedFrom?:string
+    verifyOnly?:boolean
     learningRefs?:string[]
     goal: string
     title?: string
@@ -417,6 +484,8 @@ export class AgentTaskService {
       goal: goalText,
       mode: 'agent',
       driver: 'acp',
+      ...(input.resumedFrom && {resumedFrom:input.resumedFrom}),
+      ...(input.verifyOnly && {verifyOnly:true}),
       learningRefs:input.learningRefs,
       status: 'running',
       ...(input.scope ? { scope: input.scope } : {}),
@@ -724,14 +793,21 @@ export class AgentTaskService {
     input: {
       approvalId: string
       title: string
-      status: 'requested' | 'allowed' | 'denied' | 'expired'
+      status: 'requested' | 'allowed' | 'denied' | 'expired' | 'revised' | 'hard_blocked'
       risk?: AiApprovalRisk
+      staticRisk?: AiApprovalRisk
+      aiRisk?: AiApprovalRisk
+      finalRisk?: AiApprovalRisk
+      grantLevel?: AiApprovalGrantLevel
+      grantId?: string
+      hardBlockRuleId?: string
       env?: Environment
       requiresProdConfirm?: boolean
       detail?: string
       actionHash?: string
       previewHash?: string
       revise?: boolean
+      reviseFeedback?: string
     }
   ): boolean {
     try {
@@ -754,9 +830,16 @@ export class AgentTaskService {
           ...(input.actionHash && {actionHash:input.actionHash}),
           ...(input.previewHash && {previewHash:input.previewHash}),
           ...(input.revise && {revise:true}),
+          ...(input.reviseFeedback ? { reviseFeedback: cleanText(input.reviseFeedback, 200) } : {}),
           stepId: step?.id ?? '',
           title: cleanText(input.title || '变更操作', 120),
           risk: input.risk ?? 'medium',
+          ...(input.staticRisk ? { staticRisk: input.staticRisk } : {}),
+          ...(input.aiRisk ? { aiRisk: input.aiRisk } : {}),
+          ...(input.finalRisk ? { finalRisk: input.finalRisk } : {}),
+          ...(input.grantLevel ? { grantLevel: input.grantLevel } : {}),
+          ...(input.grantId ? { grantId: input.grantId.slice(0, 100) } : {}),
+          ...(input.hardBlockRuleId ? { hardBlockRuleId: input.hardBlockRuleId.slice(0, 100) } : {}),
           ...(input.env ? { env: input.env } : {}),
           ...(input.requiresProdConfirm ? { requiresProdConfirm: true } : {}),
           ...(input.detail ? { detail: truncate(maskSensitive(input.detail), 300) } : {}),
@@ -793,9 +876,11 @@ export class AgentTaskService {
         (event) =>
           event.type === 'tool_result' &&
           event.payload.ok === true &&
+          (!record.task.resumedFrom || (!event.payload.write && event.payload.tool !== 'ops_list_connections')) &&
           typeof event.payload.evidenceRef === 'string'
       )
       if (!pureChat && !hasToolEvidence) issues.add('缺少可验证的工具回执')
+      if (record.task.resumedFrom && !hasToolEvidence) issues.add('只读续查未取得新证据，原任务结果仍待核对')
       const stopped = outcome.status === 'failed'
         ? truncate(maskSensitive(outcome.error?.trim() || 'Agent 会话执行失败'), 300)
         : undefined
@@ -983,7 +1068,9 @@ export class AgentTaskService {
       if (draft.type === 'finished') this.reflectTask(taskId)
     }
     try {
-      this.broadcastFn({ taskId, event })
+      const terminalNotice = draft.type==='finished' || draft.type==='approval' || draft.type==='background'
+      const background = terminalNotice && getAgentTask(taskId)?.task.backgroundAt!==undefined
+      this.broadcastFn({ taskId, event, ...(background && {background:true}) })
     } catch (cause) {
       console.warn('任务事件广播失败', errorMessage(cause))
     }
@@ -1139,7 +1226,21 @@ export class AgentTaskService {
     if (!record || terminalTask(record.task.status)) return
     const now = this.now()
     const plan = record.plan
-    let remaining = MAX_TASK_EVENTS - listAgentTaskEvents(taskId,0,MAX_TASK_EVENTS).length
+    const history = listAgentTaskEvents(taskId,0,MAX_TASK_EVENTS)
+    let remaining = MAX_TASK_EVENTS - history.length
+    if (record.task.driver === 'acp') {
+      const resolved = new Set<string>()
+      for (const event of history.reverse()) {
+        if (remaining <= 1) break
+        if (event.type !== 'approval' || resolved.has(event.payload.approvalId)) continue
+        resolved.add(event.payload.approvalId)
+        if (event.payload.status !== 'requested') continue
+        this.recordEvent(taskId, {
+          type:'approval', stepId:event.stepId, payload:{...event.payload,status:'expired'}
+        })
+        remaining--
+      }
+    }
     if (plan) {
       for (const step of plan.steps) {
         if (!openStepStatus(step.status)) continue

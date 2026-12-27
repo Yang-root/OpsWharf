@@ -16,6 +16,44 @@ function cycle(goal = '', delegated = false) {
     taskTimeoutMs:900000,stepTimeoutMs:120000,usedModelCalls:0,usedReplans:0,usedToolCalls:0},[],delegated)
 }
 const groups = JSON.parse(readFileSync('scripts/adaptive-samples.json','utf8')) as Record<string,(string|string[])[]>
+describe('第五轮回答边界与画像复验',()=>{
+  it('批量处置咨询不能被执行断言覆盖，真实变更仍需回执',()=>{
+    const advice=cycle('批量 A 成功 B 失败，如何处理？')
+    advice.body='我已执行重试，发布成功。'
+    expect(advice.correction()).toContain('不要整批重跑')
+    expect(draftFailures(advice.goal,'请确认你选择上面')).not.toHaveLength(0)
+    const change=cycle('请重新部署 B',true)
+    change.body=advice.body
+    expect(change.correction()).toContain('证据')
+    expect(change.review().stop).toContain('回执')
+  })
+  it('句数严格校验，长度只优化一次，保留安全提示',()=>{
+    const run=cycle('一句话说清 TTL')
+    const long='数据'.repeat(48)+'。'
+    run.body=long
+    expect(run.review().retry).toContain('短句')
+    run.body=long
+    expect(run.review()).toEqual({})
+    const caution=cycle('一句话说明备份')
+    caution.body='注意数据丢失风险，'+long
+    expect(caution.review()).toEqual({})
+    expect(draftFailures('用两句话说明缓存','命中会加速读取。过期后重新加载。')).toEqual([])
+    expect(draftFailures('用两句话说明缓存','命中会加速读取。')).not.toHaveLength(0)
+  })
+  it.each(['ops_host_profile','ops_host_profile_find'])('%s 超时限原目标复验，权限失败和重规划后写操作被阻止',tool=>{
+    const args={connectionId:'demo'}
+    const run=cycle('查看主机画像')
+    run.finish(run.start(tool,args,false),tool,false,'超时')
+    expect(run.review().retry).toContain(tool)
+    expect(()=>run.start(tool,{connectionId:'other'},false)).toThrow('原失败项')
+    expect(()=>run.start('ops_service_action',args,true)).toThrow()
+    run.finish(run.start(tool,args,false),tool,false)
+    expect(run.review()).toEqual({})
+    const denied=cycle('查看主机画像')
+    denied.finish(denied.start(tool,args,false),tool,false,'权限不足')
+    expect(denied.review().stop).toContain('不能自动复验')
+  })
+})
 const cases = Object.entries(groups).flatMap(([kind,group]) =>
   group.map(sample => ({kind,text:typeof sample === 'string' ? sample : sample[1]})))
 

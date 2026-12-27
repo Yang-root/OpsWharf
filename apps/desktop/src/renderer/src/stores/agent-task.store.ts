@@ -37,6 +37,19 @@ function lastSeqOf(events: readonly AgentTaskEvent[]): number {
   return events.reduce((max, event) => Math.max(max, event.seq), 0)
 }
 
+// SQLite keeps up to 1,000 events. The IPC page size is 500, including during gap recovery.
+async function readPages(taskId:string,afterSeq:number) {
+  const rows:AgentTaskEvent[]=[]
+  while (rows.length<1000) {
+    const page=await window.api.agentTask.events({taskId,afterSeq,limit:500})
+    rows.push(...page)
+    const next=lastSeqOf(page)
+    if (page.length<500 || next<=afterSeq) break
+    afterSeq=next
+  }
+  return rows
+}
+
 /** 仅保留仍然存在的用户展开步骤；默认不自动展开步骤详情，保持进度卡片简洁。 */
 function keepExpanded(detail: AgentTaskDetail, current: string | null): string | null {
   if (!current) return null
@@ -58,8 +71,8 @@ function subscribe(): void {
 
 interface AgentTaskState {
   views: Record<string, AgentTaskView>
-  /** 按任务编号加载详情与事件；同一任务只加载一次，组件挂载时调用。 */
-  ensure: (taskId: string) => Promise<void>
+  /** 默认复用缓存，任务卡重新挂载时显式补齐未送达的事件。 */
+  ensure: (taskId: string, options?: { catchUp: boolean }) => Promise<void>
   refresh: (taskId: string) => Promise<void>
   handleEvent: (push: AgentTaskEventPush) => void
   cancel: (taskId: string) => Promise<void>
@@ -106,25 +119,30 @@ export const useAgentTaskStore = create<AgentTaskState>((set, get) => {
   return {
     views: {},
 
-    ensure: async (taskId) => {
+    ensure: async (taskId, options) => {
       subscribe()
       const existing = get().views[taskId]
-      if (existing?.detail || existing?.loading) return
+      if (existing?.loading) return
+      if (existing?.detail && (!options?.catchUp ||
+        ['succeeded','failed','manual_takeover','cancelled'].includes(existing.detail.task.status))) return
+      const before = lastSeqOf(existing?.events ?? [])
       patch(taskId, (view) => ({ ...view, loading: true, error: null }))
       try {
         const [detail, events] = await Promise.all([
           window.api.agentTask.get({ taskId }),
-          window.api.agentTask.events({ taskId, afterSeq: 0, limit: 500 })
+          readPages(taskId,before)
         ])
+        const changedDuringLoad=lastSeqOf(get().views[taskId]?.events ?? [])>before
         patch(taskId, (view) => ({
           ...view,
           detail,
           events: mergeEvents(view.events, events),
           loading: false,
           error: null,
-          collapsed: view.detail ? view.collapsed : detail.task.status === 'succeeded' ? true : view.collapsed,
+          collapsed: view.detail ? view.collapsed : detail.task.status === 'succeeded' && detail.task.backgroundAt===undefined,
           expandedStepId: keepExpanded(detail, view.expandedStepId)
         }))
+        if (changedDuringLoad) await get().refresh(taskId)
       } catch (error) {
         patch(taskId, (view) => ({ ...view, loading: false, error: toMessage(error) }))
       }
@@ -150,15 +168,10 @@ export const useAgentTaskStore = create<AgentTaskState>((set, get) => {
         ...current,
         events: mergeEvents(current.events, [push.event])
       }))
-      if (!view.detail && view.loading) return
       if (hasGap) {
         void (async () => {
           try {
-            const missed = await window.api.agentTask.events({
-              taskId: push.taskId,
-              afterSeq: lastSeq,
-              limit: 500
-            })
+            const missed = await readPages(push.taskId,lastSeq)
             patch(push.taskId, (current) => ({
               ...current,
               events: mergeEvents(current.events, missed)
@@ -169,6 +182,7 @@ export const useAgentTaskStore = create<AgentTaskState>((set, get) => {
         })()
       }
       // 事件携带的是增量摘要，任务/步骤/审批状态以主进程查询结果为准
+      if (!view.detail && view.loading) return
       void get().refresh(push.taskId)
     },
 

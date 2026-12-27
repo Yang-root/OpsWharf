@@ -1,4 +1,17 @@
 import { parseAllDocuments } from 'yaml'
+import { isBatchAdvice, sentenceTarget } from '../dialogue'
+
+const revisionHeading = /^#{1,6}\s*(?:修订说明|修订诊断|修改说明|重写说明)(?:[（(]诊断[）)])?\s*$/m
+
+/** Drop only an explicitly delimited editorial preface, before running the usual checks. */
+export function finalDraft(raw: string): string {
+  const text = raw.trim()
+  if (text.search(revisionHeading) !== 0) return raw
+  const heading = /^(#{1,6})\s*(?:完整修订版|最终答复|最终正文|修订后正文)(?:[：:]\s*([^\n]+))?\s*$/m.exec(text)
+  if (!heading || /^(?:\s{0,3})(?:`{3}|~~~)/m.test(text.slice(0,heading.index))) return raw
+  const title = heading[2]?.trim()
+  return (title ? heading[1] + ' ' + title + '\n\n' : '') + text.slice(heading.index + heading[0].length).trim()
+}
 
 /** Only parse data. Do not resolve tags, execute code or read model-supplied paths. */
 export function configFailure(kind: string, text: string): string | undefined {
@@ -18,6 +31,18 @@ export function configFailure(kind: string, text: string): string | undefined {
 
 export function deliveryFailures(goal: string, body: string): string[] {
   const failures: string[] = []
+  if (revisionHeading.test(body) && !/修订说明|修改说明|修订记录|修改记录/.test(goal))
+    failures.push('只输出答复正文，去掉内部改稿记录')
+  const sentences = sentenceTarget(goal)
+  if (sentences) {
+    const prose = body.trim().replace(/`[^`\n]+`/g,'代码')
+    const ends = prose.match(/[。！？!?]+|\.(?=\s|$)/g)
+    if (ends?.length !== sentences || !/[。！？!?.]$/.test(prose) || /^\s*(?:#|[-*] |\d+[.、)])/m.test(prose))
+      failures.push('只用 ' + sentences + ' 句完整短句作答，每句约 30 字，不带列表、前言和补充段落')
+  }
+  if (isBatchAdvice(goal) && (!body.trim() || /(?:你选择(?:上面)?|如下|下面|然后|接下来|例如|包括|[，、：,:])\s*$/.test(body) ||
+      (body.match(/^\s*`{3}/gm)?.length ?? 0) % 2))
+    failures.push('补全批量处置建议，保留成功项，只处理失败项并复验')
   if (/配置|生成.*(?:json|ya?ml)|编写.*(?:json|ya?ml)/i.test(goal) && !/错误示例|反例|分析错误/.test(goal)) {
     for (const block of body.matchAll(/^ *\x60{3}(json|ya?ml)\s*\n([\s\S]*?)^ *\x60{3}\s*$/gim)) {
       const reason = configFailure(block[1].toLowerCase(), block[2])
